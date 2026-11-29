@@ -1,0 +1,11 @@
+# Standalone imported-media mix package (DW-013 / DW-020)
+
+Status: implementation candidate, not an integrated Mixer or recovery workflow. The existing daewaeb.project v1 schema, snapshots, and Bridge messages remain unchanged.
+
+## Contract
+The versioned standalone media-mix package is a binary local file, suggested extension .daewaeb-mix. Bytes 0–7 are ASCII DWMIX001, bytes 8–11 are the unsigned little-endian UTF-8 manifest length, followed by that exact JSON manifest, then original WAV bytes in track order. No paths, URLs, external files, compression or executable content. Manifest fields: format (daewaeb.media-mix), version (1), name, masterGain, tracks. Each track contains id, name, gain, pan, mute, solo, byteLength. IDs are unique and stable; controls match the PCM mixer. Unsupported versions, unknown fields, malformed assets and mismatched sizes are rejected. Track audio is derived from original bytes, never trusted from a cached render.
+
+Limits: 8 tracks, 16 MiB combined raw asset bytes, 16 KiB manifest, 60 seconds per track, 6 million total channel samples, PCM16 mono/stereo 8–48 kHz at one common rate. The encoder/decoder produce independent copies; no lossy conversion. This is a bounded first milestone, not a final production storage format. It does not provide a cryptographic integrity guarantee.
+
+## Next integration milestone
+Add a standalone imported-media mode to Mixer; retain v1 synth mode and keep Bridge attachment explicitly unavailable for media mode until a shared protocol is implemented. Use the original bytes in an atomic IndexedDB recovery record with current/previous snapshots; preserve dirty work on quota or denied storage, and require explicit action before replacing a working mix. Use the deterministic mix result for playback/export, with cancellation and state invalidation on edits. Provide local open/download controls, track identity, gain/pan/mute/solo, master and accessible feedback; avoid sending media across session channels. Browser acceptance: import two distinct synthetic WAVs, change controls, hear/verify non-silent preview, save, reopen with byte identity and matching output, test malformed input and storage denial, and repeat Chromium/Firefox/WebKit. Physical audio remains separate.
