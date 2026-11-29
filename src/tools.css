@@ -252,3 +252,7 @@ body[data-tool] { background: radial-gradient(ellipse at 50% 0, #393b35 0, #1c20
 }
 @media (prefers-reduced-motion: reduce) { .tool-shell *, .tool-shell *::before, .tool-shell *::after { transition-duration: 0s !important; animation-duration: 0s !important; } }
 @media (prefers-reduced-transparency: reduce) { .screen-housing::after { display: none; } }
+
+/* Piano history belongs to the existing hardware editor footer. */
+.piano-edit-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: end; }
+.piano-save-state { margin: 0; padding: 0 23px 12px; color: #283724; font-size: 12px; overflow-wrap: anywhere; }

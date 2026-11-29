@@ -9,6 +9,10 @@ const isPiano = kind === 'piano-roll';
 const sessionId = safeSession(new URL(location.href).searchParams.get('session') || 'main');
 const controller = new ToolController(kind);
 const app = document.querySelector('#tool-app');
+// Do not accept edits or audio gestures before asynchronous recovery settles.
+// Otherwise a late recovery read can overwrite a newly edited project.
+app.inert = true;
+app.setAttribute('aria-busy', 'true');
 const $ = id => document.getElementById(id);
 const noteName = pitch => `${['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'][pitch % 12]}${Math.floor(pitch / 12) - 1}`;
 const decibels = gain => gain > 0 ? `${(20 * Math.log10(gain)).toFixed(1)} dB` : '−∞ dB';
@@ -42,7 +46,7 @@ function pianoMarkup() {
     </div>
     <p class="sr-only" id="grid-help">Use arrow keys to move between notes and steps. Press Space or Enter to add or remove a note. Use the keys at the left to audition notes.</p>
     <div class="piano-monitor screen-housing"><div class="screen-header"><p id="pattern-meter">8 beats · 1/16 grid · meter 4/4</p><span class="mono" id="note-count"></span></div><div class="piano-scroll"><div class="piano-grid" id="piano-grid" role="grid" aria-label="Eight-beat piano roll" aria-describedby="grid-help"></div></div><div class="screen-footer"><span>NOTE MATRIX</span><span>TOUCH · MOUSE · KEYBOARD</span></div></div>
-    <div class="piano-footer"><span>Click to add or remove · arrow keys to navigate · Space to toggle</span><button class="button" id="clear-notes">Clear notes</button></div>
+    <div class="piano-footer"><span>Click to add or remove · arrow keys to navigate · Space to toggle</span><div class="piano-edit-actions" role="group" aria-label="Pattern history"><button class="button" id="piano-undo" disabled>Undo</button><button class="button" id="piano-redo" disabled>Redo</button><button class="button" id="clear-notes">Clear notes</button></div></div><p class="piano-save-state" id="piano-save-state" role="status">Local recovery not yet checked</p>
   </section>`;
 }
 
@@ -96,13 +100,16 @@ async function run(action, success) {
   }
 }
 
-function enqueue(commandOrFactory, success) {
+function enqueueAction(action, success) {
   commandChain = commandChain.then(async () => {
-    const command = typeof commandOrFactory === 'function' ? commandOrFactory() : commandOrFactory;
-    await controller.dispatch(command);
+    await action();
     if (success) feedback(success);
   }).catch(error => { feedback(error?.message || 'This edit could not be applied.', true); syncProject(); });
   return commandChain;
+}
+
+function enqueue(commandOrFactory, success) {
+  return enqueueAction(() => controller.dispatch(typeof commandOrFactory === 'function' ? commandOrFactory() : commandOrFactory), success);
 }
 
 function setInput(id, value) {
@@ -153,6 +160,12 @@ function syncStatus() {
   $('connect').textContent = mode === 'disconnected' ? 'Reconnect' : 'Connect to Bridge';
   $('detach').hidden = mode === 'standalone';
   $('detach').disabled = mode === 'connecting';
+  if (isPiano) {
+    $('piano-undo').disabled = mode !== 'standalone' || !controller.history.length;
+    $('piano-redo').disabled = mode !== 'standalone' || !controller.future.length;
+    const saveState = mode === 'standalone' ? controller.saveStatus : 'Local history and recovery are managed from Bridge while attached.';
+    if ($('piano-save-state').textContent !== saveState) $('piano-save-state').textContent = saveState;
+  }
   $('load-project').disabled = mode !== 'standalone';
   $('load-project').title = mode === 'standalone' ? '' : 'Load the connected project from the Bridge, or use standalone mode.';
   $('mode-description').textContent = mode === 'connected'
@@ -300,6 +313,12 @@ function bindPiano() {
     next.tabIndex = 0;
     next.focus();
   });
+  for (const action of ['undo', 'redo']) {
+    $(`piano-${action}`).addEventListener('click', () => {
+      flushRanges();
+      enqueueAction(() => controller[action]());
+    });
+  }
   $('clear-notes').addEventListener('click', () => enqueue({ type: 'notes.set', notes: [] }, 'Notes cleared. The drum pattern is unchanged.'));
   $('starter-notes').addEventListener('click', () => enqueue({ type: 'notes.set', notes: createProject().notes }, 'Starter notes loaded.'));
 }
@@ -458,11 +477,19 @@ controller.addEventListener('status', () => {
   syncStatus();
   if (controller.statusText) feedback(controller.statusText, controller.mode === 'disconnected' || /recovery unavailable|recovery checkpoint unavailable|save failed/i.test(controller.statusText));
 });
-await run(async () => {
+const initialized = await run(async () => {
   await controller.init();
   syncProject();
   updateStats();
   feedback(controller.statusText || 'Ready in standalone mode. Press Play to enable audio.');
+  return true;
 });
-const statsTimer = setInterval(updateStats, 100);
+if (!initialized) {
+  // Unexpected initialization errors leave navigation and feedback accessible,
+  // but cannot expose an uninitialized project to editing.
+  for (const control of app.querySelectorAll('button, input, select')) control.disabled = true;
+}
+app.inert = false;
+app.removeAttribute('aria-busy');
+const statsTimer = initialized ? setInterval(updateStats, 100) : null;
 window.addEventListener('pagehide', () => { clearInterval(statsTimer); clearTimeout(waveformTimer); controller.close(); });
