@@ -34,4 +34,20 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install playwright==1.57.0
       - run: python -m playwright install --with-deps ${{ matrix.browser }}
+      # Firefox needs a working audio output on the headless Linux runner.
+      # A virtual sink exercises the native Web Audio graph, not physical speakers.
+      - name: Prepare Firefox virtual audio output
+        if: matrix.browser == 'firefox'
+        run: |
+          if ! command -v pulseaudio >/dev/null || ! command -v pactl >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y pulseaudio pulseaudio-utils
+          fi
+          if ! pactl info; then
+            pulseaudio --start --exit-idle-time=-1
+          fi
+          pactl load-module module-null-sink sink_name=daewaeb_ci
+          pactl set-default-sink daewaeb_ci
+          pactl list short sinks
+          echo 'PULSE_SINK=daewaeb_ci' >> "$GITHUB_ENV"
       - run: python scripts/browser-smoke.py ${{ matrix.browser }}

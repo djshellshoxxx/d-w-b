@@ -1,0 +1,210 @@
+import { appendMediaFiles } from './core/media-import.js';
+import { readMediaMix, encodeMediaMix } from './core/media-mix.js';
+import { mixPcmTracks } from './core/media.js';
+import { encodeWav } from './core/synthesis.js';
+import { resumePreviewContext } from './core/media-preview.js';
+
+const app = document.getElementById('tool-app');
+app.innerHTML = '<div class="tool-shell"><header class="tool-topbar"><a class="brand" href="../">dæwæb<span class="brand-sub">DAW WEB</span></a><nav aria-label="Tools"><a href="./">Built-in mixer</a><a href="../piano-roll/">Piano Roll</a></nav></header><main class="tool-rack"><div class="tool-heading"><div><div class="rack-engraving">MX–03 / LOCAL MEDIA CONSOLE</div><h1>Imported audio mixer</h1><p>Standalone imported media. Bridge attachment is unavailable in this mode. Audio stays on this device.</p></div></div><section class="panel"><div class="tool-panel-head"><div><h2>Media project</h2><p>PCM16 mono/stereo WAV · common sample rate · up to eight tracks, 60 seconds each, 16 MiB total. Preview restarts from the beginning; edits stop playback.</p></div></div><fieldset id="media-controls" class="media-controls"><legend class="sr-only">Imported audio project controls</legend><label class="field">Project name<input id="media-name" type="text" maxlength="80" value="Imported mix"></label><label class="field">Import WAV files<input id="media-import" type="file" accept=".wav,audio/wav" multiple></label><label class="field">Open portable mix<input id="media-open" type="file" accept=".daewaeb-mix"></label><div class="media-actions"><button class="button" id="media-save" type="button">Save portable mix</button><button class="button" id="media-export" type="button">Export WAV</button><button class="button primary" id="media-play" type="button">Play preview</button></div><label class="field">Master gain<input id="media-master" type="range" min="0" max="1" step="0.01" value="1"><output id="media-master-value">100%</output></label><div id="media-tracks" class="media-tracks"></div></fieldset><div class="media-stop"><button class="button" id="media-stop" type="button">Stop preview</button><span id="media-play-state" role="status">Stopped</span></div></section><div class="tool-notice" id="media-feedback" role="status" aria-live="polite">Select WAV files to start. Automatic recovery is not available for this mode yet; download a portable mix to preserve work.</div></main></div>';
+const $ = id => document.getElementById(id);
+let mix = { name: 'Imported mix', masterGain: 1, tracks: [] };
+let busy = false;
+let dirty = false;
+let context = null;
+let source = null;
+let generation = 0;
+
+function feedback(message, error = false) {
+  $('media-feedback').textContent = message;
+  $('media-feedback').classList.toggle('error', error);
+}
+function stopPreview() {
+  generation++;
+  const old = source;
+  source = null;
+  if (old) {
+    old.onended = null;
+    try { old.stop(); } catch { /* Already ended. */ }
+    old.disconnect();
+  }
+  $('media-play-state').textContent = 'Stopped';
+}
+function refreshButtons() {
+  for (const id of ['media-save', 'media-export', 'media-play']) $(id).disabled = !mix.tracks.length;
+}
+function changed() {
+  stopPreview();
+  dirty = true;
+  feedback('Unsaved media changes. Download a portable mix to preserve work.');
+  refreshButtons();
+}
+function range(label, value, min, max, update) {
+  const wrap = document.createElement('label');
+  wrap.className = 'field';
+  const input = document.createElement('input');
+  input.type = 'range'; input.min = min; input.max = max; input.step = '0.01'; input.value = value;
+  const output = document.createElement('output');
+  output.textContent = String(Math.round(value * 100)) + '%';
+  wrap.append(label, input, output);
+  input.addEventListener('input', () => {
+    update(Number(input.value));
+    output.textContent = String(Math.round(Number(input.value) * 100)) + '%';
+    changed();
+  });
+  return wrap;
+}
+function render() {
+  $('media-name').value = mix.name;
+  $('media-master').value = mix.masterGain;
+  $('media-master-value').textContent = Math.round(mix.masterGain * 100) + '%';
+  $('media-tracks').replaceChildren();
+  for (const track of mix.tracks) {
+    const strip = document.createElement('section');
+    strip.className = 'channel-strip media-strip';
+    strip.dataset.trackId = track.id;
+    const heading = document.createElement('h3');
+    heading.textContent = track.name;
+    const details = document.createElement('p');
+    details.className = 'channel-description';
+    details.textContent = (track.audio.channels[0].length / track.audio.sampleRate).toFixed(2) + ' s · ' +
+      track.audio.sampleRate + ' Hz · ' + (track.audio.channels.length === 1 ? 'Mono' : 'Stereo');
+    strip.append(heading, details, range('Gain', track.gain, 0, 1, value => { track.gain = value; }),
+      range('Pan (left −100%, right 100%)', track.pan, -1, 1, value => { track.pan = value; }));
+    for (const field of ['mute', 'solo']) {
+      const label = document.createElement('label');
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.checked = track[field];
+      input.addEventListener('change', () => { track[field] = input.checked; changed(); });
+      label.append(input, field === 'mute' ? ' Mute' : ' Solo');
+      label.className = 'media-check';
+      strip.append(label);
+    }
+    const remove = document.createElement('button');
+    remove.className = 'button';
+    remove.type = 'button';
+    remove.textContent = 'Remove track';
+    remove.setAttribute('aria-label', 'Remove ' + track.name);
+    remove.addEventListener('click', () => {
+      mix.tracks = mix.tracks.filter(item => item !== track);
+      changed();
+      render();
+    });
+    strip.append(remove);
+    $('media-tracks').append(strip);
+  }
+  refreshButtons();
+}
+async function runFile(input, action) {
+  const files = Array.from(input.files || []);
+  input.value = '';
+  if (!files.length || busy) return;
+  busy = true;
+  $('media-controls').disabled = true;
+  stopPreview();
+  try { await action(files); }
+  catch (error) { feedback(error.message + ' Existing mix retained.', true); }
+  finally { busy = false; $('media-controls').disabled = false; refreshButtons(); }
+}
+function download(blob, extension) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  try {
+    link.href = url;
+    link.download = (mix.name.replace(/[^\p{L}\p{N}._-]+/gu, '-').slice(0, 80) || 'imported-mix') + extension;
+    link.hidden = true;
+    document.body.append(link);
+    link.click();
+  } finally {
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}
+$('media-import').addEventListener('change', event => runFile(event.target, async files => {
+  mix = await appendMediaFiles(mix, files);
+  changed();
+  render();
+}));
+$('media-open').addEventListener('change', event => runFile(event.target, async ([file]) => {
+  const candidate = await readMediaMix(file);
+  if (dirty && mix.tracks.length && !window.confirm('Replace the current unsaved media mix? Save it first to keep your changes.')) {
+    feedback('Open cancelled. Existing mix retained.');
+    return;
+  }
+  mix = candidate;
+  dirty = false;
+  render();
+  feedback('Portable mix opened. Original media and controls restored.');
+}));
+$('media-name').addEventListener('change', event => {
+  const name = event.target.value.trim();
+  if (!name || /[\u0000-\u001f\u007f-\u009f]/u.test(name)) {
+    event.target.value = mix.name;
+    feedback('Enter a valid project name.', true);
+    return;
+  }
+  if (name !== mix.name) { mix.name = name; changed(); }
+});
+$('media-master').addEventListener('input', event => {
+  mix.masterGain = Number(event.target.value);
+  $('media-master-value').textContent = Math.round(mix.masterGain * 100) + '%';
+  changed();
+});
+$('media-save').addEventListener('click', () => {
+  try {
+    download(new Blob([encodeMediaMix(mix)], { type: 'application/octet-stream' }), '.daewaeb-mix');
+    dirty = false;
+    feedback('Portable mix download requested. Keep the downloaded file; automatic recovery is not available yet.');
+  } catch (error) { feedback(error.message, true); }
+});
+$('media-export').addEventListener('click', () => {
+  try { download(encodeWav(mixPcmTracks(mix.tracks, mix.masterGain)), '.wav'); feedback('Stereo WAV download requested.'); }
+  catch (error) { feedback(error.message, true); }
+});
+$('media-play').addEventListener('click', async () => {
+  stopPreview();
+  const token = generation;
+  $('media-play-state').textContent = 'Starting preview';
+  try {
+    const AudioContext = globalThis.AudioContext || globalThis.webkitAudioContext;
+    if (!AudioContext) throw new Error('Audio preview is unavailable in this browser.');
+    if (!context) {
+      const created = new AudioContext({ latencyHint: 'interactive' });
+      context = created;
+      created.addEventListener('statechange', () => {
+        if (context === created && source && created.state !== 'running') stopPreview();
+      });
+    }
+    await resumePreviewContext(context);
+    if (token !== generation) return;
+    const mixed = mixPcmTracks(mix.tracks, mix.masterGain);
+    const buffer = context.createBuffer(2, mixed.length, mixed.sampleRate);
+    for (let channel = 0; channel < 2; channel++) {
+      const dst = buffer.getChannelData(channel);
+      const src = mixed.getChannelData(channel);
+      // Match export's clipping policy; device resampling and PCM quantization can differ.
+      for (let i = 0; i < dst.length; i++) dst[i] = Math.max(-1, Math.min(1, src[i]));
+    }
+    const node = context.createBufferSource();
+    source = node;
+    node.buffer = buffer;
+    node.connect(context.destination);
+    node.onended = () => { if (source === node) stopPreview(); };
+    node.start();
+    $('media-play-state').textContent = 'Playing preview';
+  } catch (error) {
+    if (token === generation) {
+      stopPreview();
+      const failed = context;
+      context = null;
+      if (failed) failed.close().catch(() => {});
+      feedback(error.message, true);
+    }
+  }
+});
+$('media-stop').addEventListener('click', stopPreview);
+window.addEventListener('beforeunload', event => {
+  if (dirty && mix.tracks.length) { event.preventDefault(); event.returnValue = ''; }
+});
+window.addEventListener('pagehide', () => { stopPreview(); if (context) { context.close().catch(() => {}); context = null; } });
+render();

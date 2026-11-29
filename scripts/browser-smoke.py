@@ -121,6 +121,104 @@ def check_piano_export(browser, origin):
         context.close()
 
 
+def check_media_mixer(browser, origin):
+    """Import two actual synthetic WAV files, mix, preview, save/reopen, export."""
+    import io
+    def fixture(sample):
+        out = io.BytesIO()
+        with wave.open(out, 'wb') as audio:
+            audio.setnchannels(1); audio.setsampwidth(2); audio.setframerate(8000)
+            audio.writeframes(struct.pack('<h', sample) * 16000)
+        return out.getvalue()
+    a, b = fixture(16384), fixture(8192)
+    context = browser.new_context(accept_downloads=True)
+    try:
+        page = context.new_page()
+        errors = []
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        page.goto(origin + '/mixer/', wait_until='domcontentloaded')
+        expect(page.locator('#connection-state')).to_have_text('Standalone', timeout=15000)
+        page.get_by_role('link', name='Imported audio mixer').click()
+        expect(page.locator('h1')).to_have_text('Imported audio mixer')
+        page.locator('#media-import').set_input_files([
+            {'name': 'Left.wav', 'mimeType': 'audio/wav', 'buffer': a},
+            {'name': 'Right.wav', 'mimeType': 'audio/wav', 'buffer': b},
+        ])
+        tracks = page.locator('.media-strip')
+        expect(tracks).to_have_count(2)
+        tracks.nth(0).get_by_role('slider', name='Pan', exact=False).press('Home')
+        tracks.nth(1).get_by_role('slider', name='Pan', exact=False).press('End')
+        page.locator('#media-import').set_input_files({'name': 'bad.wav', 'mimeType': 'audio/wav', 'buffer': bytes(44)})
+        expect(page.locator('#media-feedback')).to_contain_text('Existing mix retained.')
+        expect(tracks).to_have_count(2)
+        page.locator('#media-play').click()
+        expect(page.locator('#media-play-state')).to_have_text('Playing preview')
+        page.locator('#media-stop').click()
+        expect(page.locator('#media-play-state')).to_have_text('Stopped')
+        with page.expect_download() as saved_info:
+            page.locator('#media-save').click()
+        saved = Path(saved_info.value.path()).read_bytes()
+        assert saved[:8] == b'DWMIX001'
+        length = struct.unpack_from('<I', saved, 8)[0]
+        manifest = json.loads(saved[12:12+length])
+        assert [t['pan'] for t in manifest['tracks']] == [-1, 1]
+        assert saved[12+length:] == a+b
+        page.reload(wait_until='domcontentloaded')
+        expect(tracks).to_have_count(0)
+        page.locator('#media-open').set_input_files({'name': 'fixture.daewaeb-mix', 'mimeType': 'application/octet-stream', 'buffer': saved})
+        expect(tracks).to_have_count(2)
+        expect(page.locator('#media-feedback')).to_contain_text('Original media and controls restored.')
+        with page.expect_download() as rendered:
+            page.locator('#media-export').click()
+        with wave.open(str(rendered.value.path()), 'rb') as audio:
+            assert (audio.getnchannels(), audio.getsampwidth(), audio.getframerate(), audio.getnframes()) == (2, 2, 8000, 16000)
+            left, right = struct.unpack('<hh', audio.readframes(1))
+            assert abs(left - 16383) <= 1 and abs(right - 8191) <= 1, (left, right)
+        assert not errors, errors
+        print('Imported mixer: two WAVs, pan, malformed import preservation, preview start/stop, exact media roundtrip and stereo export: passed', flush=True)
+    finally:
+        context.close()
+
+
+def check_media_preview_timeout(browser, origin):
+    """Injected stalled resume must report an error and permit cancellation."""
+    import io
+    out = io.BytesIO()
+    with wave.open(out, 'wb') as audio:
+        audio.setnchannels(1); audio.setsampwidth(2); audio.setframerate(8000)
+        audio.writeframes(struct.pack('<h', 8192) * 16000)
+    context = browser.new_context()
+    try:
+        context.add_init_script("""(() => {
+            const Native = globalThis.AudioContext || globalThis.webkitAudioContext;
+            class StalledAudioContext extends Native {
+                get state() { return 'suspended'; }
+                resume() { return new Promise(() => {}); }
+            }
+            globalThis.AudioContext = StalledAudioContext;
+        })();""")
+        page = context.new_page()
+        page.goto(origin + '/mixer/?media=1', wait_until='domcontentloaded')
+        page.locator('#media-import').set_input_files({
+            'name': 'timeout.wav', 'mimeType': 'audio/wav', 'buffer': out.getvalue(),
+        })
+        expect(page.locator('.media-strip')).to_have_count(1)
+        page.locator('#media-play').click()
+        expect(page.locator('#media-play-state')).to_have_text('Starting preview')
+        expect(page.locator('#media-feedback')).to_contain_text('Audio preview could not start', timeout=10000)
+        expect(page.locator('#media-play-state')).to_have_text('Stopped')
+        page.locator('#media-play').click()
+        expect(page.locator('#media-play-state')).to_have_text('Starting preview')
+        page.locator('#media-stop').click()
+        expect(page.locator('#media-play-state')).to_have_text('Stopped')
+        page.wait_for_timeout(3300)
+        expect(page.locator('#media-play-state')).to_have_text('Stopped')
+        expect(page.locator('.media-strip')).to_have_count(1)
+        print('Imported preview stalled-device timeout and cancellation (injected): passed', flush=True)
+    finally:
+        context.close()
+
+
 def run(browser_name):
     child, lines = serve()
     try:
@@ -158,6 +256,8 @@ def run(browser_name):
                 print(f'{browser_name} {browser.version}: 9 native IndexedDB checks passed', flush=True)
                 check_attachment(browser, origin)
                 check_piano_export(browser, origin)
+                check_media_mixer(browser, origin)
+                check_media_preview_timeout(browser, origin)
                 # Separate deliberate failure injection from genuine native IDB tests.
                 denied = browser.new_context()
                 try:
