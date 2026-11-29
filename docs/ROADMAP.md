@@ -1,0 +1,80 @@
+# Roadmap and engineering ledger
+
+This file is the initial authoritative task ledger. Allowed statuses: Planned, In progress, Implemented, Verified, Blocked, Deferred. Record evidence before marking a capability Verified.
+
+## Current GUI-first checkpoint
+
+The user has prioritized GUI design and approved a realistic Reason-like rack concept. FL Studio is the mixer/composition functionality reference. Current drafts live on `feature/bridge-foundation`, based on `6aee85ac044213bea7399ff976d9fbccfddbbf35`; root integrates disjoint-file work from project/storage, audio and tool-UI contributors. No remote repository is connected.
+
+Bridge, Piano Roll and built-in two-track Mixer prototypes are implemented but unqualified. The rack GUI now has a cabled Bridge overview, mounted screens for visual workspaces, and an Effects layout preview with individual devices and WebCLAP/WAM 2 CRT housings. Plugin hosting remains planned. These prototypes do not fulfill the broader feature gates below. See [validation](VALIDATION.md), [GUI brief](GUI_DESIGN.md), [Bridge rack behavior](BRIDGE_RACK_GUI.md), and [prototype contract](BRIDGE_IMPLEMENTATION.md). Further engine work is paused while screens, physical materials and interactions are designed.
+
+| ID | Deliverable | Status | Required evidence |
+| --- | --- | --- | --- |
+| DW-001 | Product brief and standalone contracts | Implemented | README and docs describe requirements without claiming working tools |
+| DW-010 | Stack and static page entry strategy | Planned | Direct load and refresh of each implemented tool URL |
+| DW-011 | Project model and edit commands | Planned | Versioned save/reopen, undo, and invalid-input behavior |
+| DW-012 | Engine and transport | Planned | Stable timing independent of visible controls |
+| DW-013 | Media persistence and portable projects | Planned | Media collection, missing assets, interrupted writes, quota handling |
+| DW-020 | Standalone mixer | Planned | Mix and export two imported tracks; save/reopen |
+| DW-021 | Standalone piano roll | Planned | Compose, hear, save/reopen, and export with bundled instrument |
+| DW-022 | Standalone editor | Planned | Select, edit, undo, export; preserve original media |
+| DW-023 | Standalone arranger | Planned | Multiple clips/tracks; accurate preview and rendered timing |
+| DW-024 | Standalone recorder | Planned | Record, audition, download; interruption/device checks |
+| DW-025 | Standalone instruments | Planned | Playable default instrument and saved presets |
+| DW-026 | Standalone effects | Planned | Audition and render a saved effect chain |
+| DW-027 | Standalone export | Planned | Supported input renders without another page |
+| DW-028 | Standalone plugin workbench | Planned | Instrument and effect independently auditioned |
+| DW-030 | Studio session coordinator | Planned | One authoritative session and playback owner |
+| DW-031 | Mixer/piano-roll attachment | Planned | Snapshots, shared edits/undo, no duplicate audio |
+| DW-032 | Attach/detach and disconnection recovery | Planned | Preserve standalone work and recover interrupted sessions |
+| DW-040 | WAM 2 adapter | Planned | Load, events, automation, state, delay, dispose, export |
+| DW-041 | WebCLAP adapter and qualification | Requested, planned | Exact plugins/builds and recorded compatibility results |
+| DW-050 | Recording overdubs | Planned | Measured recording alignment on qualified devices |
+| DW-051 | Buses, sends, automation | Planned | Preview/export agreement and predictable routing |
+| DW-052 | Mobile and accessibility qualification | Planned | Touch, keyboard, focus, resize, interruption/resume evidence |
+| DW-060 | Detachable windows | Deferred | Reliable independent tools and Studio attachment first |
+| DW-061 | Comping, stretching, freeze, stems | Deferred | Separate bounded feature definitions |
+| DW-070 | Native plugin hosting | Deferred | Separate product/architecture decision |
+| DW-071 | Collaboration and remote control | Deferred | Separate synchronization and product scope |
+
+## Ownership and handoffs
+
+Before beginning, record task ID, owner/session, branch, base commit, intended files, and acceptance criteria. Inspect existing work and handoffs before duplicating a feature. Use isolated branches/worktrees for parallel edits and one integrator for overlapping work.
+
+For completed work, record exact commit, checks, actual results, browser/device versions when applicable, limitations, and follow-up tasks. Unit tests alone do not prove browser, hardware, audio-quality, or production compatibility.
+
+## Initial product checkpoint
+
+A standalone mixer can import several parts, mix them, save its project with media, reopen it, and export the intended result. A standalone piano roll can then create and export a playable composition. Their shared Studio session is qualified after both independent workflows work.
+
+### Baseline import and GUI follow-up (2026-11-29)
+
+Canonical destination: https://github.com/djshellshoxxx/d-w-b (owner-designated). DW-000 baseline import remains blocked on publishing the archive; see repository issue #1. The local archive follow-up fixes stale note-screen telemetry on disconnect/suspension, with a 32/32 Node suite (fake-DOM regression, not browser proof). No remote commit or merge is claimed. Preserve this change alongside the original source, then qualify GUI/IndexedDB in browsers before completing DW-020 and DW-021. Reconcile against current remote main before import or applying the follow-up.
+
+### Edit-history follow-up (2026-11-29)
+
+DW-011 partial progress: corrected no-op dispatch so unchanged edits preserve undo/redo and do not produce spurious revisions or writes; 34/34 Node tests pass. Preserve this incremental change and the earlier Bridge note-screen fix in the next source import. Browser and persistence acceptance remain open. DW-000 still blocks remote integration; see issue #1.
+
+### Browser persistence qualification entry point (2026-11-29)
+
+DW-013 remains Planned, but a local browser runner now exists at `/tests/persistence-runner.html` to execute the pre-existing IndexedDB suite against real browser storage without overwriting normal recovery scopes. The local HTTP integration test validates that the runner and existing standalone routes are served correctly. `npm test`: 35/35 passed in Node 22.16.0. Chromium local navigation was blocked by environment policy; do not mark DW-013 Verified until actual browser checks pass in Chromium/Firefox/WebKit as available. Source publication remains blocked until the owner archive is imported to `djshellshoxxx/d-w-b`; continue from this qualified source snapshot, not the older 34-test artifact.
+
+### Static server isolation follow-up (2026-11-29)
+
+DW-010 partial qualification: the local HTTP server now prevents static symlinks escaping the source root and restricts methods to GET/HEAD; the security integration test first reproduced the leak, then passed after the fix. `npm test` remains 35/35 with stronger test assertions. Chrome administrator policy prevents localhost navigation in this execution environment; use a permitted browser for visual/IndexedDB checks rather than modifying the administrator policy. DW-000 import into owner repository is still required; no source merge claimed.
+
+### R5 — bounded replacement history and portable browser qualification (2026-11-29)
+
+DW-011 partial: project load/new/restore now uses the same fifty-entry history bound as ordinary edits and redo. A regression test reproduces the prior unbounded 55-entry history and verifies the retained undo range. The local suite passes 36/36 tests. DW-010/DW-013 partial: the server reports its actual bound port when requested to use port 0; the integration test and Playwright runner use this to avoid port collisions. The new `DAW qualification` workflow runs Node tests and browser smoke/IndexedDB checks in Chromium, Firefox and WebKit on GitHub-hosted Linux runners. The workflow, browser runner syntax, and ephemeral server startup are locally checked, but the browser matrix has not run and is not a verified compatibility claim. No audio-device or cross-page session acceptance is implied. DW-000 remains blocked on remote source import; do not reimplement these local changes. Import the R5 archive as a reviewed baseline preserving the existing MIT LICENSE and main history, reconcile any newer remote source before writing, and then qualify DW-013, DW-020 and DW-021.
+
+### R6 — project replacement safety and portable recovery (2026-11-29)
+
+DW-011/DW-013 partial: a clean standalone project can be replaced from a portable project file even when browser recovery storage is unavailable. A dirty current project is not replaced after a failed preceding checkpoint; concurrent edits and lost write ownership invalidate a pending replacement. Once a replacement is adopted, failure to checkpoint it is reported as an explicit recovery warning, not as a failed load. If the old checkpoint failed but the new one succeeds, the old project remains in bounded undo history and its unavailable recovery checkpoint is disclosed. The standalone and Bridge UI preserve warning feedback. Six controller regressions were added; three reproduced failures before repair, and the complete Node suite passes 42/42. A separate browser storage-denial fixture was added to the hosted smoke runner; it remains unexecuted. DW-000 remains blocked on source import; direct Git DNS failed again, and the connected GitHub API sees only LICENSE on main at b42d1524ec06e31ea1f51773e81681e6dd857093. Use the R6 snapshot instead of R5 when importing, and reconcile any newer remote work. No remote integration or native browser acceptance is claimed.
+
+### R7 — attachment serialization, interrupted audition cleanup, and publication transport (2026-11-29)
+
+Owner/session: R7 sequential local engineering; source anchor R6 archive SHA-256 `ef88152ac7f37deb34f7e69b512a834e48648bdd9bb65968056feaf07de5bb29`; observed remote main `b42d1524ec06e31ea1f51773e81681e6dd857093`. DW-012 partial: an interrupted audio context now clears audition voices and queued MIDI even with transport stopped, and cancels at the frozen clock instead of leaving an audible fade scheduled on resume. DW-031/DW-032 partial: attachment reserves the connecting state before storage and engine shutdown, shares one in-flight connection, blocks edits and replacement during the transition, leaves standalone intact after failed checkpoint, and ignores stale client events after detach/close. Added six controller regressions, one audio regression, and one Node integration test using genuine BroadcastChannel with substituted lock/recovery boundaries. `npm test`: 50/50. Hosted browser runner now includes two-page attach/edit/disconnect/recovery and Piano Roll compose/save/reopen/non-silent stereo PCM export, not yet executed. DW-020 imported-media mixer remains Planned; these changes do not implement media channels. DW-000 remains blocked on remote publication; direct Git DNS still fails. Use R7 complete archive (supersedes R6) or accompanying ASCII exact-blob transfer manifest to publish a complete reviewed source branch through the connected GitHub API without relying on CLI network. Compare all source blob SHAs and final tree, preserve existing LICENSE/history and do not merge before applicable qualification/review. See issue #1. No native browser or hardware acceptance claimed.
+
+### DW-000 — GitHub source publication (2026-11-29)
+
+Current owner/session: integration coordinator; branch `import/daewaeb-r7-baseline`, PR #2, parent main `b42d1524ec06e31ea1f51773e81681e6dd857093`. The complete R7 snapshot (54 files) is now published in commit `58bd5ddc946389f5d6683d6b9fe618a9c08eddc0`; the GitHub tree `63a29da676cc0cc23c7c4758db7c7e5e42be6ac0` matches the locally verified exact R7 manifest plus unchanged LICENSE. DW-000 **In progress**: publication complete, integration pending. Node 50/50 local pass; hosted Node check passed. Run 46285673248 failed all three browser jobs before browser tests ran: ubuntu-latest resolved to unsupported 26.04 with Playwright 1.57. Pin browser runner to ubuntu-24.04 and requalify on current head. Required browser cases and assertions unchanged. Do not merge until checks and review qualify; branch protection detail API denied (403). The earlier import-blocked notes are historical, not current. DW-020 and DW-021 remain planned; no hardware acceptance or full browser acceptance yet.

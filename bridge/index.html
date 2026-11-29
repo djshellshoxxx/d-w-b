@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#101411"><title>Bridge · dæwæb</title><link rel="stylesheet" href="../src/styles.css"><link rel="stylesheet" href="../src/bridge.css"><link rel="stylesheet" href="../src/bridge-rack.css"></head>
+<body class="bridge-page">
+<a class="skip-link" href="#main">Skip to Bridge controls</a>
+<div class="app-shell">
+  <header class="topbar">
+    <a class="brand" href="../bridge/" aria-label="dæwæb Bridge"><span class="brand-mark" aria-hidden="true">dæ</span><span>dæwæb<small>DAW WEB</small></span></a>
+    <nav aria-label="Workspace"><a class="nav-active" href="./">Bridge</a><a data-launch="piano-roll" href="../piano-roll/" target="daewaeb-piano-roll">Piano roll ↗</a><a data-launch="mixer" href="../mixer/" target="daewaeb-mixer">Mixer ↗</a><a data-launch="effects" href="../effects/" target="daewaeb-effects">Effects rack ↗</a></nav>
+    <div class="session-label mono">LOCAL SESSION <span id="session-id">main</span></div>
+  </header>
+  <main id="main">
+    <section class="page-heading">
+      <div><p class="eyebrow">dæwæb studio control</p><h1>Bridge<span class="heading-dot" aria-hidden="true">.</span></h1><p class="muted">Your whole studio, from one rack.</p></div>
+      <div class="owner-state"><span id="owner-dot" class="status-dot"></span><div><strong id="owner-label">Starting Bridge</strong><span id="owner-caption" class="muted">Checking session ownership</span></div><button id="claim" hidden>Claim control</button></div>
+    </section>
+    <div class="bridge-master rack-unit">
+      <div class="master-nameplate"><div><span class="equipment-model mono">BR-01</span><h2>BRIDGE</h2><span class="equipment-subtitle">MASTER CLOCK · PROJECT CONTROL</span></div><span class="rack-label mono">SESSION CONTROLLER</span></div>
+    <section class="project-bar panel" aria-label="Project">
+      <div class="project-identity"><label for="project-name" class="eyebrow">Project</label><input id="project-name" maxlength="80" value="First light" data-edit><span id="save-status" class="muted small">Opening recovery store…</span></div>
+      <div class="toolbar"><button id="undo" title="Undo last project edit" data-edit>↶ Undo</button><button id="redo" title="Redo project edit" data-edit>↷ Redo</button><button id="new" data-edit>New</button><button id="open" data-edit>Open project</button><input id="project-file" type="file" accept=".json,.daewaeb,application/json" hidden><button id="save" class="primary">Save project ↓</button></div>
+    </section>
+    <section class="transport panel" aria-label="Master transport">
+      <div class="transport-buttons"><button id="play" class="primary play" data-edit>▶ <span>Play</span></button><button id="pause" aria-label="Pause playback" data-edit>Ⅱ</button><button id="stop" aria-label="Stop and return to start" data-edit>■</button></div>
+      <div class="position"><span class="eyebrow">Bar · Beat · Tick</span><output id="position" class="mono">001.1.00</output><span id="transport-state" class="muted small">Stopped</span></div>
+      <label class="tempo field"><span>BPM</span><input id="bpm" type="number" min="40" max="240" step="1" value="120" data-edit></label>
+      <label class="field signature"><span>Time</span><select id="beats-per-bar" data-edit><option value="3">3 / 4</option><option value="4" selected>4 / 4</option><option value="5">5 / 4</option><option value="6">6 / 4</option><option value="7">7 / 4</option></select></label>
+      <div class="transport-toggles"><button id="loop" aria-pressed="true" data-edit>↻ Loop</button><button id="metronome" aria-pressed="false" data-edit>Click</button></div>
+      <label class="master field"><span>Master <output id="master-value">70%</output></span><input id="master" type="range" min="0" max="1" step="0.01" value="0.7" data-edit></label>
+      <button id="panic" class="panic" data-edit>All notes off</button>
+    </section>
+    </div>
+    <section class="connections studio-cabinet" id="connection-rack" aria-labelledby="connections-heading">
+      <svg id="bridge-cables" class="bridge-cables" aria-hidden="true" focusable="false"></svg>
+      <div class="bridge-patchbay rack-unit">
+        <div class="patchbay-title"><div><span class="equipment-model mono">BR-01 / LINK</span><h2 id="connections-heading">Studio connections</h2><p>Each device opens its own close-up workspace.</p></div><span id="connected-count" class="count-badge mono">0 ONLINE</span></div>
+        <div class="patch-port-bank" aria-label="Bridge module connections"><div class="patch-port"><span class="port-caption mono">01</span><span class="socket bridge-port" data-bridge-port="piano-roll" aria-hidden="true"></span><span class="port-name">Piano roll</span></div>
+<div class="patch-port"><span class="port-caption mono">02</span><span class="socket bridge-port" data-bridge-port="mixer" aria-hidden="true"></span><span class="port-name">Mixer</span></div>
+<div class="patch-port"><span class="port-caption mono">03</span><span class="socket bridge-port" data-bridge-port="effects" aria-hidden="true"></span><span class="port-name">Effects</span></div>
+<div class="patch-port"><span class="port-caption mono">04</span><span class="socket bridge-port" data-bridge-port="instruments" aria-hidden="true"></span><span class="port-name">Instruments</span></div>
+<div class="patch-port"><span class="port-caption mono">05</span><span class="socket bridge-port" data-bridge-port="arranger" aria-hidden="true"></span><span class="port-name">Arranger</span></div>
+<div class="patch-port"><span class="port-caption mono">06</span><span class="socket bridge-port" data-bridge-port="audio-editor" aria-hidden="true"></span><span class="port-name">Audio editor</span></div>
+<div class="patch-port"><span class="port-caption mono">07</span><span class="socket bridge-port" data-bridge-port="recorder" aria-hidden="true"></span><span class="port-name">Recorder</span></div>
+<div class="patch-port"><span class="port-caption mono">08</span><span class="socket bridge-port" data-bridge-port="export" aria-hidden="true"></span><span class="port-name">Export</span></div></div>
+      </div>
+      <div class="device-grid"><article class="module-row rack-device device-keys" id="module-piano-roll" data-module="piano-roll" aria-labelledby="name-piano-roll">
+ <div class="device-inlet"><span class="socket device-port" data-device-port="piano-roll" aria-hidden="true"></span><span class="mono">LINK 01</span></div>
+ <a class="module-open" data-launch="piano-roll" href="../piano-roll/" target="daewaeb-piano-roll" aria-label="Open Workspace: Piano roll">
+ <div class="device-nameplate"><span class="module-symbol mono" aria-hidden="true">01</span><div class="module-info"><h3 id="name-piano-roll">Piano roll</h3><p>NOTE SEQUENCER</p></div><span class="device-power" aria-hidden="true">⏻</span></div>
+ <div class="device-screen">
+   <div class="screen-header mono"><span>PATTERN / LIVE</span><span class="screen-off">OFF</span><span class="screen-on" data-stat="status">READY</span></div>
+   <div class="device-illustration illustration-keys"><svg data-note-preview viewBox="0 0 240 64" role="img" aria-label="Note pattern unavailable: tool disconnected"><path class="preview-grid" d="M0 16H240 M0 32H240 M0 48H240 M30 0V64 M60 0V64 M90 0V64 M120 0V64 M150 0V64 M180 0V64 M210 0V64"/><g data-note-shapes></g><path data-note-playhead d="M0 0V64" style="display:none"/></svg></div>
+   <dl><div><dt>BPM</dt><dd data-stat="bpm">—</dd></div><div><dt title="MIDI events across the complete session">SESSION MIDI/s</dt><dd data-stat="midi">—</dd></div><div><dt>NOTES</dt><dd data-stat="notes">—</dd></div></dl>
+ </div>
+ <div class="device-controls" aria-hidden="true"><span class="hardware-knob"></span><span class="hardware-knob small-knob"></span><span class="device-action">OPEN WORKSPACE<b>↗</b></span></div>
+ </a>
+ <div class="module-health"><span class="status-dot"></span><span class="health-label">Not connected</span><small class="peer-detail">Works standalone</small></div>
+</article>
+<article class="module-row rack-device device-faders" id="module-mixer" data-module="mixer" aria-labelledby="name-mixer">
+ <div class="device-inlet"><span class="socket device-port" data-device-port="mixer" aria-hidden="true"></span><span class="mono">LINK 02</span></div>
+ <a class="module-open" data-launch="mixer" href="../mixer/" target="daewaeb-mixer" aria-label="Open Workspace: Mixer">
+ <div class="device-nameplate"><span class="module-symbol mono" aria-hidden="true">02</span><div class="module-info"><h3 id="name-mixer">Mixer</h3><p>MIX CONSOLE</p></div><span class="device-power" aria-hidden="true">⏻</span></div>
+ <div class="device-screen">
+   <div class="screen-header mono"><span>MONITOR / LIVE</span><span class="screen-off">OFF</span><span class="screen-on" data-stat="status">READY</span></div>
+   <div class="device-illustration illustration-faders"><div class="mini-live-meters"><label>KEYS <meter data-live-meter="keys" min="0" max="1" value="0" aria-label="Keys mono monitoring peak"></meter></label><label>DRUMS <meter data-live-meter="drums" min="0" max="1" value="0" aria-label="Drums mono monitoring peak"></meter></label><label>MASTER <meter data-live-meter="master" min="0" max="1" value="0" aria-label="Master mono monitoring peak"></meter></label></div></div>
+   <dl><div><dt>LEVEL</dt><dd data-stat="peak">—</dd></div><div><dt>CHANNELS</dt><dd data-stat="channels">—</dd></div><div><dt>MASTER</dt><dd data-stat="gain">—</dd></div></dl>
+ </div>
+ <div class="device-controls" aria-hidden="true"><span class="hardware-knob"></span><span class="hardware-knob small-knob"></span><span class="device-action">OPEN WORKSPACE<b>↗</b></span></div>
+ </a>
+ <div class="module-health"><span class="status-dot"></span><span class="health-label">Not connected</span><small class="peer-detail">Works standalone</small></div>
+</article>
+<article class="module-row rack-device device-effects preview-device" id="module-effects" data-module="effects" aria-labelledby="name-effects">
+ <div class="device-inlet"><span class="socket device-port" data-device-port="effects" aria-hidden="true"></span><span class="mono">LINK 03</span></div>
+ <a class="module-open" data-launch="effects" href="../effects/" target="daewaeb-effects" aria-label="Open Effects rack design preview">
+ <div class="device-nameplate"><span class="module-symbol mono" aria-hidden="true">03</span><div class="module-info"><h3 id="name-effects">Effects</h3><p>PROCESSOR RACK</p></div><span class="device-power" aria-hidden="true">⏻</span></div>
+ <div class="device-screen"><div class="screen-header mono"><span>STATUS / TELEMETRY</span><span class="screen-off">OFF</span><span class="screen-on">LINKED</span></div><div class="device-illustration illustration-effects" aria-hidden="true"><div class="mini-effects"><span><i></i><b></b><b></b><b></b></span><span><i></i><b></b><b></b><b></b></span></div><div class="mini-crt"><i>PLUGIN</i></div></div><dl><div><dt>EFFECTS</dt><dd data-stat="effects">—</dd></div><div><dt>PLUGINS</dt><dd data-stat="plugins">—</dd></div><div><dt>FORMAT</dt><dd data-stat="format">—</dd></div></dl></div>
+ <div class="device-controls" aria-hidden="true"><span class="hardware-knob"></span><span class="hardware-knob small-knob"></span><span class="device-action">VIEW GUI PREVIEW<b>↗</b></span></div>
+ </a>
+ <div class="module-health"><span class="status-dot"></span><span class="health-label">Design preview</span><small class="peer-detail">GUI preview · host planned</small></div>
+</article>
+<article class="module-row rack-device device-synth planned-device" id="module-instruments" data-module="instruments" aria-labelledby="name-instruments">
+ <div class="device-inlet"><span class="socket device-port" data-device-port="instruments" aria-hidden="true"></span><span class="mono">LINK 04</span></div>
+ <div class="module-open unavailable-device">
+ <div class="device-nameplate"><span class="module-symbol mono" aria-hidden="true">04</span><div class="module-info"><h3 id="name-instruments">Instruments</h3><p>SOUND MODULE</p></div><span class="device-power" aria-hidden="true">⏻</span></div>
+ <div class="device-screen"><div class="screen-header mono"><span>STATUS / TELEMETRY</span><span class="screen-off">OFF</span><span class="screen-on">LINKED</span></div><div class="device-illustration illustration-synth" aria-hidden="true"><div class="mini-synth-screen"></div><div class="mini-knobs"><i></i><i></i><i></i><i></i><i></i></div></div><dl><div><dt>VOICES</dt><dd data-stat="voices">—</dd></div><div><dt>MIDI / S</dt><dd data-stat="midi">—</dd></div><div><dt>PRESET</dt><dd data-stat="preset">—</dd></div></dl></div>
+ <div class="device-controls" aria-hidden="true"><span class="hardware-knob"></span><span class="hardware-knob small-knob"></span><span class="device-action">NOT BUILT YET<b>↗</b></span></div>
+ </div>
+ <div class="module-health"><span class="status-dot"></span><span class="health-label">Planned</span><small class="peer-detail">Standalone tool planned</small></div>
+</article>
+<article class="module-row rack-device device-timeline planned-device" id="module-arranger" data-module="arranger" aria-labelledby="name-arranger">
+ <div class="device-inlet"><span class="socket device-port" data-device-port="arranger" aria-hidden="true"></span><span class="mono">LINK 05</span></div>
+ <div class="module-open unavailable-device">
+ <div class="device-nameplate"><span class="module-symbol mono" aria-hidden="true">05</span><div class="module-info"><h3 id="name-arranger">Arranger</h3><p>SONG WORKSTATION</p></div><span class="device-power" aria-hidden="true">⏻</span></div>
+ <div class="device-screen"><div class="screen-header mono"><span>STATUS / TELEMETRY</span><span class="screen-off">OFF</span><span class="screen-on">LINKED</span></div><div class="device-illustration illustration-timeline" aria-hidden="true"><div class="mini-timeline"><i></i><i></i><i></i><i></i></div></div><dl><div><dt>POSITION</dt><dd data-stat="position">—</dd></div><div><dt>CLIPS</dt><dd data-stat="clips">—</dd></div><div><dt>LENGTH</dt><dd data-stat="length">—</dd></div></dl></div>
+ <div class="device-controls" aria-hidden="true"><span class="hardware-knob"></span><span class="hardware-knob small-knob"></span><span class="device-action">NOT BUILT YET<b>↗</b></span></div>
+ </div>
+ <div class="module-health"><span class="status-dot"></span><span class="health-label">Planned</span><small class="peer-detail">Standalone tool planned</small></div>
+</article>
+<article class="module-row rack-device device-wave planned-device" id="module-audio-editor" data-module="audio-editor" aria-labelledby="name-audio-editor">
+ <div class="device-inlet"><span class="socket device-port" data-device-port="audio-editor" aria-hidden="true"></span><span class="mono">LINK 06</span></div>
+ <div class="module-open unavailable-device">
+ <div class="device-nameplate"><span class="module-symbol mono" aria-hidden="true">06</span><div class="module-info"><h3 id="name-audio-editor">Audio editor</h3><p>WAVEFORM WORKSTATION</p></div><span class="device-power" aria-hidden="true">⏻</span></div>
+ <div class="device-screen"><div class="screen-header mono"><span>STATUS / TELEMETRY</span><span class="screen-off">OFF</span><span class="screen-on">LINKED</span></div><div class="device-illustration illustration-wave" aria-hidden="true"><div class="mini-wave"><i style="--wave-height:12%"></i><i style="--wave-height:20%"></i><i style="--wave-height:44%"></i><i style="--wave-height:34%"></i><i style="--wave-height:61%"></i><i style="--wave-height:87%"></i><i style="--wave-height:100%"></i><i style="--wave-height:55%"></i><i style="--wave-height:25%"></i><i style="--wave-height:40%"></i><i style="--wave-height:68%"></i><i style="--wave-height:48%"></i><i style="--wave-height:18%"></i><i style="--wave-height:32%"></i><i style="--wave-height:76%"></i><i style="--wave-height:89%"></i><i style="--wave-height:54%"></i><i style="--wave-height:34%"></i><i style="--wave-height:24%"></i><i style="--wave-height:12%"></i></div></div><dl><div><dt>SAMPLES</dt><dd data-stat="samples">—</dd></div><div><dt>RATE</dt><dd data-stat="rate">—</dd></div><div><dt>CHANNELS</dt><dd data-stat="channels">—</dd></div></dl></div>
+ <div class="device-controls" aria-hidden="true"><span class="hardware-knob"></span><span class="hardware-knob small-knob"></span><span class="device-action">NOT BUILT YET<b>↗</b></span></div>
+ </div>
+ <div class="module-health"><span class="status-dot"></span><span class="health-label">Planned</span><small class="peer-detail">Standalone tool planned</small></div>
+</article>
+<article class="module-row rack-device device-tape planned-device" id="module-recorder" data-module="recorder" aria-labelledby="name-recorder">
+ <div class="device-inlet"><span class="socket device-port" data-device-port="recorder" aria-hidden="true"></span><span class="mono">LINK 07</span></div>
+ <div class="module-open unavailable-device">
+ <div class="device-nameplate"><span class="module-symbol mono" aria-hidden="true">07</span><div class="module-info"><h3 id="name-recorder">Recorder</h3><p>MULTITRACK RECORDER</p></div><span class="device-power" aria-hidden="true">⏻</span></div>
+ <div class="device-screen"><div class="screen-header mono"><span>STATUS / TELEMETRY</span><span class="screen-off">OFF</span><span class="screen-on">LINKED</span></div><div class="device-illustration illustration-tape" aria-hidden="true"><div class="mini-tape"><i></i><b></b><i></i></div></div><dl><div><dt>INPUT</dt><dd data-stat="input">—</dd></div><div><dt>TAKES</dt><dd data-stat="takes">—</dd></div><div><dt>TIME</dt><dd data-stat="time">—</dd></div></dl></div>
+ <div class="device-controls" aria-hidden="true"><span class="hardware-knob"></span><span class="hardware-knob small-knob"></span><span class="device-action">NOT BUILT YET<b>↗</b></span></div>
+ </div>
+ <div class="module-health"><span class="status-dot"></span><span class="health-label">Planned</span><small class="peer-detail">Standalone tool planned</small></div>
+</article>
+<article class="module-row rack-device device-export planned-device" id="module-export" data-module="export" aria-labelledby="name-export">
+ <div class="device-inlet"><span class="socket device-port" data-device-port="export" aria-hidden="true"></span><span class="mono">LINK 08</span></div>
+ <div class="module-open unavailable-device">
+ <div class="device-nameplate"><span class="module-symbol mono" aria-hidden="true">08</span><div class="module-info"><h3 id="name-export">Export</h3><p>RENDER STATION</p></div><span class="device-power" aria-hidden="true">⏻</span></div>
+ <div class="device-screen"><div class="screen-header mono"><span>STATUS / TELEMETRY</span><span class="screen-off">OFF</span><span class="screen-on">LINKED</span></div><div class="device-illustration illustration-export" aria-hidden="true"><div class="mini-export"><i></i><span>RENDER</span><b></b></div></div><dl><div><dt>FORMAT</dt><dd data-stat="format">—</dd></div><div><dt>PROGRESS</dt><dd data-stat="progress">—</dd></div><div><dt>QUEUE</dt><dd data-stat="queue">—</dd></div></dl></div>
+ <div class="device-controls" aria-hidden="true"><span class="hardware-knob"></span><span class="hardware-knob small-knob"></span><span class="device-action">NOT BUILT YET<b>↗</b></span></div>
+ </div>
+ <div class="module-health"><span class="status-dot"></span><span class="health-label">Planned</span><small class="peer-detail">Standalone tool planned</small></div>
+</article></div>
+      <div class="rack-legend"><span><i class="status-dot connected"></i>Connected and active</span><span><i class="status-dot"></i>Off or not connected</span><span>Tools can also run standalone.</span></div>
+      <p class="rack-help">Open a workspace, then choose Connect to Bridge. These cables carry session control and timing. Audio routing belongs inside each tool. Session MIDI counts events across the whole project.</p>
+      <div id="peer-list" class="peer-list" aria-label="Connected page instances"></div>
+    </section>
+    <div class="dashboard utility-rack">
+      <div class="main-column">
+        <section class="panel recovery" aria-labelledby="recovery-heading">
+          <div class="section-heading"><div><h2 id="recovery-heading">Project &amp; recovery</h2><p class="muted small">Two local checkpoints, plus your portable project file.</p></div><span id="autosave-label" class="tag">Autosave on</span></div>
+          <div class="checkpoint-grid"><div><span class="eyebrow">Latest checkpoint</span><strong id="latest-time">No checkpoint yet</strong><span id="latest-name" class="muted small">Make an edit or save a checkpoint.</span></div><div><span class="eyebrow">Previous checkpoint</span><strong id="previous-time">No earlier version</strong><span id="previous-name" class="muted small">Kept when a new version saves.</span></div></div>
+          <div class="toolbar"><button id="checkpoint" data-edit>Save checkpoint</button><button id="restore" data-edit>Restore previous</button><button id="export-wav">Export mix WAV ↓</button></div>
+          <p class="muted small recovery-note">Recovery restores saved notes, sounds, mix and settings. Playback resumes only when you press Play. Keep project files as backups.</p>
+        </section>
+      </div>
+      <aside class="monitor-column">
+        <section class="panel monitor" aria-labelledby="monitor-heading"><div class="section-heading"><h2 id="monitor-heading">Live monitor</h2><span id="engine-state" class="tag">Idle</span></div><div class="monitor-screen"><div class="output-display"><div><span class="eyebrow">Master peak</span><strong id="peak-label" class="mono">−∞ <small>dBFS</small></strong></div><meter id="peak-meter" min="0" max="1" value="0" aria-label="Master output amplitude"></meter></div><dl class="stats-list"><div><dt>Sample rate</dt><dd id="sample-rate">Not started</dd></div><div><dt>Output latency</dt><dd id="output-latency">Unavailable</dd></div><div><dt>Active voices</dt><dd id="active-voices">0</dd></div><div><dt>MIDI events / sec</dt><dd id="midi-rate">0</dd></div><div><dt>Scheduled events</dt><dd id="scheduled-events">0</dd></div><div><dt>Late scheduler ticks</dt><dd id="late-ticks">0</dd></div></dl></div></section>
+        <section class="panel midi-monitor" aria-labelledby="midi-heading"><div class="section-heading"><h2 id="midi-heading">MIDI activity</h2><button id="clear-midi" class="text-button">Clear</button></div><div class="midi-screen"><p class="muted small">Scheduled software events · audio-clock seconds</p><ol id="midi-log" class="midi-log mono"><li class="empty-log">Press Play or audition a note.</li></ol></div><div class="midi-footer"><span id="midi-total" class="mono">0 events</span><button id="freeze-midi" class="text-button" aria-pressed="false">Freeze log</button></div></section>
+      </aside>
+    </div>
+    <details class="panel advanced" id="advanced"><summary>Advanced control <span class="muted">Timing, shared sound, recovery &amp; connection settings</span></summary><div class="advanced-grid">
+      <section><h2>Audio scheduling</h2><label class="field"><span>Lookahead (ms)</span><input id="lookahead" type="number" min="50" max="250" step="5" data-edit></label><label class="field"><span>Scheduler interval (ms)</span><input id="scheduler" type="number" min="10" max="50" step="1" data-edit></label><p class="muted small">More lookahead gives the scheduler more margin; edits to queued notes take longer to reach audio.</p></section>
+      <section><h2>Loop region</h2><label class="field"><span>Start (quarter-note beats)</span><input id="loop-start" type="number" min="0" max="7.75" step="0.25" data-edit></label><label class="field"><span>End (quarter-note beats)</span><input id="loop-end" type="number" min="0.25" max="8" step="0.25" data-edit></label><p class="muted small">This prototype contains an eight-beat sequence. The time signature changes bar divisions.</p></section>
+      <section><h2>Recovery &amp; connection</h2><label class="check-field"><input id="autosave" type="checkbox" data-edit> Enable autosave</label><label class="field"><span>Save delay (ms)</span><input id="autosave-ms" type="number" min="500" max="5000" step="100" data-edit></label><label class="field"><span>Heartbeat timeout (ms)</span><input id="heartbeat" type="number" min="4000" max="20000" step="1000" data-edit></label></section>
+      <section><h2>Shared instrument</h2><label class="field"><span>Waveform</span><select id="waveform" data-edit><option>triangle</option><option>sine</option><option>sawtooth</option><option>square</option></select></label><label class="field"><span>Attack (seconds)</span><input id="attack" type="number" min="0.005" max="1" step="0.005" data-edit></label><label class="field"><span>Release (seconds)</span><input id="release" type="number" min="0.05" max="2" step="0.05" data-edit></label><label class="field"><span>Low-pass cutoff (Hz)</span><input id="cutoff" type="number" min="200" max="18000" step="100" data-edit></label></section>
+    </div><div class="shared-mix"><h2>Shared channel controls</h2><div id="bridge-tracks"></div></div></details>
+    <p id="notice" class="notice" role="status">Starting Bridge…</p>
+    <footer class="workspace-footer"><span>dæwæb · Bridge prototype</span><span>Audio stays on this device · Tools work independently</span></footer>
+  </main>
+</div>
+<script type="module" src="../src/bridge.js"></script>
+</body></html>
