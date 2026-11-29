@@ -322,6 +322,54 @@ def check_media_recovery(browser, origin):
         denied.close()
 
 
+def check_media_keyboard_layout(browser, origin):
+    """Viewport and keyboard acceptance; not a physical touch-device test."""
+    import io
+    out = io.BytesIO()
+    with wave.open(out, 'wb') as audio:
+        audio.setnchannels(1); audio.setsampwidth(2); audio.setframerate(8000)
+        audio.writeframes(struct.pack('<h', 4096) * 80)
+    context = browser.new_context(viewport={'width': 320, 'height': 700}, reduced_motion='reduce')
+    try:
+        page = context.new_page()
+        page.goto(origin + '/mixer/?media=1', wait_until='domcontentloaded')
+        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery ready.')
+        page.locator('#media-import').set_input_files([
+            {'name': 'First-long-audio-filename-for-layout.wav', 'mimeType': 'audio/wav', 'buffer': out.getvalue()},
+            {'name': 'Second.wav', 'mimeType': 'audio/wav', 'buffer': out.getvalue()},
+        ])
+        first = page.get_by_role('group', name='Track 1: First-long-audio-filename-for-layout.wav')
+        second = page.get_by_role('group', name='Track 2: Second.wav')
+        expect(first).to_be_visible()
+        expect(second).to_be_visible()
+        for width in (320, 390, 768, 1280):
+            page.set_viewport_size({'width': width, 'height': 800})
+            assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth + 1'), width
+            assert page.locator('#media-play').bounding_box()['height'] >= 44, width
+        page.set_viewport_size({'width': 390, 'height': 800})
+        gain = first.get_by_role('slider', name='Gain', exact=True)
+        gain.focus()
+        gain.press('Home')
+        expect(gain).to_have_value('0')
+        expect(gain).to_be_focused()
+        mute = first.get_by_role('checkbox', name='Mute')
+        mute.focus()
+        mute.press('Space')
+        expect(mute).to_be_checked()
+        remove = first.get_by_role('button', name='Remove First-long-audio-filename-for-layout.wav')
+        remove.focus()
+        remove.press('Enter')
+        remaining = page.get_by_role('button', name='Remove Second.wav')
+        expect(remaining).to_be_focused()
+        remaining.press('Enter')
+        expect(page.locator('#media-import')).to_be_focused()
+        expect(page.locator('.media-strip')).to_have_count(0)
+        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery saved.')
+        print('Imported mixer: 320/390/768/1280 px layout, keyboard gain/mute, removal focus and empty recovery: passed', flush=True)
+    finally:
+        context.close()
+
+
 def run(browser_name):
     child, lines = serve()
     try:
@@ -362,6 +410,7 @@ def run(browser_name):
                 check_media_mixer(browser, origin)
                 check_media_preview_timeout(browser, origin)
                 check_media_recovery(browser, origin)
+                check_media_keyboard_layout(browser, origin)
                 # Separate deliberate failure injection from genuine native IDB tests.
                 denied = browser.new_context()
                 try:
