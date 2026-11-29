@@ -9,6 +9,10 @@ const isPiano = kind === 'piano-roll';
 const sessionId = safeSession(new URL(location.href).searchParams.get('session') || 'main');
 const controller = new ToolController(kind);
 const app = document.querySelector('#tool-app');
+// Do not accept edits or audio gestures before asynchronous recovery settles.
+// Otherwise a late recovery read can overwrite a newly edited project.
+app.inert = true;
+app.setAttribute('aria-busy', 'true');
 const $ = id => document.getElementById(id);
 const noteName = pitch => `${['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'][pitch % 12]}${Math.floor(pitch / 12) - 1}`;
 const decibels = gain => gain > 0 ? `${(20 * Math.log10(gain)).toFixed(1)} dB` : '−∞ dB';
@@ -473,11 +477,19 @@ controller.addEventListener('status', () => {
   syncStatus();
   if (controller.statusText) feedback(controller.statusText, controller.mode === 'disconnected' || /recovery unavailable|recovery checkpoint unavailable|save failed/i.test(controller.statusText));
 });
-await run(async () => {
+const initialized = await run(async () => {
   await controller.init();
   syncProject();
   updateStats();
   feedback(controller.statusText || 'Ready in standalone mode. Press Play to enable audio.');
+  return true;
 });
-const statsTimer = setInterval(updateStats, 100);
+if (!initialized) {
+  // Unexpected initialization errors leave navigation and feedback accessible,
+  // but cannot expose an uninitialized project to editing.
+  for (const control of app.querySelectorAll('button, input, select')) control.disabled = true;
+}
+app.inert = false;
+app.removeAttribute('aria-busy');
+const statsTimer = initialized ? setInterval(updateStats, 100) : null;
 window.addEventListener('pagehide', () => { clearInterval(statsTimer); clearTimeout(waveformTimer); controller.close(); });

@@ -121,6 +121,37 @@ def check_piano_export(browser, origin):
         context.close()
 
 
+def check_tool_startup_gate(browser, origin):
+    """Hold only the recovery read; the normal UI must not accept early edits."""
+    context = browser.new_context()
+    try:
+        page = context.new_page()
+        def delayed_read(route):
+            response = route.fetch()
+            body = response.text()
+            anchor = 'async read() {'
+            assert body.count(anchor) == 1
+            body = body.replace(anchor, anchor + '\n    await new Promise(resolve => { globalThis.__releaseRecoveryRead = resolve; });', 1)
+            route.fulfill(response=response, body=body)
+        page.route('**/src/core/persistence.js', delayed_read)
+        page.goto(origin + '/piano-roll/', wait_until='commit')
+        page.wait_for_function("typeof globalThis.__releaseRecoveryRead === 'function'", polling=50)
+        expect(page.locator('#tool-app')).to_have_attribute('aria-busy', 'true')
+        assert page.locator('#tool-app').evaluate('(el) => el.inert')
+        assert page.locator('#project-name').evaluate("""el => {
+            el.focus(); return document.activeElement !== el;
+        }"""), 'startup recovery must prevent user focus and edits'
+        page.evaluate('globalThis.__releaseRecoveryRead()')
+        expect(page.locator('#connection-state')).to_have_text('Standalone')
+        expect(page.locator('#tool-app')).not_to_have_attribute('aria-busy', 'true')
+        assert not page.locator('#tool-app').evaluate('(el) => el.inert')
+        page.locator('#project-name').focus()
+        expect(page.locator('#project-name')).to_be_focused()
+        print('Standalone startup: delayed recovery gates edits until initialized: passed', flush=True)
+    finally:
+        context.close()
+
+
 def check_piano_live_history(browser, origin):
     """Native keyboard editing, history, live audio telemetry and autosave recovery."""
     context = browser.new_context()
@@ -135,6 +166,7 @@ def check_piano_live_history(browser, origin):
             const {createProject} = await import('/src/core/project.js');
             const p = createProject();
             return {...p, name: 'Keyboard recovery fixture', notes: [], drums: [],
+                instrument: {...p.instrument, release: 1.5},
                 settings: {...p.settings, autosave: true, autosaveMs: 500}};
         }""")
         page.locator('#project-file').set_input_files({
@@ -171,9 +203,36 @@ def check_piano_live_history(browser, origin):
         expect(page.locator('#piano-undo')).to_be_disabled()
         expect(page.locator('#piano-redo')).to_be_disabled()
         expect(page.locator('#play')).to_have_attribute('aria-pressed', 'false')
+        # Record the transient voice before the click; a post-click RAF poll can
+        # miss it on a busy/headless runner. Require an actual nonzero voice.
+        page.bring_to_front()
+        page.evaluate("""() => {
+            const voices = document.querySelector('#active-voices');
+            window.__auditionVoicePeak = 0;
+            const observe = () => {
+                window.__auditionVoicePeak = Math.max(window.__auditionVoicePeak,
+                    Number(voices.textContent) || 0);
+            };
+            window.__voiceObserver = new MutationObserver(observe);
+            window.__voiceObserver.observe(voices, {childList: true, characterData: true, subtree: true});
+            observe();
+        }""")
         page.locator('#audition').click()
         expect(page.locator('#engine-state')).to_have_text('running')
-        page.wait_for_function("Number(document.querySelector('#active-voices').textContent) > 0")
+        try:
+            page.wait_for_function("window.__auditionVoicePeak > 0", polling=50, timeout=10000)
+        except Exception:
+            print('Audition failure telemetry:', page.evaluate("""() => ({
+                voicePeak: window.__auditionVoicePeak,
+                state: document.querySelector('#engine-state').textContent,
+                voices: document.querySelector('#active-voices').textContent,
+                feedback: document.querySelector('#feedback').textContent,
+                visibility: document.visibilityState,
+                rate: document.querySelector('#sample-rate').textContent
+            })"""), flush=True)
+            raise
+        finally:
+            page.evaluate("window.__voiceObserver.disconnect()")
         expect(page.locator('#sample-rate')).to_have_text(re.compile(r'kHz$'))
         page.locator('#stop').click()
         expect(page.locator('#active-voices')).to_have_text('0')
@@ -480,6 +539,7 @@ def run(browser_name):
                 print(f'{browser_name} {browser.version}: 9 native IndexedDB checks passed', flush=True)
                 check_attachment(browser, origin)
                 check_piano_export(browser, origin)
+                check_tool_startup_gate(browser, origin)
                 check_piano_live_history(browser, origin)
                 check_media_mixer(browser, origin)
                 check_media_preview_timeout(browser, origin)
