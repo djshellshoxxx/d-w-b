@@ -170,6 +170,37 @@ export class SnapshotStore {
     });
   }
 
+  /** Compare the last observed snapshot pair and rotate in one transaction.
+   * Existing v1 records remain readable; callers must retain the returned pair.
+   */
+  async saveIfCurrent(project, expected) {
+    const copy = validateProject(project);
+    const serialized = JSON.stringify(copy);
+    const baseline = JSON.stringify(expected);
+    const db = await this.database();
+    return transact(db, 'readwrite', (store, complete, abort) => {
+      const request = store.get(this.key);
+      request.onsuccess = () => {
+        try {
+          const current = snapshots(request.result, true);
+          if (JSON.stringify(current) !== baseline) {
+            throw new PersistenceError('Another page changed local recovery. Download your project before reloading.', 'conflict');
+          }
+          if (current.latest && JSON.stringify(current.latest.project) === serialized) {
+            complete(current);
+            return;
+          }
+          const lastValid = current.latest || current.previous;
+          const latest = { project: copy, savedAt: new Date().toISOString() };
+          const previous = lastValid && JSON.stringify(lastValid.project) !== serialized ? lastValid : null;
+          const next = { latest, previous };
+          store.put(next, this.key);
+          complete(next);
+        } catch (error) { abort(error); }
+      };
+    });
+  }
+
   async clear() {
     const db = await this.database();
     return transact(db, 'readwrite', (store) => { store.delete(this.key); });

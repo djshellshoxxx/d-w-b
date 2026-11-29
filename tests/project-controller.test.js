@@ -162,3 +162,74 @@ test('a successful final checkpoint does not conceal an earlier backup failure',
     assert.equal(controller.history.length, 1);
   } finally { harness.close(); }
 });
+
+// A store adapter is used here to prove the controller's conflict and queue
+// behavior; native IndexedDB atomicity is covered in the browser journey.
+test('standalone checkpoint preserves local edits and original baseline on conflict', async () => {
+  const h = controllerForTest();
+  const {controller} = h;
+  try {
+    controller.guardRecovery = true;
+    const baseline = {latest:null, previous:null};
+    controller.store.read = async () => baseline;
+    await controller.init();
+    let calls = 0;
+    controller.store.saveIfCurrent = async (project, expected) => {
+      calls++;
+      assert.deepEqual(expected, baseline);
+      assert.equal(project.name, 'Local edit');
+      throw new Error('Another page changed local recovery');
+    };
+    await controller.dispatch({type:'project.rename', name:'Local edit'});
+    await assert.rejects(controller.checkpoint(), /Another page/);
+    await assert.rejects(controller.checkpoint(), /Another page/);
+    assert.equal(calls, 2);
+    assert.equal(controller.project.name, 'Local edit');
+    assert.deepEqual(controller.snapshots, baseline);
+    assert.equal(controller.dirty, true);
+    assert.equal(controller.saveStatus, 'Save failed');
+  } finally { h.close(); }
+});
+
+test('serialized standalone saves use the previous committed pair, not a later read', async () => {
+  const h = controllerForTest();
+  const {controller} = h;
+  try {
+    controller.guardRecovery = true;
+    const initial = {latest:null,previous:null};
+    let reads = 0;
+    controller.store.read = async () => { reads++; return initial; };
+    await controller.init();
+    const committed = [];
+    controller.store.saveIfCurrent = async (project, expected) => {
+      assert.deepEqual(expected, committed.at(-1) || initial);
+      const next = {latest:{project, savedAt:'2026-11-29T00:00:00.000Z'}, previous:expected.latest};
+      committed.push(next);
+      return next;
+    };
+    await controller.dispatch({type:'project.rename',name:'First'});
+    const a = controller.checkpoint();
+    await controller.dispatch({type:'project.rename',name:'Second'});
+    const b = controller.checkpoint();
+    await Promise.all([a,b]);
+    assert.equal(reads, 1);
+    assert.equal(committed[0].latest.project.name, 'First');
+    assert.equal(committed[1].latest.project.name, 'Second');
+    assert.equal(controller.dirty, false);
+  } finally { h.close(); }
+});
+
+test('unknown standalone recovery baseline does not permit a blind overwrite', async () => {
+  const h = controllerForTest();
+  const {controller} = h;
+  try {
+    controller.guardRecovery = true;
+    controller.store.read = async () => { throw new Error('storage denied'); };
+    await controller.init();
+    controller.store.saveIfCurrent = async () => assert.fail('Unknown baseline must not write');
+    await controller.dispatch({type:'project.rename',name:'Local edit'});
+    await assert.rejects(controller.checkpoint(), /not read safely/);
+    assert.equal(controller.dirty, true);
+    assert.equal(controller.project.name, 'Local edit');
+  } finally { h.close(); }
+});
