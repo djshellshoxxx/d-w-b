@@ -6,7 +6,7 @@ import { resumePreviewContext } from './core/media-preview.js';
 import { MediaRecoveryStore } from './core/media-recovery.js';
 
 const app = document.getElementById('tool-app');
-app.innerHTML = '<div class="tool-shell"><header class="tool-topbar"><a class="brand" href="../">dæwæb<span class="brand-sub">DAW WEB</span></a><nav aria-label="Tools"><a href="./">Built-in mixer</a><a href="../piano-roll/">Piano Roll</a></nav></header><main class="tool-rack"><div class="tool-heading"><div><div class="rack-engraving">MX–03 / LOCAL MEDIA CONSOLE</div><h1>Imported audio mixer</h1><p>Standalone imported media. Bridge attachment is unavailable in this mode. Audio stays on this device.</p></div></div><section class="panel"><div class="tool-panel-head"><div><h2>Media project</h2><p>PCM16 mono/stereo WAV · common sample rate · up to eight tracks, 60 seconds each, 16 MiB total. Preview restarts from the beginning; edits stop playback.</p></div></div><fieldset id="media-controls" class="media-controls"><legend class="sr-only">Imported audio project controls</legend><label class="field">Project name<input id="media-name" type="text" maxlength="80" value="Imported mix"></label><label class="field">Import WAV files<input id="media-import" type="file" accept=".wav,audio/wav" multiple></label><label class="field">Open portable mix<input id="media-open" type="file" accept=".daewaeb-mix"></label><div class="media-actions"><button class="button" id="media-save" type="button">Save portable mix</button><button class="button" id="media-export" type="button">Export WAV</button><button class="button primary" id="media-play" type="button">Play preview</button></div><label class="field">Master gain<input id="media-master" type="range" min="0" max="1" step="0.01" value="1"><output id="media-master-value">100%</output></label><div id="media-tracks" class="media-tracks"></div></fieldset><div class="media-stop"><button class="button" id="media-stop" type="button">Stop preview</button><span id="media-play-state" role="status">Stopped</span></div></section><div class="tool-notice" id="media-feedback" role="status" aria-live="polite">Select WAV files to start. Download a portable mix for a separate backup.</div><div class="tool-notice" id="media-recovery-state" role="status" aria-live="polite">Checking local media recovery…</div></main></div>';
+app.innerHTML = '<div class="tool-shell media-shell"><header class="tool-topbar"><a class="brand" href="../">dæwæb<span class="brand-sub">DAW WEB</span></a><nav aria-label="Tools"><a href="./">Built-in mixer</a><a href="../piano-roll/">Piano Roll</a></nav></header><main class="tool-rack"><div class="tool-heading"><div><div class="rack-engraving">MX–03 / LOCAL MEDIA CONSOLE</div><h1>Imported audio mixer</h1><p>Standalone imported media. Bridge attachment is unavailable in this mode. Audio stays on this device.</p></div></div><section class="panel"><div class="tool-panel-head"><div><h2>Media project</h2><p>PCM16 mono/stereo WAV · common sample rate · up to eight tracks, 60 seconds each, 16 MiB total. Preview restarts from the beginning; edits stop playback.</p></div></div><fieldset id="media-controls" class="media-controls"><legend class="sr-only">Imported audio project controls</legend><label class="field">Project name<input id="media-name" type="text" maxlength="80" value="Imported mix"></label><label class="field">Import WAV files<input id="media-import" type="file" accept=".wav,audio/wav" multiple></label><label class="field">Open portable mix<input id="media-open" type="file" accept=".daewaeb-mix"></label><div class="media-actions"><button class="button" id="media-save" type="button">Save portable mix</button><button class="button" id="media-export" type="button">Export WAV</button><button class="button primary" id="media-play" type="button">Play preview</button></div><label class="field">Master gain<input id="media-master" aria-label="Master gain" type="range" min="0" max="1" step="0.01" value="1"><output id="media-master-value">100%</output></label><div id="media-tracks" class="media-tracks"></div></fieldset><div class="media-stop"><button class="button" id="media-stop" type="button">Stop preview</button><span id="media-play-state" role="status">Stopped</span></div></section><div class="tool-notice" id="media-feedback" role="status" aria-live="polite">Select WAV files to start. Download a portable mix for a separate backup.</div><div class="tool-notice" id="media-recovery-state" role="status" aria-live="polite">Checking local media recovery…</div></main></div>';
 const $ = id => document.getElementById(id);
 let mix = { name: 'Imported mix', masterGain: 1, tracks: [] };
 let busy = false;
@@ -103,6 +103,7 @@ function range(label, value, min, max, update) {
   wrap.className = 'field';
   const input = document.createElement('input');
   input.type = 'range'; input.min = min; input.max = max; input.step = '0.01'; input.value = value;
+  input.setAttribute('aria-label', label);
   const output = document.createElement('output');
   output.textContent = String(Math.round(value * 100)) + '%';
   wrap.append(label, input, output);
@@ -118,10 +119,12 @@ function render() {
   $('media-master').value = mix.masterGain;
   $('media-master-value').textContent = Math.round(mix.masterGain * 100) + '%';
   $('media-tracks').replaceChildren();
-  for (const track of mix.tracks) {
+  for (const [index, track] of mix.tracks.entries()) {
     const strip = document.createElement('section');
     strip.className = 'channel-strip media-strip';
     strip.dataset.trackId = track.id;
+    strip.setAttribute('role', 'group');
+    strip.setAttribute('aria-label', `Track ${index + 1}: ${track.name}`);
     const heading = document.createElement('h3');
     heading.textContent = track.name;
     const details = document.createElement('p');
@@ -149,6 +152,10 @@ function render() {
       mix.tracks = mix.tracks.filter(item => item !== track);
       changed();
       render();
+      // Rendering replaces the strips; restore a useful keyboard focus position.
+      const strips = $('media-tracks').children;
+      const next = strips[Math.min(index, strips.length - 1)];
+      (next?.querySelector('button') || $('media-import')).focus();
     });
     strip.append(remove);
     $('media-tracks').append(strip);

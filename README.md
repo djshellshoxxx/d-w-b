@@ -20,9 +20,9 @@ Requires Node.js 20 or later; no production packages need installing.
 npm start
 ```
 
-Open `http://localhost:4173/bridge/`, `/mixer/`, `/piano-roll/`, or `/effects/`. Connected pages need the same origin, Web Locks and BroadcastChannel. Use HTTPS for hosted use. The Mixer includes a separate standalone imported audio mode at `/mixer/?media=1` with local PCM16 WAV import, controls, preview, portable mix save/open and WAV export. Automatic media recovery and Bridge integration remain pending; download a portable mix before leaving. The built-in mixer starts with traditional strips and offers horizontal waveform lanes for the built-in synth/drum tracks. Effects currently saves only a local interface layout: add, move, bypass, remove, Undo and serial routing preview; it does not process audio or connect to Bridge yet.
+Open `http://localhost:4173/bridge/`, `/mixer/`, `/piano-roll/`, or `/effects/`. Connected pages need the same origin, Web Locks and BroadcastChannel. Use HTTPS for hosted use. The Mixer includes a separate standalone imported audio mode at `/mixer/?media=1` with local PCM16 WAV import, controls, preview, portable mix save/open and WAV export. Automatic local media recovery retains current and previous snapshots and detects conflicting tab writes. Keep a separate portable backup; shared Bridge media integration remains pending. The built-in mixer starts with traditional strips and offers horizontal waveform lanes for the built-in synth/drum tracks. Effects currently saves only a local interface layout: add, move, bypass, remove, Undo and serial routing preview; it does not process audio or connect to Bridge yet.
 
-`npm test` runs project-validation, audio-scheduler, connection-state and workspace-navigation unit tests. Native IndexedDB browser checks are provided in `tests/persistence.browser.js`. The optional `scripts/browser-smoke.py` runner and `.github/workflows/qualification.yml` are prepared for Chromium, Firefox and WebKit; see [validation](docs/VALIDATION.md) for commands and limitations. Browser/device integration and visual checks remain pending.
+`npm test` runs project-validation, audio-scheduler, connection-state and workspace-navigation unit tests. Native IndexedDB browser checks are provided in `tests/persistence.browser.js`. The optional `scripts/browser-smoke.py` runner and `.github/workflows/qualification.yml` are prepared for Chromium, Firefox and WebKit; see [validation](docs/VALIDATION.md) for commands and limitations. Hosted Chromium, Firefox and WebKit regression checks are active; full visual and physical-device acceptance remains pending.
 
 ## Independent tools, connected Studio
 
@@ -59,7 +59,7 @@ Most entries remain target workflows. Bridge, Piano Roll and the two-track built
 
 ## Future implementation checkpoint
 
-After GUI decisions, qualify the prototypes in real browsers. The full mixer checkpoint still requires importing two audio files, mixing, saving/reopening their media and exporting. The built-in-track prototype does not meet that imported-audio checkpoint.
+After GUI decisions, qualify the prototypes in real browsers. The standalone imported-audio mixer now has hosted regression evidence for two-file import, mixing, preview, media-inclusive save/reopen, recovery and export. Desktop/mobile ergonomics, physical audio-device testing and shared media routing remain follow-up acceptance items.
 
 ## Documentation
 

@@ -8,3 +8,21 @@
 .media-strip .field input { width: 100%; }
 .media-check { display: inline-flex; gap: 4px; align-items: center; margin: 8px 10px 12px 0; }
 .media-strip button { display: block; }
+
+/* The media panel is brushed light metal, unlike the dark transport panels. */
+.media-shell .media-controls { grid-template-columns: minmax(0, 1fr); }
+.media-shell .media-controls > label.field { color: #283724; font-size: 13px; }
+.media-shell .media-controls input[type=file] { width: 100%; min-width: 0; }
+.media-shell .channel-strip .field { color: #283724; font-size: 12px; }
+.media-shell .media-check { min-height: 44px; font-size: 13px; cursor: pointer; }
+.media-shell .media-actions .button, .media-shell .media-stop .button,
+.media-shell .media-strip .button { min-height: 44px; max-width: 100%; white-space: normal; }
+.media-shell .media-stop { color: #283724; font-size: 13px; }
+.media-shell .media-controls input[type=range] { min-height: 44px; }
+.media-shell .tool-topbar nav { flex-wrap: wrap; }
+@media (max-width: 500px) {
+  .media-shell .tool-topbar { flex-wrap: wrap; padding-block: 12px; }
+  .media-shell .tool-topbar nav a { display: inline-flex; align-items: center; min-height: 44px; font-size: 12px; }
+  .media-shell .media-controls { padding: 12px; }
+  .media-shell .media-actions .button { flex: 1 1 100%; }
+}
