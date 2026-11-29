@@ -132,6 +132,7 @@ def check_media_mixer(browser, origin):
         return out.getvalue()
     a, b = fixture(16384), fixture(8192)
     context = browser.new_context(accept_downloads=True)
+    portable = None
     try:
         page = context.new_page()
         errors = []
@@ -140,6 +141,7 @@ def check_media_mixer(browser, origin):
         expect(page.locator('#connection-state')).to_have_text('Standalone', timeout=15000)
         page.get_by_role('link', name='Imported audio mixer').click()
         expect(page.locator('h1')).to_have_text('Imported audio mixer')
+        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery ready.')
         page.locator('#media-import').set_input_files([
             {'name': 'Left.wav', 'mimeType': 'audio/wav', 'buffer': a},
             {'name': 'Right.wav', 'mimeType': 'audio/wav', 'buffer': b},
@@ -163,7 +165,17 @@ def check_media_mixer(browser, origin):
         manifest = json.loads(saved[12:12+length])
         assert [t['pan'] for t in manifest['tracks']] == [-1, 1]
         assert saved[12+length:] == a+b
+        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery saved.')
         page.reload(wait_until='domcontentloaded')
+        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery restored.')
+        expect(tracks).to_have_count(2)
+        # Reopen the portable package in a fresh recovery scope (new browser context).
+        portable = browser.new_context(accept_downloads=True)
+        page = portable.new_page()
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        page.goto(origin + '/mixer/?media=1', wait_until='domcontentloaded')
+        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery ready.')
+        tracks = page.locator('.media-strip')
         expect(tracks).to_have_count(0)
         page.locator('#media-open').set_input_files({'name': 'fixture.daewaeb-mix', 'mimeType': 'application/octet-stream', 'buffer': saved})
         expect(tracks).to_have_count(2)
@@ -175,8 +187,10 @@ def check_media_mixer(browser, origin):
             left, right = struct.unpack('<hh', audio.readframes(1))
             assert abs(left - 16383) <= 1 and abs(right - 8191) <= 1, (left, right)
         assert not errors, errors
-        print('Imported mixer: two WAVs, pan, malformed import preservation, preview start/stop, exact media roundtrip and stereo export: passed', flush=True)
+        print('Imported mixer: two WAVs, pan, malformed import preservation, preview start/stop, automatic recovery, exact media roundtrip and stereo export: passed', flush=True)
     finally:
+        if portable:
+            portable.close()
         context.close()
 
 
@@ -199,6 +213,7 @@ def check_media_preview_timeout(browser, origin):
         })();""")
         page = context.new_page()
         page.goto(origin + '/mixer/?media=1', wait_until='domcontentloaded')
+        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery ready.')
         page.locator('#media-import').set_input_files({
             'name': 'timeout.wav', 'mimeType': 'audio/wav', 'buffer': out.getvalue(),
         })
@@ -217,6 +232,94 @@ def check_media_preview_timeout(browser, origin):
         print('Imported preview stalled-device timeout and cancellation (injected): passed', flush=True)
     finally:
         context.close()
+
+
+def check_media_recovery(browser, origin):
+    """Real IndexedDB, stale tab rejection, corrupted latest fallback and empty-state persistence."""
+    import io
+    out = io.BytesIO()
+    with wave.open(out, 'wb') as audio:
+        audio.setnchannels(1); audio.setsampwidth(2); audio.setframerate(8000)
+        audio.writeframes(struct.pack('<h', 4096) * 80)
+    fixture = out.getvalue()
+    context = browser.new_context(accept_downloads=True)
+    try:
+        first, stale = context.new_page(), context.new_page()
+        for page in (first, stale):
+            page.goto(origin + '/mixer/?media=1', wait_until='domcontentloaded')
+            expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery ready.')
+        first.locator('#media-import').set_input_files({'name': 'First.wav', 'mimeType': 'audio/wav', 'buffer': fixture})
+        expect(first.locator('#media-recovery-state')).to_have_text('Local media recovery saved.')
+        stale.locator('#media-import').set_input_files({'name': 'Stale.wav', 'mimeType': 'audio/wav', 'buffer': fixture})
+        expect(stale.locator('#media-recovery-state')).to_contain_text('Another page changed')
+        expect(stale.locator('.media-strip h3')).to_have_text('Stale.wav')
+        with stale.expect_download() as backup:
+            stale.locator('#media-save').click()
+        assert Path(backup.value.path()).read_bytes().endswith(fixture)
+        first.locator('.media-strip').get_by_role('slider', name='Pan', exact=False).press('End')
+        expect(first.locator('#media-recovery-state')).to_have_text('Local media recovery saved.')
+        first.evaluate("""async () => {
+            const {MediaRecoveryStore, MEDIA_RECOVERY_STORE} = await import('/src/core/media-recovery.js');
+            const store = new MediaRecoveryStore();
+            const db = await store.database();
+            await new Promise((resolve, reject) => {
+                const tx = db.transaction(MEDIA_RECOVERY_STORE, 'readwrite');
+                tx.oncomplete = resolve; tx.onabort = () => reject(tx.error);
+                const table = tx.objectStore(MEDIA_RECOVERY_STORE);
+                const get = table.get('standalone');
+                get.onsuccess = () => {
+                    const record = get.result;
+                    record.latest.bytes = new ArrayBuffer(1);
+                    table.put(record, 'standalone');
+                };
+            });
+            await store.close();
+        }""")
+        reopened = context.new_page()
+        reopened.goto(origin + '/mixer/?media=1', wait_until='domcontentloaded')
+        expect(reopened.locator('#media-recovery-state')).to_contain_text('Recovered previous')
+        expect(reopened.locator('.media-strip h3')).to_have_text('First.wav')
+        expect(reopened.locator('.media-strip').get_by_role('slider', name='Pan', exact=False)).to_have_value('0')
+        reopened.get_by_role('button', name='Remove First.wav').click()
+        expect(reopened.locator('#media-recovery-state')).to_have_text('Local media recovery saved.')
+        reopened.reload(wait_until='domcontentloaded')
+        expect(reopened.locator('#media-recovery-state')).to_have_text('Local media recovery restored.')
+        expect(reopened.locator('.media-strip')).to_have_count(0)
+        quota = reopened.evaluate("""async () => {
+            const {MediaRecoveryStore} = await import('/src/core/media-recovery.js');
+            const store = new MediaRecoveryStore();
+            const before = await store.read();
+            const original = IDBObjectStore.prototype.put;
+            let code;
+            try {
+                IDBObjectStore.prototype.put = function() { throw new DOMException('Injected quota', 'QuotaExceededError'); };
+                await store.save({...before.mix, name: 'Uncommitted'}, before.token);
+            } catch (error) { code = error.code; }
+            finally { IDBObjectStore.prototype.put = original; }
+            const after = await store.read();
+            await store.close();
+            return {code, unchanged: before.token === after.token && before.mix.name === after.mix.name};
+        }""")
+        assert quota == {'code': 'quota-exceeded', 'unchanged': True}, quota
+        print('Native media recovery: stale-tab CAS, original backup, previous fallback, empty snapshot and injected quota abort: passed', flush=True)
+    finally:
+        context.close()
+    denied = browser.new_context(accept_downloads=True)
+    try:
+        denied.add_init_script("""Object.defineProperty(globalThis, 'indexedDB', {
+            configurable: true, get() { throw new DOMException('Test storage denial', 'SecurityError'); }
+        });""")
+        page = denied.new_page()
+        page.goto(origin + '/mixer/?media=1', wait_until='domcontentloaded')
+        expect(page.locator('#media-recovery-state')).to_contain_text('Local media recovery unavailable')
+        page.locator('#media-import').set_input_files({'name': 'Denied.wav', 'mimeType': 'audio/wav', 'buffer': fixture})
+        expect(page.locator('.media-strip h3')).to_have_text('Denied.wav')
+        with page.expect_download() as backup:
+            page.locator('#media-save').click()
+        assert Path(backup.value.path()).read_bytes().endswith(fixture)
+        print('Media import and portable backup under injected storage denial: passed', flush=True)
+    finally:
+        denied.close()
 
 
 def run(browser_name):
@@ -258,6 +361,7 @@ def run(browser_name):
                 check_piano_export(browser, origin)
                 check_media_mixer(browser, origin)
                 check_media_preview_timeout(browser, origin)
+                check_media_recovery(browser, origin)
                 # Separate deliberate failure injection from genuine native IDB tests.
                 denied = browser.new_context()
                 try:

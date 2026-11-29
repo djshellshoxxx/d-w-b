@@ -3,9 +3,10 @@ import { readMediaMix, encodeMediaMix } from './core/media-mix.js';
 import { mixPcmTracks } from './core/media.js';
 import { encodeWav } from './core/synthesis.js';
 import { resumePreviewContext } from './core/media-preview.js';
+import { MediaRecoveryStore } from './core/media-recovery.js';
 
 const app = document.getElementById('tool-app');
-app.innerHTML = '<div class="tool-shell"><header class="tool-topbar"><a class="brand" href="../">dæwæb<span class="brand-sub">DAW WEB</span></a><nav aria-label="Tools"><a href="./">Built-in mixer</a><a href="../piano-roll/">Piano Roll</a></nav></header><main class="tool-rack"><div class="tool-heading"><div><div class="rack-engraving">MX–03 / LOCAL MEDIA CONSOLE</div><h1>Imported audio mixer</h1><p>Standalone imported media. Bridge attachment is unavailable in this mode. Audio stays on this device.</p></div></div><section class="panel"><div class="tool-panel-head"><div><h2>Media project</h2><p>PCM16 mono/stereo WAV · common sample rate · up to eight tracks, 60 seconds each, 16 MiB total. Preview restarts from the beginning; edits stop playback.</p></div></div><fieldset id="media-controls" class="media-controls"><legend class="sr-only">Imported audio project controls</legend><label class="field">Project name<input id="media-name" type="text" maxlength="80" value="Imported mix"></label><label class="field">Import WAV files<input id="media-import" type="file" accept=".wav,audio/wav" multiple></label><label class="field">Open portable mix<input id="media-open" type="file" accept=".daewaeb-mix"></label><div class="media-actions"><button class="button" id="media-save" type="button">Save portable mix</button><button class="button" id="media-export" type="button">Export WAV</button><button class="button primary" id="media-play" type="button">Play preview</button></div><label class="field">Master gain<input id="media-master" type="range" min="0" max="1" step="0.01" value="1"><output id="media-master-value">100%</output></label><div id="media-tracks" class="media-tracks"></div></fieldset><div class="media-stop"><button class="button" id="media-stop" type="button">Stop preview</button><span id="media-play-state" role="status">Stopped</span></div></section><div class="tool-notice" id="media-feedback" role="status" aria-live="polite">Select WAV files to start. Automatic recovery is not available for this mode yet; download a portable mix to preserve work.</div></main></div>';
+app.innerHTML = '<div class="tool-shell"><header class="tool-topbar"><a class="brand" href="../">dæwæb<span class="brand-sub">DAW WEB</span></a><nav aria-label="Tools"><a href="./">Built-in mixer</a><a href="../piano-roll/">Piano Roll</a></nav></header><main class="tool-rack"><div class="tool-heading"><div><div class="rack-engraving">MX–03 / LOCAL MEDIA CONSOLE</div><h1>Imported audio mixer</h1><p>Standalone imported media. Bridge attachment is unavailable in this mode. Audio stays on this device.</p></div></div><section class="panel"><div class="tool-panel-head"><div><h2>Media project</h2><p>PCM16 mono/stereo WAV · common sample rate · up to eight tracks, 60 seconds each, 16 MiB total. Preview restarts from the beginning; edits stop playback.</p></div></div><fieldset id="media-controls" class="media-controls"><legend class="sr-only">Imported audio project controls</legend><label class="field">Project name<input id="media-name" type="text" maxlength="80" value="Imported mix"></label><label class="field">Import WAV files<input id="media-import" type="file" accept=".wav,audio/wav" multiple></label><label class="field">Open portable mix<input id="media-open" type="file" accept=".daewaeb-mix"></label><div class="media-actions"><button class="button" id="media-save" type="button">Save portable mix</button><button class="button" id="media-export" type="button">Export WAV</button><button class="button primary" id="media-play" type="button">Play preview</button></div><label class="field">Master gain<input id="media-master" type="range" min="0" max="1" step="0.01" value="1"><output id="media-master-value">100%</output></label><div id="media-tracks" class="media-tracks"></div></fieldset><div class="media-stop"><button class="button" id="media-stop" type="button">Stop preview</button><span id="media-play-state" role="status">Stopped</span></div></section><div class="tool-notice" id="media-feedback" role="status" aria-live="polite">Select WAV files to start. Download a portable mix for a separate backup.</div><div class="tool-notice" id="media-recovery-state" role="status" aria-live="polite">Checking local media recovery…</div></main></div>';
 const $ = id => document.getElementById(id);
 let mix = { name: 'Imported mix', masterGain: 1, tracks: [] };
 let busy = false;
@@ -13,6 +14,12 @@ let dirty = false;
 let context = null;
 let source = null;
 let generation = 0;
+const recovery = new MediaRecoveryStore();
+let recoveryToken = null;
+let recoveryReady = false;
+let editVersion = 0;
+let checkpointTimer;
+let checkpointPending = false;
 
 function feedback(message, error = false) {
   $('media-feedback').textContent = message;
@@ -32,10 +39,63 @@ function stopPreview() {
 function refreshButtons() {
   for (const id of ['media-save', 'media-export', 'media-play']) $(id).disabled = !mix.tracks.length;
 }
+function recoveryStatus(message, error = false) {
+  $('media-recovery-state').textContent = message;
+  $('media-recovery-state').classList.toggle('error', error);
+}
+function scheduleCheckpoint() {
+  clearTimeout(checkpointTimer);
+  if (!recoveryReady || checkpointPending || !dirty) return;
+  checkpointTimer = setTimeout(checkpoint, 180);
+}
+async function checkpoint() {
+  if (!recoveryReady || checkpointPending || !dirty) return;
+  checkpointPending = true;
+  const version = editVersion;
+  recoveryStatus('Saving local media recovery…');
+  try {
+    recoveryToken = await recovery.save(mix, recoveryToken);
+    if (version === editVersion) {
+      dirty = false;
+      recoveryStatus('Local media recovery saved.');
+    }
+  } catch (error) {
+    recoveryReady = false;
+    recoveryStatus('Local media recovery unavailable: ' + error.message + ' Download a portable mix to preserve work.', true);
+  } finally {
+    checkpointPending = false;
+    scheduleCheckpoint();
+  }
+}
+function markDirty() {
+  dirty = true;
+  editVersion++;
+  if (recoveryReady) recoveryStatus('Local media recovery pending…');
+  scheduleCheckpoint();
+}
+async function restoreRecovery() {
+  // Prevent a late storage read from replacing any user edits.
+  busy = true;
+  $('media-controls').disabled = true;
+  try {
+    const restored = await recovery.read();
+    recoveryToken = restored.token;
+    if (restored.mix) { mix = restored.mix; render(); }
+    recoveryReady = true;
+    recoveryStatus(restored.recoveredPrevious ? 'Recovered previous local media snapshot. Download a portable backup.' :
+      restored.mix ? 'Local media recovery restored.' : 'Local media recovery ready.');
+  } catch (error) {
+    recoveryStatus('Local media recovery unavailable: ' + error.message + ' Use portable mix backups.', true);
+  } finally {
+    busy = false;
+    $('media-controls').disabled = false;
+    refreshButtons();
+  }
+}
 function changed() {
   stopPreview();
-  dirty = true;
-  feedback('Unsaved media changes. Download a portable mix to preserve work.');
+  markDirty();
+  feedback('Media mix updated. Download a portable mix for a separate backup.');
   refreshButtons();
 }
 function range(label, value, min, max, update) {
@@ -127,12 +187,12 @@ $('media-import').addEventListener('change', event => runFile(event.target, asyn
 }));
 $('media-open').addEventListener('change', event => runFile(event.target, async ([file]) => {
   const candidate = await readMediaMix(file);
-  if (dirty && mix.tracks.length && !window.confirm('Replace the current unsaved media mix? Save it first to keep your changes.')) {
+  if (dirty && !window.confirm('Replace the current unsaved media mix? Save it first to keep your changes.')) {
     feedback('Open cancelled. Existing mix retained.');
     return;
   }
   mix = candidate;
-  dirty = false;
+  markDirty();
   render();
   feedback('Portable mix opened. Original media and controls restored.');
 }));
@@ -153,8 +213,7 @@ $('media-master').addEventListener('input', event => {
 $('media-save').addEventListener('click', () => {
   try {
     download(new Blob([encodeMediaMix(mix)], { type: 'application/octet-stream' }), '.daewaeb-mix');
-    dirty = false;
-    feedback('Portable mix download requested. Keep the downloaded file; automatic recovery is not available yet.');
+    feedback('Portable mix download requested. Verify the downloaded file; this does not confirm a recovery checkpoint.');
   } catch (error) { feedback(error.message, true); }
 });
 $('media-export').addEventListener('click', () => {
@@ -204,7 +263,8 @@ $('media-play').addEventListener('click', async () => {
 });
 $('media-stop').addEventListener('click', stopPreview);
 window.addEventListener('beforeunload', event => {
-  if (dirty && mix.tracks.length) { event.preventDefault(); event.returnValue = ''; }
+  if (dirty) { event.preventDefault(); event.returnValue = ''; }
 });
 window.addEventListener('pagehide', () => { stopPreview(); if (context) { context.close().catch(() => {}); context = null; } });
 render();
+restoreRecovery();
