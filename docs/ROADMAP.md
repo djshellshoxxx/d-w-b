@@ -16,7 +16,7 @@ Bridge, Piano Roll and built-in two-track Mixer prototypes have hosted browser r
 | DW-012 | Engine and transport | Planned | Stable timing independent of visible controls |
 | DW-013 | Media persistence and portable projects | In progress | Media collection, missing assets, interrupted writes, quota handling |
 | DW-020 | Standalone mixer | In progress | Mix and export two imported tracks; save/reopen |
-| DW-021 | Standalone piano roll | Planned | Compose, hear, save/reopen, and export with bundled instrument |
+| DW-021 | Standalone piano roll | In progress | Compose, hear, save/reopen, and export with bundled instrument |
 | DW-022 | Standalone editor | Planned | Select, edit, undo, export; preserve original media |
 | DW-023 | Standalone arranger | Planned | Multiple clips/tracks; accurate preview and rendered timing |
 | DW-024 | Standalone recorder | Planned | Record, audition, download; interruption/device checks |
@@ -31,7 +31,7 @@ Bridge, Piano Roll and built-in two-track Mixer prototypes have hosted browser r
 | DW-041 | WebCLAP adapter and qualification | Requested, planned | Exact plugins/builds and recorded compatibility results |
 | DW-050 | Recording overdubs | Planned | Measured recording alignment on qualified devices |
 | DW-051 | Buses, sends, automation | Planned | Preview/export agreement and predictable routing |
-| DW-052 | Mobile and accessibility qualification | Planned | Touch, keyboard, focus, resize, interruption/resume evidence |
+| DW-052 | Mobile and accessibility qualification | In progress | Touch, keyboard, focus, resize, interruption/resume evidence |
 | DW-060 | Detachable windows | Deferred | Reliable independent tools and Studio attachment first |
 | DW-061 | Comping, stretching, freeze, stems | Deferred | Separate bounded feature definitions |
 | DW-070 | Native plugin hosting | Deferred | Separate product/architecture decision |
@@ -103,3 +103,7 @@ PR #5 merged at `7296627fe5c590a461ef963a3d58faa357e873c8` after 70/70 Node and 
 
 ### R12 — DW-013 recovery integrated; DW-052 imported mixer accessibility (2026-11-29)
 PR #6 merged at `336e4cc27399c69a3078cedad62c97288ef97b40` with expected-head guard after all four jobs passed on exact head `2e835b42039208c20e8a567f7179f395facf334e` (run 46309036061); merge tree identical to qualified head. Prior main run 46308737630 passed. All five donor branches preserved; no other unique PR before merge. Coordinator reviewed full recovery diff; no independent reviews recorded. Main reports unprotected; rulesets empty, protection detail read denied. No bypass. Native browser recovery cases include stale tab, corrupt latest fallback, empty state, and injected quota/denial; physical devices and storage eviction guarantees remain out of scope. DW-020 and DW-013 remain In progress for broader acceptance. Next candidate DW-052, sequential coordinator, branch `feature/dw052-media-mixer-accessibility`, base the above merge: scoped light-panel text contrast, stable slider names, named track groups, focus restoration after remove, minimum 44px primary targets and responsive header/file controls. Hosted browser test covers 320/390/768/1280 CSS-pixel layouts, keyboard gain/mute/remove, and persisted empty state. Tests not yet executed on candidate; no physical touch or screen-reader claim. After qualification, continue DW-021 standalone piano roll; retain Phase 1.
+
+
+### R13 — DW-052 mixer accessibility merged / DW-021 Piano Roll history and live acceptance (2026-11-29)
+PR #7 exact head 01b1de6884db2afdffe659e99a76c89329757791 passed Node, Chromium, Firefox and WebKit (run 46313892445). Coordinator reviewed its complete five-file diff and confirmed all prior donor branches zero ahead; merged with expected-head guard at cfa1fa4c414e23ca8aaff585bb5a719c9e52a4dc, tree identical to qualified head (6c3be8531557477822aa58feffd8f60d47f0e787). No formal independent review recorded; main reports unprotected, rulesets empty, detailed protection read denied. No bypass. Post-merge run 46319408505 pending at observation. DW-052 viewport/keyboard mixer evidence integrated, broader device and screen-reader acceptance open. Candidate DW-021 sequential coordinator: expose existing standalone history through Undo/Redo buttons and local save-state readout; serialize history actions with existing command queue; disable history outside standalone mode. Add native keyboard/grid, undo/redo, autosave reload, audition and live transport/stop browser journey; original offline export test retained. CI not yet executed on candidate. No physical audio proof. Next fix exact-head failures if any, qualify and merge, then continue DW-021 and DW-022/DW-024; do not mark all Phase 1 complete.
