@@ -180,6 +180,45 @@ def check_media_mixer(browser, origin):
         context.close()
 
 
+def check_media_preview_timeout(browser, origin):
+    """Injected stalled resume must report an error and permit cancellation."""
+    import io
+    out = io.BytesIO()
+    with wave.open(out, 'wb') as audio:
+        audio.setnchannels(1); audio.setsampwidth(2); audio.setframerate(8000)
+        audio.writeframes(struct.pack('<h', 8192) * 16000)
+    context = browser.new_context()
+    try:
+        context.add_init_script("""(() => {
+            const Native = globalThis.AudioContext || globalThis.webkitAudioContext;
+            class StalledAudioContext extends Native {
+                get state() { return 'suspended'; }
+                resume() { return new Promise(() => {}); }
+            }
+            globalThis.AudioContext = StalledAudioContext;
+        })();""")
+        page = context.new_page()
+        page.goto(origin + '/mixer/?media=1', wait_until='domcontentloaded')
+        page.locator('#media-import').set_input_files({
+            'name': 'timeout.wav', 'mimeType': 'audio/wav', 'buffer': out.getvalue(),
+        })
+        expect(page.locator('.media-strip')).to_have_count(1)
+        page.locator('#media-play').click()
+        expect(page.locator('#media-play-state')).to_have_text('Starting preview')
+        expect(page.locator('#media-feedback')).to_contain_text('Audio preview could not start', timeout=10000)
+        expect(page.locator('#media-play-state')).to_have_text('Stopped')
+        page.locator('#media-play').click()
+        expect(page.locator('#media-play-state')).to_have_text('Starting preview')
+        page.locator('#media-stop').click()
+        expect(page.locator('#media-play-state')).to_have_text('Stopped')
+        page.wait_for_timeout(3300)
+        expect(page.locator('#media-play-state')).to_have_text('Stopped')
+        expect(page.locator('.media-strip')).to_have_count(1)
+        print('Imported preview stalled-device timeout and cancellation (injected): passed', flush=True)
+    finally:
+        context.close()
+
+
 def run(browser_name):
     child, lines = serve()
     try:
@@ -218,6 +257,7 @@ def run(browser_name):
                 check_attachment(browser, origin)
                 check_piano_export(browser, origin)
                 check_media_mixer(browser, origin)
+                check_media_preview_timeout(browser, origin)
                 # Separate deliberate failure injection from genuine native IDB tests.
                 denied = browser.new_context()
                 try:

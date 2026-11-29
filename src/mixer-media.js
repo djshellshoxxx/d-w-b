@@ -2,6 +2,7 @@ import { appendMediaFiles } from './core/media-import.js';
 import { readMediaMix, encodeMediaMix } from './core/media-mix.js';
 import { mixPcmTracks } from './core/media.js';
 import { encodeWav } from './core/synthesis.js';
+import { resumePreviewContext } from './core/media-preview.js';
 
 const app = document.getElementById('tool-app');
 app.innerHTML = '<div class="tool-shell"><header class="tool-topbar"><a class="brand" href="../">dæwæb<span class="brand-sub">DAW WEB</span></a><nav aria-label="Tools"><a href="./">Built-in mixer</a><a href="../piano-roll/">Piano Roll</a></nav></header><main class="tool-rack"><div class="tool-heading"><div><div class="rack-engraving">MX–03 / LOCAL MEDIA CONSOLE</div><h1>Imported audio mixer</h1><p>Standalone imported media. Bridge attachment is unavailable in this mode. Audio stays on this device.</p></div></div><section class="panel"><div class="tool-panel-head"><div><h2>Media project</h2><p>PCM16 mono/stereo WAV · common sample rate · up to eight tracks, 60 seconds each, 16 MiB total. Preview restarts from the beginning; edits stop playback.</p></div></div><fieldset id="media-controls" class="media-controls"><legend class="sr-only">Imported audio project controls</legend><label class="field">Project name<input id="media-name" type="text" maxlength="80" value="Imported mix"></label><label class="field">Import WAV files<input id="media-import" type="file" accept=".wav,audio/wav" multiple></label><label class="field">Open portable mix<input id="media-open" type="file" accept=".daewaeb-mix"></label><div class="media-actions"><button class="button" id="media-save" type="button">Save portable mix</button><button class="button" id="media-export" type="button">Export WAV</button><button class="button primary" id="media-play" type="button">Play preview</button></div><label class="field">Master gain<input id="media-master" type="range" min="0" max="1" step="0.01" value="1"><output id="media-master-value">100%</output></label><div id="media-tracks" class="media-tracks"></div></fieldset><div class="media-stop"><button class="button" id="media-stop" type="button">Stop preview</button><span id="media-play-state" role="status">Stopped</span></div></section><div class="tool-notice" id="media-feedback" role="status" aria-live="polite">Select WAV files to start. Automatic recovery is not available for this mode yet; download a portable mix to preserve work.</div></main></div>';
@@ -168,14 +169,14 @@ $('media-play').addEventListener('click', async () => {
     const AudioContext = globalThis.AudioContext || globalThis.webkitAudioContext;
     if (!AudioContext) throw new Error('Audio preview is unavailable in this browser.');
     if (!context) {
-      context = new AudioContext();
-      context.addEventListener('statechange', () => {
-        if (source && context.state !== 'running') stopPreview();
+      const created = new AudioContext({ latencyHint: 'interactive' });
+      context = created;
+      created.addEventListener('statechange', () => {
+        if (context === created && source && created.state !== 'running') stopPreview();
       });
     }
-    await context.resume();
+    await resumePreviewContext(context);
     if (token !== generation) return;
-    if (context.state !== 'running') throw new Error('Audio preview could not start.');
     const mixed = mixPcmTracks(mix.tracks, mix.masterGain);
     const buffer = context.createBuffer(2, mixed.length, mixed.sampleRate);
     for (let channel = 0; channel < 2; channel++) {
@@ -192,7 +193,13 @@ $('media-play').addEventListener('click', async () => {
     node.start();
     $('media-play-state').textContent = 'Playing preview';
   } catch (error) {
-    if (token === generation) { stopPreview(); feedback(error.message, true); }
+    if (token === generation) {
+      stopPreview();
+      const failed = context;
+      context = null;
+      if (failed) failed.close().catch(() => {});
+      feedback(error.message, true);
+    }
   }
 });
 $('media-stop').addEventListener('click', stopPreview);
