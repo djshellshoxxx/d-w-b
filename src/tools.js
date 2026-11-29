@@ -443,7 +443,15 @@ $('export-wav').addEventListener('click', async () => {
   $('export-wav').disabled = false;
 });
 
-if (isPiano) bindPiano(); else bindMixer();
+if (isPiano) bindPiano(); else {
+  bindMixer();
+  const mediaLink = document.createElement('a');
+  mediaLink.className = 'button';
+  mediaLink.href = './?media=1';
+  mediaLink.textContent = 'Imported audio mixer';
+  mediaLink.title = 'Open the separate standalone imported-media workspace';
+  document.querySelector('#mixer-workspace .tool-panel-head').append(mediaLink);
+}
 for (const field of document.querySelectorAll('input, select')) field.addEventListener('blur', () => setTimeout(syncProject, 0));
 controller.addEventListener('change', syncProject);
 controller.addEventListener('status', () => {
