@@ -1,0 +1,339 @@
+import { validateProject } from './project.js';
+import { createGraph, updateMix, scheduleSynth, scheduleDrum, scheduleClick, encodeWav } from './synthesis.js';
+
+const SEQUENCE_BEATS = 8;
+const EPSILON = 1e-8;
+const DRUM_PITCH = { kick: 36, snare: 38, hat: 42 };
+
+export function positionAt(absoluteBeat, transport) {
+  if (!transport.loop) return Math.max(0, Math.min(SEQUENCE_BEATS, absoluteBeat));
+  const length = transport.loopEnd - transport.loopStart;
+  return transport.loopStart + ((absoluteBeat - transport.loopStart) % length + length) % length;
+}
+
+/** Half-open scheduling windows prevent duplicate notes on adjacent ticks. */
+export function eventsInWindow(project, from, to, includeClick = true) {
+  if (!(to > from)) return [];
+  const entries = [
+    ...project.notes.map(note => ({ type: 'note', beat: note.beat, value: note })),
+    ...project.drums.map(hit => ({ type: 'drum', beat: hit.beat, value: hit })),
+  ];
+  if (includeClick && project.transport.metronome) {
+    for (let beat = 0; beat < SEQUENCE_BEATS; beat++) {
+      entries.push({ type: 'click', beat, value: { accent: beat % project.transport.beatsPerBar === 0 } });
+    }
+  }
+  const result = [];
+  const { loop, loopStart, loopEnd } = project.transport;
+  if (!loop) {
+    for (const entry of entries) {
+      if (entry.beat + EPSILON >= from && entry.beat < to - EPSILON) result.push({ ...entry, at: entry.beat });
+    }
+  } else {
+    const length = loopEnd - loopStart;
+    const firstCycle = Math.max(0, Math.floor((from - loopStart) / length));
+    const lastCycle = Math.floor((to - loopStart) / length);
+    for (let cycle = firstCycle; cycle <= lastCycle; cycle++) {
+      for (const entry of entries) {
+        if (entry.beat < loopStart || entry.beat >= loopEnd) continue;
+        const at = entry.beat + cycle * length;
+        if (at + EPSILON >= from && at < to - EPSILON) result.push({ ...entry, at });
+      }
+    }
+  }
+  return result.sort((a, b) => a.at - b.at);
+}
+
+function emit(target, type, detail) {
+  target.dispatchEvent(new CustomEvent(type, { detail }));
+}
+
+export class AudioEngine extends EventTarget {
+  constructor() {
+    super();
+    this.context = null;
+    this.project = null;
+    this.graph = null;
+    this.playing = false;
+    this._closed = false;
+    this._position = 0;
+    this._anchorBeat = 0;
+    this._anchorTime = 0;
+    this._cursor = 0;
+    this._voices = new Set();
+    this._midiQueue = [];
+    this._operation = 0;
+    this._scheduledEvents = 0;
+    this._lateTicks = 0;
+    this._timer = null;
+    this._meterData = new Float32Array(1024);
+  }
+
+  setProject(project) {
+    const next = validateProject(project);
+    const prior = this.project;
+    const position = this._currentPosition();
+    const timingChanged = prior && JSON.stringify(prior.transport) !== JSON.stringify(next.transport);
+    const notesChanged = prior && (JSON.stringify(prior.notes) !== JSON.stringify(next.notes) || JSON.stringify(prior.drums) !== JSON.stringify(next.drums));
+    this.project = next;
+    if (this.context && this.graph) updateMix(this.context, this.graph, next);
+    if (this.playing && (timingChanged || notesChanged)) this._reanchor(position);
+    if (this.context && (!prior || prior.settings.schedulerIntervalMs !== next.settings.schedulerIntervalMs)) this._startTimer();
+    emit(this, 'statechange', this.getStats());
+  }
+
+  async _runningContext() {
+    if (this._closed) throw new Error('This audio engine has been closed. Reload the page to open a new one.');
+    if (!this.project) throw new Error('Load a project before starting audio.');
+    if (!this.context) {
+      const Context = globalThis.AudioContext || globalThis.webkitAudioContext;
+      if (!Context) throw new Error('Web Audio is unavailable in this browser.');
+      this.context = new Context({ latencyHint: 'interactive' });
+      this.graph = createGraph(this.context, this.project, true);
+      this.context.addEventListener('statechange', () => {
+        if (this.context.state !== 'running' && (this.playing || this._voices.size || this._midiQueue.length)) {
+          this._position = this._currentPosition();
+          this.playing = false;
+          this._operation++;
+          this._cancelVoices();
+        }
+        emit(this, 'statechange', this.getStats());
+      });
+      this._startTimer();
+    }
+    if (this.context.state !== 'running') {
+      let timeout;
+      try {
+        await Promise.race([
+          this.context.resume(),
+          new Promise((_, reject) => {
+            timeout = setTimeout(() => reject(new Error('Audio needs a user gesture. Press Play on the page that owns this session.')), 2000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+    if (this.context.state !== 'running') throw new Error('Audio is interrupted. Press Play again when the audio device is available.');
+    return this.context;
+  }
+
+  _startTimer() {
+    clearInterval(this._timer);
+    if (!this._closed && this.context) this._timer = setInterval(() => this._tick(), this.project.settings.schedulerIntervalMs);
+  }
+
+  _absoluteBeat() {
+    if (!this.playing || !this.context) return this._position;
+    return this._anchorBeat + Math.max(0, this.context.currentTime - this._anchorTime) * this.project.transport.bpm / 60;
+  }
+
+  _currentPosition() {
+    if (!this.project || !this.playing) return this._position;
+    return positionAt(this._absoluteBeat(), this.project.transport);
+  }
+
+  _reanchor(position) {
+    this._cancelVoices();
+    const transport = this.project.transport;
+    let start = position;
+    if (transport.loop && (start < transport.loopStart || start >= transport.loopEnd)) start = transport.loopStart;
+    if (!transport.loop && start >= SEQUENCE_BEATS) start = 0;
+    this._position = start;
+    this._anchorBeat = start;
+    this._cursor = start;
+    this._anchorTime = this.context.currentTime + 0.025;
+    this._tick();
+  }
+
+  async start() {
+    if (this.playing) return;
+    const operation = ++this._operation;
+    await this._runningContext();
+    if (operation !== this._operation || this._closed) return;
+    this.playing = true;
+    this._reanchor(this._position);
+    emit(this, 'statechange', this.getStats());
+  }
+
+  pause() {
+    this._operation++;
+    this._position = this._currentPosition();
+    this.playing = false;
+    this._cancelVoices();
+    emit(this, 'statechange', this.getStats());
+  }
+
+  stop() {
+    this.pause();
+    this._position = 0;
+    emit(this, 'statechange', this.getStats());
+  }
+
+  seek(beat) {
+    if (!Number.isFinite(beat) || beat < 0 || beat > SEQUENCE_BEATS) throw new Error('Position must be between 0 and 8 beats.');
+    this._position = beat;
+    if (this.playing) this._reanchor(beat);
+    emit(this, 'statechange', this.getStats());
+  }
+
+  async preview(pitch, velocity = 0.8, duration = 0.3) {
+    if (!Number.isInteger(pitch) || pitch < 0 || pitch > 127) throw new Error('Preview pitch must be a MIDI note number.');
+    if (!Number.isFinite(velocity) || velocity <= 0 || velocity > 1) throw new Error('Preview velocity must be between 0 and 1.');
+    if (!Number.isFinite(duration) || duration < 0.01 || duration > 10) throw new Error('Preview length must be between 0.01 and 10 seconds.');
+    const operation = this._operation;
+    await this._runningContext();
+    if (operation !== this._operation || this._closed) return;
+    const start = this.context.currentTime + 0.005;
+    this._voices.add(scheduleSynth(this.context, this.graph.channels.get('keys').input, this.project.instrument, { pitch, velocity }, start, duration));
+    this._queueMidi(pitch, velocity, start, start + duration, 'audition', 0);
+    this._scheduledEvents++;
+  }
+
+  _queueMidi(pitch, velocity, start, end, source, channel) {
+    this._midiQueue.push(
+      { data: [0x90 | channel, pitch, Math.round(velocity * 127)], source, timestamp: start },
+      { data: [0x80 | channel, pitch, 0], source, timestamp: end },
+    );
+    this._midiQueue.sort((a, b) => a.timestamp - b.timestamp);
+  }
+
+  _tick() {
+    const context = this.context;
+    if (!context || context.state !== 'running' || this._closed) return;
+    const now = context.currentTime;
+    for (const voice of this._voices) {
+      if (voice.end < now) this._voices.delete(voice);
+    }
+    while (this._midiQueue.length && this._midiQueue[0].timestamp <= now + 0.001) {
+      emit(this, 'midi', this._midiQueue.shift());
+    }
+    if (!this.playing) return;
+    const bpm = this.project.transport.bpm;
+    const absoluteNow = this._absoluteBeat();
+    if (!this.project.transport.loop && absoluteNow >= SEQUENCE_BEATS) {
+      this._position = SEQUENCE_BEATS;
+      this.playing = false;
+      emit(this, 'statechange', this.getStats());
+      return;
+    }
+    let from = this._cursor;
+    if (from < absoluteNow - 0.002) {
+      // A backgrounded UI must not replay missed notes in a burst.
+      this._lateTicks++;
+      from = absoluteNow + 0.002;
+    }
+    const to = this._anchorBeat + Math.max(0, now + this.project.settings.lookaheadMs / 1000 - this._anchorTime) * bpm / 60;
+    for (const event of eventsInWindow(this.project, from, to)) {
+      const when = Math.max(now + 0.002, this._anchorTime + (event.at - this._anchorBeat) * 60 / bpm);
+      let voice;
+      if (event.type === 'note') {
+        const duration = event.value.duration * 60 / bpm;
+        voice = scheduleSynth(context, this.graph.channels.get('keys').input, this.project.instrument, event.value, when, duration);
+        this._queueMidi(event.value.pitch, event.value.velocity, when, when + duration, 'sequence', 0);
+      } else if (event.type === 'drum') {
+        voice = scheduleDrum(context, this.graph.channels.get('drums').input, event.value, when);
+        this._queueMidi(DRUM_PITCH[event.value.voice], event.value.velocity, when, voice.end, 'sequence', 9);
+      } else voice = scheduleClick(context, this.graph.master, event.value.accent, when);
+      this._voices.add(voice);
+      this._scheduledEvents++;
+    }
+    this._cursor = Math.max(this._cursor, to);
+  }
+
+  _cancelVoices() {
+    const now = this.context?.currentTime ?? 0;
+    const hadVoices = this._voices.size || this._midiQueue.length;
+    for (const voice of this._voices) voice.cancel(now);
+    this._voices.clear();
+    this._midiQueue.length = 0;
+    if (hadVoices) {
+      for (const channel of [0, 9]) emit(this, 'midi', { data: [0xb0 | channel, 123, 0], source: 'sequence', timestamp: now });
+    }
+  }
+
+  panic() {
+    this.pause();
+  }
+
+  getStats() {
+    const context = this.context;
+    const measure = analyser => {
+      if (!analyser || context?.state !== 'running') return 0;
+      let peak = 0;
+      analyser.getFloatTimeDomainData(this._meterData);
+      for (const sample of this._meterData) peak = Math.max(peak, Math.abs(sample));
+      return peak;
+    };
+    const trackPeaks = {};
+    for (const [id, channel] of this.graph?.channels ?? []) trackPeaks[id] = measure(channel.analyser);
+    const now = context?.currentTime ?? 0;
+    return {
+      state: this._closed ? 'closed' : !context ? 'idle' : context.state === 'running' ? 'running' : 'suspended',
+      playing: this.playing,
+      beat: this._currentPosition(),
+      bpm: this.project?.transport.bpm ?? 120,
+      sampleRate: context?.sampleRate ?? null,
+      baseLatency: Number.isFinite(context?.baseLatency) ? context.baseLatency : null,
+      outputLatency: Number.isFinite(context?.outputLatency) ? context.outputLatency : null,
+      activeVoices: [...this._voices].filter(voice => voice.start <= now && voice.end > now).length,
+      peak: measure(this.graph?.analyser),
+      trackPeaks,
+      scheduledEvents: this._scheduledEvents,
+      lateTicks: this._lateTicks,
+    };
+  }
+
+  async close() {
+    this.stop();
+    this._closed = true;
+    clearInterval(this._timer);
+    if (this.context && this.context.state !== 'closed') await this.context.close();
+    emit(this, 'statechange', this.getStats());
+  }
+}
+
+async function renderBuffer(project) {
+  const OfflineContext = globalThis.OfflineAudioContext || globalThis.webkitOfflineAudioContext;
+  if (!OfflineContext) throw new Error('Offline audio rendering is unavailable in this browser.');
+  const secondsPerBeat = 60 / project.transport.bpm;
+  const noteEnd = project.notes.reduce((max, note) => Math.max(max, (note.beat + note.duration) * secondsPerBeat + project.instrument.release), SEQUENCE_BEATS * secondsPerBeat);
+  const duration = Math.max(noteEnd, SEQUENCE_BEATS * secondsPerBeat + 0.35) + 0.05;
+  const context = new OfflineContext(2, Math.ceil(duration * 44100), 44100);
+  const graph = createGraph(context, project);
+  for (const note of project.notes) scheduleSynth(context, graph.channels.get('keys').input, project.instrument, note, note.beat * secondsPerBeat, note.duration * secondsPerBeat);
+  for (const hit of project.drums) scheduleDrum(context, graph.channels.get('drums').input, hit, hit.beat * secondsPerBeat);
+  // The monitoring click is deliberately excluded from musical exports/previews.
+  return context.startRendering();
+}
+
+/** Export the eight-beat composition once, including note and drum tails. */
+export async function renderWav(value) {
+  return encodeWav(await renderBuffer(validateProject(value)));
+}
+
+/** Individual waveforms are pre-fader; master is the actual current mix. */
+export async function renderTrackPreview(value, trackId) {
+  const project = validateProject(value);
+  if (!['keys', 'drums', 'master'].includes(trackId)) throw new Error('Unknown waveform channel.');
+  if (trackId !== 'master') {
+    project.master.gain = 1;
+    for (const track of project.tracks) {
+      track.gain = 1;
+      track.pan = 0;
+      track.mute = track.id !== trackId;
+      track.solo = false;
+    }
+  }
+  const buffer = await renderBuffer(project);
+  const channels = Array.from({ length: buffer.numberOfChannels }, (_, index) => buffer.getChannelData(index));
+  const peaks = Array(512).fill(0);
+  for (let bin = 0; bin < peaks.length; bin++) {
+    const from = Math.floor(bin * buffer.length / peaks.length);
+    const to = Math.floor((bin + 1) * buffer.length / peaks.length);
+    for (let index = from; index < to; index++) {
+      for (const channel of channels) peaks[bin] = Math.max(peaks[bin], Math.abs(channel[index]));
+    }
+  }
+  return { peaks, duration: buffer.duration };
+}

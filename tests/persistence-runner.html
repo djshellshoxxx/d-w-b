@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>dæwæb IndexedDB recovery qualification</title>
+  <style>
+    body { max-width: 55rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.5 system-ui,sans-serif; }
+    #status { font-weight: bold; }
+    li { margin: .25rem 0; }
+    [data-result="pass"] { color: #176333; }
+    [data-result="fail"] { color: #a01717; }
+  </style>
+</head>
+<body>
+  <h1>IndexedDB recovery qualification</h1>
+  <p>Runs storage tests in a temporary, randomly named scope on this origin. Does not modify your working project snapshots.</p>
+  <p id="status" role="status" aria-live="polite">Running browser tests…</p>
+  <ol id="results"></ol>
+  <script type="module">
+    import { runPersistenceBrowserTests } from './persistence.browser.js';
+    const status = document.getElementById('status');
+    const results = document.getElementById('results');
+    try {
+      const checks = await runPersistenceBrowserTests();
+      for (const check of checks) {
+        const item = document.createElement('li');
+        item.textContent = check.name;
+        item.dataset.result = 'pass';
+        results.append(item);
+      }
+      status.textContent = `${checks.length} browser storage checks passed`;
+      status.dataset.result = 'pass';
+      document.documentElement.dataset.testStatus = 'passed';
+    } catch (error) {
+      status.textContent = 'Browser storage qualification failed';
+      status.dataset.result = 'fail';
+      const item = document.createElement('li');
+      item.textContent = error.message;
+      item.dataset.result = 'fail';
+      results.append(item);
+      document.documentElement.dataset.testStatus = 'failed';
+      console.error(error);
+    }
+  </script>
+</body>
+</html>

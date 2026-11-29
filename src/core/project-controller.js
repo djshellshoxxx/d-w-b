@@ -1,0 +1,204 @@
+import { createProject, validateProject, applyCommand } from './project.js';
+import { SnapshotStore, downloadProject, readProjectFile } from './persistence.js';
+import { AudioEngine, renderWav } from './engine.js';
+
+const emit = (target, type, detail) => target.dispatchEvent(new CustomEvent(type, { detail }));
+const copy = value => structuredClone(value);
+const timeLabel = value => new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
+export class ProjectController extends EventTarget {
+  constructor(scope) {
+    super();
+    this.project = createProject();
+    this.revision = 0;
+    this.engine = new AudioEngine();
+    this.store = new SnapshotStore(scope);
+    this.snapshots = { latest: null, previous: null };
+    this.mode = 'standalone';
+    this.statusText = 'Ready. Press Play to enable audio.';
+    this.saveStatus = 'Not yet saved';
+    this.history = [];
+    this.future = [];
+    this.dirty = false;
+    this.writable = true;
+    this._saveQueue = Promise.resolve();
+    this.engine.addEventListener('midi', event => emit(this, 'midi', event.detail));
+    this.engine.addEventListener('statechange', () => emit(this, 'status', this.statusText));
+    this.onVisibility = () => {
+      if (document.hidden && ['standalone', 'bridge'].includes(this.mode) && this.dirty && this.project.settings.autosave && this.writable) {
+        this.checkpoint().catch(error => this.report(error.message));
+      }
+    };
+    document.addEventListener('visibilitychange', this.onVisibility);
+  }
+
+  async init() {
+    try {
+      this.snapshots = await this.store.read();
+      const snapshot = this.snapshots.latest || this.snapshots.previous;
+      if (snapshot) {
+        this.project = validateProject(snapshot.project);
+        this.saveStatus = `Recovered ${timeLabel(snapshot.savedAt)}`;
+        this.statusText = 'Recovered the last saved snapshot. Playback is stopped.';
+      }
+    } catch (error) {
+      this.saveStatus = 'Storage unavailable';
+      this.statusText = `Browser recovery unavailable: ${error.message} Use Save project to keep a file.`;
+    }
+    this.engine.setProject(this.project);
+    emit(this, 'change');
+    emit(this, 'status');
+    return this;
+  }
+
+  report(message) { this.statusText = message; emit(this, 'status', message); }
+  assertWritable() { if (!this.writable) throw new Error('This Bridge is a viewer. The session is controlled by another Bridge page.'); }
+
+  rememberProject() {
+    this.history.push(copy(this.project));
+    if (this.history.length > 50) this.history.shift();
+  }
+
+  async dispatch(command) {
+    this.assertWritable();
+    const next = applyCommand(this.project, command);
+    // A validated no-op must not consume undo history, discard redo,
+    // restart an engine update, increment the revision or enqueue a save.
+    if (JSON.stringify(next) === JSON.stringify(this.project)) return;
+    this.rememberProject();
+    this.future = [];
+    this.adopt(next);
+  }
+
+  adopt(project) {
+    this.project = validateProject(project);
+    this.engine.setProject(this.project);
+    this.revision++;
+    this.dirty = true;
+    this.queueSave();
+    emit(this, 'change');
+    this.host?.publish();
+  }
+
+  async undo() {
+    this.assertWritable();
+    if (!this.history.length) return;
+    this.future.push(copy(this.project));
+    this.adopt(this.history.pop());
+  }
+
+  async redo() {
+    this.assertWritable();
+    if (!this.future.length) return;
+    this.rememberProject();
+    this.adopt(this.future.pop());
+  }
+
+  queueSave() {
+    if (!this.project.settings.autosave) {
+      clearTimeout(this.saveTimer); this.saveTimer = null;
+      this.saveStatus = 'Autosave off · unsaved changes';
+      emit(this, 'status'); return;
+    }
+    this.saveStatus = 'Saving soon…';
+    if (this.saveTimer) return;
+    // Bound the delay from the first edit; continuous edits must not starve autosave.
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      this.checkpoint().catch(error => this.report(`Recovery save failed: ${error.message} Download a project file.`));
+    }, this.project.settings.autosaveMs);
+  }
+
+  async checkpoint() {
+    this.assertWritable();
+    clearTimeout(this.saveTimer); this.saveTimer = null;
+    const snapshot = copy(this.project);
+    const revision = this.revision;
+    const operation = this._saveQueue.catch(() => {}).then(async () => {
+      this.saveStatus = 'Saving…'; emit(this, 'status');
+      await this.store.save(snapshot);
+      this.snapshots = await this.store.read();
+      if (this.revision === revision) this.dirty = false;
+      this.saveStatus = `${this.dirty ? 'New edits · ' : 'Saved '}${timeLabel(this.snapshots.latest.savedAt)}`;
+      emit(this, 'status');
+    }).catch(error => {
+      this.saveStatus = 'Save failed'; emit(this, 'status'); throw error;
+    });
+    this._saveQueue = operation;
+    return operation;
+  }
+
+  async save() { downloadProject(this.project); this.report('Project file downloaded. Keep it for portable backup.'); }
+
+  async replaceProject(project, message) {
+    this.assertWritable();
+    const validated = validateProject(project);
+    const revision = this.revision;
+    const mode = this.mode;
+    const wasDirty = this.dirty;
+    let backupError = null;
+    try {
+      await this.checkpoint();
+    } catch (error) {
+      // With unsaved edits, a failed backup must never discard the current work.
+      if (wasDirty || this.dirty) throw error;
+      backupError = error;
+    }
+    // Saving is asynchronous: a new local edit or lost ownership invalidates
+    // the operation rather than allowing it to overwrite newer work.
+    this.assertWritable();
+    if (this.revision !== revision || this.mode !== mode) throw new Error('The project or connection changed while saving. Please try again.');
+    this.engine.stop();
+    this.rememberProject();
+    this.future = [];
+    this.adopt(validated);
+    try {
+      await this.checkpoint();
+    } catch (error) {
+      // The replacement has already happened; report its actual state and
+      // leave the project dirty instead of implying that the load failed.
+      this.report(`${message} Browser recovery unavailable: ${error.message} Download a project file to keep your work.`);
+      return;
+    }
+    if (backupError) {
+      this.report(`${message} Previous recovery checkpoint unavailable: ${backupError.message} The previous project remains in undo history.`);
+    } else this.report(message);
+  }
+
+  async load(file) { await this.replaceProject(await readProjectFile(file), 'Project loaded. Playback is stopped.'); }
+  async newProject() { await this.replaceProject(createProject(), 'New project opened. Playback is stopped.'); }
+  async restore(which = 'previous') {
+    const stored = await this.store.read();
+    const target = stored[which];
+    if (!target) throw new Error('No recovery snapshot is available.');
+    await this.replaceProject(target.project, `Restored ${which} checkpoint. Playback is stopped.`);
+  }
+
+  async play() { this.assertWritable(); await this.engine.start(); this.host?.publish(); emit(this, 'status'); }
+  pause() { this.assertWritable(); this.engine.pause(); this.host?.publish(); }
+  stop() { this.assertWritable(); this.engine.stop(); this.host?.publish(); }
+  panic() { this.assertWritable(); this.engine.panic(); this.host?.publish(); this.report('All notes stopped.'); }
+  async preview(pitch, velocity = 0.8, duration = 0.3) { this.assertWritable(); await this.engine.preview(pitch, velocity, duration); }
+  getStats() { return this.engine.getStats(); }
+  async exportWav() {
+    const project = copy(this.project);
+    const blob = await renderWav(project);
+    downloadBlob(blob, `${project.name.replace(/[^\p{L}\p{N}_-]+/gu, '-').slice(0,60) || 'daewaeb'}-mix.wav`);
+    this.report('WAV exported: one eight-beat sequence plus its release tail.');
+  }
+
+  close() {
+    clearTimeout(this.saveTimer);
+    document.removeEventListener('visibilitychange', this.onVisibility);
+    this.engine.close();
+  }
+}

@@ -1,0 +1,144 @@
+import { ProjectController } from './project-controller.js';
+import { validateProject } from './project.js';
+import { AudioEngine } from './engine.js';
+import { SessionClient, safeSession } from './session.js';
+const emit = (target, type, detail) => target.dispatchEvent(new CustomEvent(type, { detail }));
+
+export class ToolController extends ProjectController {
+  constructor(kind) {
+    super(`tool:${kind}`);
+    this.kind = kind;
+    this.session = safeSession(new URLSearchParams(location.search).get('session') || 'main');
+  }
+  connect(sessionId = this.session) {
+    if (this._closedTool) return Promise.reject(new Error('This tool has been closed.'));
+    if (this._connection) return this._connection;
+    if (this.mode === 'connected') return Promise.resolve();
+    const priorMode = this.mode;
+    // Claim the transition before any asynchronous storage or audio work.
+    this.mode = 'connecting';
+    const operation = Promise.resolve().then(() => this._attach(sessionId, priorMode));
+    this._connection = operation.finally(() => { this._connection = null; });
+    this.report('Preparing to connect to Bridge…');
+    emit(this, 'change');
+    return this._connection;
+  }
+  async _attach(sessionId, priorMode) {
+    let closingEngine = false;
+    try {
+      if (this._closedTool) throw new Error('This tool has been closed.');
+      if (priorMode === 'standalone') {
+        await this.checkpoint();
+        if (this._closedTool) throw new Error('This tool has been closed.');
+        this.standaloneProject = structuredClone(this.project);
+      }
+      closingEngine = true;
+      this.engine.stop();
+      await this.engine.close();
+      if (this._closedTool) throw new Error('This tool has been closed.');
+      const previousClient = this.client;
+      this.client = null;
+      previousClient?.close();
+      this.session = safeSession(sessionId);
+      const client = new SessionClient(this.kind, this.session);
+      this.client = client;
+      this.report('Connecting to Bridge… Local work has a recovery checkpoint.');
+      client.addEventListener('snapshot', event => {
+        if (this.client !== client || this._closedTool) return;
+        this.project = validateProject(event.detail.project);
+        this.revision = event.detail.revision;
+        emit(this, 'change');
+      });
+      client.addEventListener('status', event => {
+        if (this.client !== client || this._closedTool) return;
+        this.mode = client.mode;
+        this.report(event.detail);
+        emit(this, 'change');
+      });
+      await client.connect();
+      if (this._closedTool || this.client !== client || client.mode !== 'connected') throw new Error('Bridge connection ended.');
+      this.mode = 'connected';
+      this.report(`Connected to Bridge · ${this.session}. Its clock and project are in control.`);
+    } catch (error) {
+      if (!this._closedTool) {
+        if (closingEngine) {
+          const client = this.client;
+          this.client = null;
+          client?.close();
+        }
+        // A failed checkpoint must not close the working standalone engine.
+        this.mode = closingEngine ? 'disconnected' : priorMode;
+        this.report(error.message);
+      }
+      throw error;
+    } finally {
+      if (!this._closedTool) emit(this, 'change');
+    }
+  }
+  async detach() {
+    if (this.mode === 'standalone') return;
+    if (this._closedTool || this._connection) throw new Error('Wait for the connection attempt to finish before detaching.');
+    const snapshot = validateProject(this.project);
+    const previousClient = this.client;
+    this.client = null;
+    previousClient?.close();
+    this.engine = new AudioEngine();
+    this.engine.addEventListener('midi', event => emit(this, 'midi', event.detail));
+    this.engine.addEventListener('statechange', () => emit(this, 'status'));
+    this.mode = 'standalone';
+    this.project = snapshot;
+    this.engine.setProject(snapshot);
+    this.history = []; this.future = [];
+    this.report('Detached with a local copy. Playback is stopped. Previous standalone work remains in recovery.');
+    emit(this, 'change');
+  }
+  assertWritable() {
+    if (this._closedTool) throw new Error('This tool has been closed.');
+    super.assertWritable();
+  }
+  async replaceProject(project, message) {
+    if (this.mode !== 'standalone') throw new Error('Reconnect or detach before replacing a local project.');
+    return super.replaceProject(project, message);
+  }
+  async undo() {
+    if (this.mode !== 'standalone') throw new Error('Use the Bridge to undo connected edits.');
+    return super.undo();
+  }
+  async redo() {
+    if (this.mode !== 'standalone') throw new Error('Use the Bridge to redo connected edits.');
+    return super.redo();
+  }
+  async dispatch(command) {
+    if (this._closedTool) throw new Error('This tool has been closed.');
+    if (this.mode === 'connected') return this.client.request('command', command);
+    if (this.mode !== 'standalone') throw new Error('Reconnect or detach to a local copy before editing.');
+    return super.dispatch(command);
+  }
+  remote(action, payload, local) {
+    if (this._closedTool) return Promise.reject(new Error('This tool has been closed.'));
+    if (this.mode === 'connected') return this.client.request(action, payload);
+    if (this.mode !== 'standalone') return Promise.reject(new Error('Reconnect or detach before using playback.'));
+    return local();
+  }
+  play() { return this.remote('play', undefined, () => super.play()); }
+  pause() { return this.remote('pause', undefined, () => super.pause()); }
+  stop() { return this.remote('stop', undefined, () => super.stop()); }
+  panic() { return this.remote('panic', undefined, () => super.panic()); }
+  preview(pitch, velocity = 0.8, duration = 0.3) { return this.remote('preview', { pitch, velocity, duration }, () => super.preview(pitch, velocity, duration)); }
+  getStats() {
+    if (this.mode === 'connected') return this.client.stats || { state: 'idle', playing: false, beat: 0, bpm: this.project.transport.bpm, activeVoices: 0, peak: 0 };
+    if (this.mode !== 'standalone') return { state: 'disconnected', playing: false, beat: 0, bpm: this.project.transport.bpm, activeVoices: 0, peak: 0 };
+    return super.getStats();
+  }
+  async load(file) {
+    if (this.mode !== 'standalone') throw new Error('Load connected projects from the Bridge, or detach first.');
+    return super.load(file);
+  }
+  close() {
+    this._closedTool = true;
+    const client = this.client;
+    this.client = null;
+    client?.close();
+    super.close();
+  }
+}

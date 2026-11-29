@@ -1,0 +1,200 @@
+"""Run genuine browser smoke and IndexedDB checks on an isolated local server.
+
+Requires Playwright (see .github/workflows/qualification.yml) and its browser.
+Does not bypass managed browser policies or claim physical audio acceptance.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import subprocess
+import threading
+import struct
+import wave
+
+from playwright.sync_api import expect, sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def serve():
+    child = subprocess.Popen(
+        ['node', 'scripts/serve.mjs'], cwd=ROOT,
+        env={**os.environ, 'PORT': '0'}, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, text=True,
+    )
+    lines = queue.Queue()
+
+    def read_output():
+        for line in child.stdout:
+            lines.put(line.rstrip())
+        lines.put(None)
+
+    threading.Thread(target=read_output, daemon=True).start()
+    return child, lines
+
+
+
+def check_attachment(browser, origin):
+    """Native Web Locks, BroadcastChannel and IndexedDB in two actual pages."""
+    context = browser.new_context()
+    try:
+        bridge = context.new_page()
+        mixer = context.new_page()
+        bridge.goto(origin + '/bridge/?session=qualification', wait_until='domcontentloaded')
+        expect(bridge.locator('#owner-label')).to_have_text('Session owner', timeout=15000)
+        bridge_name = bridge.locator('#project-name').input_value()
+        mixer.goto(origin + '/mixer/?session=qualification', wait_until='domcontentloaded')
+        expect(mixer.locator('#connection-state')).to_have_text('Standalone', timeout=15000)
+        expect(mixer.locator('#project-name')).not_to_have_value('')
+        mixer.locator('#project-name').fill('Standalone checkpoint fixture')
+        mixer.locator('#project-name').press('Tab')
+        expect(mixer.locator('#revision')).to_have_text('1')
+        mixer.locator('#connect').click()
+        expect(mixer.locator('#connection-state')).to_have_text('Bridge connected', timeout=15000)
+        expect(mixer.locator('#project-name')).to_have_value(bridge_name)
+        mixer.locator('#project-name').fill('Connected fixture')
+        mixer.locator('#project-name').press('Tab')
+        expect(bridge.locator('#project-name')).to_have_value('Connected fixture')
+        bridge.close()
+        expect(mixer.locator('#connection-state')).to_have_text('Bridge disconnected', timeout=25000)
+        expect(mixer.locator('#project-name')).to_have_value('Connected fixture')
+        mixer.locator('#detach').click()
+        expect(mixer.locator('#connection-state')).to_have_text('Standalone')
+        expect(mixer.locator('#project-name')).to_have_value('Connected fixture')
+        expect(mixer.locator('#play')).to_have_attribute('aria-pressed', 'false')
+        mixer.close()
+        reopened = context.new_page()
+        reopened.goto(origin + '/mixer/?session=qualification', wait_until='domcontentloaded')
+        expect(reopened.locator('#project-name')).to_have_value('Standalone checkpoint fixture', timeout=15000)
+        print('Two-page Bridge attachment, connected edit, disconnect and local recovery: passed', flush=True)
+    finally:
+        context.close()
+
+
+def check_piano_export(browser, origin):
+    """Compose via the visible note grid, save/reopen, inspect rendered PCM."""
+    context = browser.new_context(accept_downloads=True)
+    try:
+        page = context.new_page()
+        page.goto(origin + '/piano-roll/', wait_until='domcontentloaded')
+        expect(page.locator('#connection-state')).to_have_text('Standalone', timeout=15000)
+        expect(page.locator('#project-name')).not_to_have_value('')
+        project = page.evaluate("""async () => {
+            const {createProject} = await import('/src/core/project.js');
+            return {...createProject(), name: 'Piano export fixture', notes: [], drums: []};
+        }""")
+        page.locator('#project-file').set_input_files({
+            'name': 'empty.daewaeb.json', 'mimeType': 'application/json',
+            'buffer': json.dumps(project).encode(),
+        })
+        expect(page.locator('#feedback')).to_contain_text('Project loaded.', timeout=15000)
+        expect(page.locator('#note-count')).to_have_text('0 notes')
+        cell = page.locator('.note-cell[data-pitch="60"][data-step="0"]')
+        cell.click()
+        expect(cell).to_have_attribute('aria-selected', 'true')
+        expect(page.locator('#note-count')).to_have_text('1 notes')
+        with page.expect_download() as download_info:
+            page.locator('#save-project').click()
+        saved = json.loads(Path(download_info.value.path()).read_text(encoding='utf-8'))
+        assert len(saved['notes']) == 1 and saved['notes'][0]['pitch'] == 60 and saved['notes'][0]['beat'] == 0
+        page.locator('#clear-notes').click()
+        expect(page.locator('#note-count')).to_have_text('0 notes')
+        page.locator('#project-file').set_input_files({
+            'name': 'saved.daewaeb.json', 'mimeType': 'application/json',
+            'buffer': json.dumps(saved).encode(),
+        })
+        expect(page.locator('#note-count')).to_have_text('1 notes')
+        expect(cell).to_have_attribute('aria-selected', 'true')
+        expect(page.locator('#feedback')).to_contain_text('Project loaded.', timeout=15000)
+        with page.expect_download(timeout=30000) as export_info:
+            page.locator('#export-wav').click()
+        with wave.open(str(export_info.value.path()), 'rb') as audio:
+            assert audio.getnchannels() == 2 and audio.getsampwidth() == 2 and audio.getframerate() == 44100
+            assert audio.getnframes() >= 44100 * 4
+            pcm = audio.readframes(audio.getnframes())
+            assert any(abs(value[0]) > 100 for value in struct.iter_unpack('<h', pcm)), 'Rendered note is silent'
+        print('Piano Roll composition, portable project roundtrip and non-silent stereo PCM export: passed', flush=True)
+    finally:
+        context.close()
+
+
+def run(browser_name):
+    child, lines = serve()
+    try:
+        line = lines.get(timeout=15)
+        match = re.fullmatch(r'dæwæb ready: http://localhost:(\d+)/bridge/', line or '')
+        if not match:
+            raise RuntimeError(f'Server did not announce its listening port: {line!r}')
+        origin = f'http://127.0.0.1:{match.group(1)}'
+        with sync_playwright() as playwright:
+            browser = getattr(playwright, browser_name).launch()
+            context = browser.new_context()
+            try:
+                errors = []
+                page = context.new_page()
+                page.on('pageerror', lambda error: errors.append(str(error)))
+                page.goto(origin + '/bridge/', wait_until='domcontentloaded')
+                expect(page.locator('#owner-label')).to_have_text('Session owner', timeout=15000)
+                expect(page.locator('#module-piano-roll')).to_be_visible()
+                print('Bridge owner and rack: passed', flush=True)
+                for route, selector in [('mixer', '#mixer-workspace'), ('piano-roll', '#piano-grid')]:
+                    page.goto(origin + '/' + route + '/', wait_until='domcontentloaded')
+                    expect(page.locator('#connection-state')).to_have_text('Standalone', timeout=15000)
+                    expect(page.locator(selector)).to_be_visible()
+                    print(f'{route} standalone smoke: passed', flush=True)
+                page.goto(origin + '/effects/', wait_until='domcontentloaded')
+                expect(page.locator('#device-rack .rack-device').first).to_be_visible()
+                page.locator('#connections-view').click()
+                expect(page.locator('#connection-panel')).to_be_visible()
+                print('Effects layout and connections: passed', flush=True)
+                page.goto(origin + '/tests/persistence-runner.html', wait_until='domcontentloaded')
+                expect(page.locator('html')).to_have_attribute('data-test-status', 'passed', timeout=30000)
+                expect(page.locator('#results li[data-result="pass"]')).to_have_count(9)
+                if errors:
+                    raise AssertionError('Unexpected uncaught page errors: ' + '; '.join(errors))
+                print(f'{browser_name} {browser.version}: 9 native IndexedDB checks passed', flush=True)
+                check_attachment(browser, origin)
+                check_piano_export(browser, origin)
+                # Separate deliberate failure injection from genuine native IDB tests.
+                denied = browser.new_context()
+                try:
+                    denied.add_init_script("""Object.defineProperty(globalThis, 'indexedDB', {
+                        configurable: true, get() { throw new DOMException('Test storage denial', 'SecurityError'); }
+                    });""")
+                    denied_page = denied.new_page()
+                    denied_page.goto(origin + '/piano-roll/', wait_until='domcontentloaded')
+                    expect(denied_page.locator('#feedback')).to_contain_text('recovery unavailable', timeout=15000)
+                    project = denied_page.evaluate("""async () => {
+                        const {createProject} = await import('/src/core/project.js');
+                        return {...createProject(), name: 'Portable recovery fixture'};
+                    }""")
+                    denied_page.locator('#project-file').set_input_files({
+                        'name': 'recovery.daewaeb.json', 'mimeType': 'application/json',
+                        'buffer': json.dumps(project).encode(),
+                    })
+                    expect(denied_page.locator('#project-name')).to_have_value('Portable recovery fixture')
+                    expect(denied_page.locator('#feedback')).to_contain_text('Browser recovery unavailable')
+                    print('Portable backup opening under injected storage denial: passed', flush=True)
+                finally:
+                    denied.close()
+            finally:
+                context.close()
+                browser.close()
+    finally:
+        if child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+        child.stdout.close()
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('browser', choices=['chromium', 'firefox', 'webkit'])
+    run(parser.parse_args().browser)

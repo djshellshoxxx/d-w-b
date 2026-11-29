@@ -1,0 +1,24 @@
+# Dependencies and output
+node_modules/
+dist/
+build/
+coverage/
+playwright-report/
+test-results/
+
+# Local configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Local recordings and work
+local-projects/
+recordings/
+tmp/
+*.log
+
+# Operating system files
+.DS_Store
+Thumbs.db
