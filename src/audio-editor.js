@@ -83,6 +83,10 @@ function updateSelection() {
   const range=selection();
   $('selection').textContent=range ? ((range.end-range.start)/editor.sampleRate).toFixed(4)+' s selected' : 'Invalid or empty selection';
   $('trim').disabled=!range; $('play').disabled=!range;
+  $('export-selection').disabled=!range;
+  const canSplit=!!range && range.start>0;
+  $('split-left').disabled=!canSplit;
+  $('split-right').disabled=!canSplit;
   $('gain-apply').disabled=!range;
   $('fade-in').disabled=!range||range.end-range.start<2;
   $('fade-out').disabled=$('fade-in').disabled;
@@ -169,25 +173,38 @@ $('play').addEventListener('click',async()=>{
   }
 });
 $('stop').addEventListener('click',stop);
-$('export').addEventListener('click',()=>{
+function downloadBase() {
+  return filename.replace(/\.wav$/i,'').replace(/[^\p{L}\p{N}._-]+/gu,'-').slice(0,80)||'audio';
+}
+function download(bytes,type,name) {
+  const url=URL.createObjectURL(new Blob([bytes],{type}));
+  const link=document.createElement('a');link.href=url;link.download=name;
+  link.hidden=true;document.body.append(link);
+  try{link.click();}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+}
+for(const id of ['export','export-selection']) $(id).addEventListener('click',()=>{
+  if(!editor||busy)return;
   try {
-    const url=URL.createObjectURL(new Blob([editor.exportWav()],{type:'audio/wav'}));
-    const link=document.createElement('a');link.href=url;
-    link.download=(filename.replace(/\.wav$/i,'').replace(/[^\p{L}\p{N}._-]+/gu,'-').slice(0,80)||'audio')+'-edited.wav';
-    link.hidden=true;document.body.append(link);
-    try{link.click();}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
-    feedback('Edited WAV download requested. Save an editor project to retain history.');
+    const r=id==='export-selection'?selection():{start:0,end:editor.frames};
+    if(!r)return;
+    download(editor.exportWav(r.start,r.end),'audio/wav',downloadBase()+(id==='export-selection'?'-selection.wav':'-edited.wav'));
+    feedback('WAV download requested. Save an editor project to retain history.');
   } catch(error){feedback(error.message);}
 });
 $('save-project').addEventListener('click',()=>{
+  if(!editor||busy)return;
   try {
-    const bytes=encodeEditorProject(editor,filename);
-    const url=URL.createObjectURL(new Blob([bytes],{type:'application/octet-stream'}));
-    const link=document.createElement('a');link.href=url;
-    link.download=(filename.replace(/\.wav$/i,'').replace(/[^\p{L}\p{N}._-]+/gu,'-').slice(0,80)||'audio')+'.daewaeb-edit';
-    link.hidden=true;document.body.append(link);
-    try{link.click();}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+    download(encodeEditorProject(editor,filename),'application/octet-stream',downloadBase()+'.daewaeb-edit');
     feedback('Editor project download requested. Verify the file before leaving.');
+  } catch(error){feedback(error.message);}
+});
+for(const side of ['left','right']) $('split-'+side).addEventListener('click',()=>{
+  const r=selection(); if(!r||r.start===0||busy)return;
+  try {
+    const fork=side==='left'?editor.forkRange(0,r.start):editor.forkRange(r.start,editor.frames);
+    const name=downloadBase()+'-'+side;
+    download(encodeEditorProject(fork,name+'.wav'),'application/octet-stream',name+'.daewaeb-edit');
+    feedback('Split '+side+' project download requested. Current project and history are unchanged.');
   } catch(error){feedback(error.message);}
 });
 window.addEventListener('beforeunload',event=>{if(dirty || editor?.hasHistory){event.preventDefault();event.returnValue='';}});

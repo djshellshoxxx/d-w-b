@@ -150,3 +150,36 @@ test('invalid and exhausted effects are atomic; legacy project version remains r
   const v2=encodeEditorProject(e,'advanced.wav'); new Uint8Array(v2)[7]=49;
   assert.throws(()=>decodeEditorProject(v2),TypeError);
 });
+
+test('selection WAV and split projects preserve PCM, effect coordinates and parent history',()=>{
+  for(const count of [1,2]){
+    const original=fixture(count), e=new TrimEditor(original);
+    e.gain(0,6,.5); e.fade(0,6,'fade-out'); e.trim(1,5);
+    e.trim(0,2); e.undo(); // Parent retains its alternate redo branch.
+    const before=e.snapshot(), full=decodePcm16Wav(e.exportWav());
+    const selected=decodePcm16Wav(e.exportWav(1,3));
+    assert.equal(selected.sampleRate,e.sampleRate); assert.equal(selected.channels.length,count);
+    for(let c=0;c<count;c++)assert.deepEqual(selected.channels[c],full.channels[c].slice(1,3));
+    for(const [a,b] of [[0,2],[2,4]]){
+      const fork=e.forkRange(a,b);
+      const restored=decodeEditorProject(encodeEditorProject(fork,'split.wav')).editor;
+      assert.deepEqual(restored.originalBytes(),original);
+      assert.deepEqual(restored.exportWav(),e.exportWav(a,b));
+      assert.equal(restored.canRedo,false);
+      assert.equal(restored.undo(),true);
+      assert.deepEqual(restored.exportWav(),e.exportWav());
+    }
+    assert.deepEqual(e.snapshot(),before);
+    assert.equal(e.canRedo,true);
+    assert.deepEqual(e.originalBytes(),original);
+  }
+});
+test('range exports reject invalid boundaries without edits, including empty split sides',()=>{
+  const e=new TrimEditor(fixture(1)), before=e.snapshot();
+  for(const [a,b] of [[0,0],[6,6],[-1,2],[0,7],[1.5,3],[NaN,3]]){
+    assert.throws(()=>e.exportWav(a,b),RangeError);
+    assert.throws(()=>e.forkRange(a,b),RangeError);
+  }
+  assert.deepEqual(e.snapshot(),before);
+  assert.deepEqual(e.exportWav(0,6),e.exportWav());
+});
