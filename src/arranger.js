@@ -5,6 +5,7 @@ import { encodeWav } from './core/synthesis.js';
 import { resumePreviewContext } from './core/media-preview.js';
 import { ArrangementRecoveryStore } from './core/arranger-recovery.js';
 import { ArrangementHistory } from './core/arrangement-history.js';
+import { timelineViewport, pcmRangePeaks } from './core/arrangement-view.js';
 const history=new ArrangementHistory();
 
 const $=id=>document.getElementById(id);
@@ -66,18 +67,38 @@ function geometry(){
   const rate=mix.tracks[0]?.audio.sampleRate;
   const end=mix.tracks.reduce((n,t,i)=>{const [from,to]=clipBounds(t);return Math.max(n,starts[i]+to-from);},0);
   $('arr-info').textContent=rate?mix.tracks.length+' clip(s) · '+rate+' Hz · '+end+' frames · '+(end/rate).toFixed(3)+' s':'Import audio to begin.';
+  const mode=$('arr-view').value,pan=$('arr-view-start');
+  const view=timelineViewport(rate||8000,end,mode,Number(pan.value));
+  pan.max=String(view.maxOffsetSeconds);pan.disabled=mode==='fit'||view.maxOffsetSeconds===0;
+  pan.value=String(view.start/(rate||8000));
+  $('arr-view-status').textContent='Visible timeline: '+(view.start/(rate||8000)).toFixed(3)+'–'+(view.end/(rate||8000)).toFixed(3)+' s';
   for(const [i,t] of mix.tracks.entries()){
     const clip=$('arr-clip-'+i);
-    if(clip){const [from,to]=clipBounds(t);clip.style.left=(starts[i]/(rate*MEDIA_LIMITS.maxSeconds)*100)+'%';clip.style.width=((to-from)/(rate*MEDIA_LIMITS.maxSeconds)*100)+'%';}
+    if(clip){const [from,to]=clipBounds(t);clip.style.left=((starts[i]-view.start)/view.span*100)+'%';clip.style.width=((to-from)/view.span*100)+'%';}
   }
 }
+// Each path summarizes the selected source range, not the whole original asset.
+// Zoom and timeline moves update geometry only, without rescanning PCM.
+function waveform(track){
+  const [from,to]=clipBounds(track),peaks=pcmRangePeaks(track.audio.channels,from,to);
+  const ns='http://www.w3.org/2000/svg';
+  const svg=document.createElementNS(ns,'svg');svg.classList.add('arr-wave');
+  svg.setAttribute('viewBox','0 0 '+peaks.length+' 100');svg.setAttribute('preserveAspectRatio','none');
+  svg.dataset.from=String(from);svg.dataset.to=String(to);
+  const mid=document.createElementNS(ns,'path');mid.setAttribute('d','M0 50 H'+peaks.length);mid.setAttribute('class','arr-wave-mid');
+  const path=document.createElementNS(ns,'path');path.setAttribute('class','arr-wave-peaks');
+  path.setAttribute('d',peaks.map(([lo,hi],i)=>'M'+(i+.5)+' '+((1-hi)*50)+'V'+((1-lo)*50)).join(' '));
+  svg.append(mid,path);return svg;
+}
+$('arr-view').addEventListener('change',geometry);
+$('arr-view-start').addEventListener('input',geometry);
 function render(){
   $('arr-lanes').replaceChildren();
   for(const [i,t] of mix.tracks.entries()){
     const row=document.createElement('section');row.className='arr-lane';
     const title=document.createElement('h3');title.textContent=t.name;
     const track=document.createElement('div');track.className='arr-track';track.setAttribute('aria-hidden','true');
-    const clip=document.createElement('div');clip.className='arr-clip';clip.id='arr-clip-'+i;track.append(clip);
+    const clip=document.createElement('div');clip.className='arr-clip';clip.id='arr-clip-'+i;clip.append(waveform(t));track.append(clip);
     const group=document.createElement('div');group.className='editor-row';
     const label=document.createElement('label');label.className='field';label.textContent='Start frame';
     const input=document.createElement('input');input.type='number';input.min='0';input.step='1';
