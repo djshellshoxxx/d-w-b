@@ -117,8 +117,11 @@ export class TrimEditor {
       }
     }
     // Bound preview and export identically. Intermediate gain has headroom.
-    if(effects(this.#range).length) for(const channel of result) for(let i=0;i<channel.length;i++)
-      channel[i]=Math.max(-1,Math.min(32767/32768,channel[i]));
+    if(effects(this.#range).length) for(const channel of result) for(let i=0;i<channel.length;i++) {
+      const sample=Math.max(-1,Math.min(32767/32768,channel[i]));
+      // PCM silence has one representation, including negative inputs faded to zero.
+      channel[i]=sample===0?0:sample;
+    }
     return result;
   }
   // Per-pixel extrema retain brief transients; work is bounded by import limits.
