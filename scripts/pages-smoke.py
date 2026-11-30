@@ -31,7 +31,7 @@ def check_package(parent):
         ('effects/', 'effects/', '#layout-status', None),
     ]
     if (site / 'recorder/index.html').is_file():
-        routes.append(('recorder/', 'recorder/', 'body', None))
+        routes.append(('recorder/', 'recorder/', '#rec-start', None))
     try:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch()
@@ -63,6 +63,14 @@ def check_package(parent):
                             expect(locator).to_have_text(label, timeout=15000)
                         elif selector in ('#editor-file', '#media-import'):
                             expect(locator).to_be_enabled(timeout=15000)
+                        elif selector == '#rec-start':
+                            expect(locator).to_be_enabled(timeout=15000)
+                            expect(page.locator('#rec-state')).to_have_text(
+                                'Ready. Microphone permission is requested only when starting.', timeout=15000)
+                            expect(page.locator('#rec-recovery')).to_have_text(
+                                'No local take saved yet.', timeout=15000)
+                            expect(page.locator('#rec-stop')).to_be_disabled()
+                            expect(page.locator('#rec-save')).to_be_disabled()
                         elif selector == '#layout-status':
                             expect(locator).not_to_have_text('Preparing the rack…', timeout=15000)
                         else:

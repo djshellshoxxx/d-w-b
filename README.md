@@ -57,7 +57,9 @@ Most entries remain target workflows. Bridge, Piano Roll and the two-track built
 - Target both WAM 2 and WebCLAP through separate adapters, qualifying specific plugin builds before claiming support.
 - Keep native VST3/CLAP hosting an optional future component.
 
-The standalone audio editor supports bounded PCM16 WAV import, waveform selection, nondestructive trim, undo/redo, selection preview and sample-exact edited WAV export. The portable `.daewaeb-edit` format preserves original WAV bytes and undo/redo history. Editor recovery adds local current/previous snapshots and rejects stale writers (hosted three-engine qualification). Keep separate portable backups. Bounded selection gain and linear fades use a backward-readable V2 project format (hosted qualification). Selection WAV export and independently saved left/right portable projects retain original WAV and undo ancestry (hosted qualification). The responsive editor and pointer-cancellation candidate is awaiting qualification. Timeline clip splitting and Bridge attachment remain planned.
+The standalone audio editor supports bounded PCM16 WAV import, waveform selection, nondestructive trim, undo/redo, selection preview and sample-exact edited WAV export. The portable `.daewaeb-edit` format preserves original WAV bytes and undo/redo history. Editor recovery adds local current/previous snapshots and rejects stale writers (hosted three-engine qualification). Keep separate portable backups. Bounded selection gain and linear fades use a backward-readable V2 project format (hosted qualification). Selection WAV export and independently saved left/right portable projects retain original WAV and undo ancestry (hosted qualification). Responsive editor controls, keyboard interaction and cancellation passed hosted three-engine qualification. Timeline clip splitting and Bridge attachment remain planned.
+
+The standalone recorder at `/recorder/` uses explicit microphone permission, bounded mono/stereo AudioWorklet capture, silent live output, input peak display, take audition and PCM16 WAV download. Native browser synthetic-input qualification passed. The finalized-take local recovery candidate preserves exact WAV bytes and retains a previous valid snapshot; qualification pending. Active-recording crash recovery and physical hardware remain unqualified.
 
 ## Future implementation checkpoint
 
@@ -70,6 +72,7 @@ After GUI decisions, qualify the prototypes in real browsers. The standalone imp
 - [Roadmap and task ledger](docs/ROADMAP.md)
 - [Plugin strategy](docs/PLUGIN_STRATEGY.md)
 - [Contributing](CONTRIBUTING.md)
+- [Gated GitHub Pages deployment](docs/PAGES_DEPLOYMENT.md)
 
 ## Related work
 
@@ -77,4 +80,4 @@ WebSoundEdit remains separate. Reuse of its editor or DSP will follow a delibera
 
 ## Licensing
 
-A distribution license has not been selected. Review the licenses of any code, plugins, models, or assets before including them.
+The repository contains an [MIT license](LICENSE). Review the licenses of any third-party code, plugins, models, or assets before including them.

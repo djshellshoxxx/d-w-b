@@ -893,6 +893,162 @@ def check_editor_recovery(browser, origin):
         denied.close()
 
 
+def check_recorder(browser, origin):
+    """Native AudioWorklet graph using synthetic MediaStream input, not physical microphone."""
+    context=browser.new_context(accept_downloads=True)
+    try:
+        page=context.new_page()
+        fixture = """() => {
+          window.fixtureRequests=0;
+          window.fixtureGetUserMedia=async()=>{
+            window.fixtureRequests++;
+            if(window.denyRecording){
+              window.fixtureDenied=true;
+              // A plain named Error avoids engine-specific DOMException message normalization.
+              throw Object.assign(new Error('Fixture denied'),{name:'NotAllowedError'});
+            }
+            const c=new AudioContext();window.fixtureContext=c;
+            const oscillator=c.createOscillator(),gain=c.createGain(),dest=c.createMediaStreamDestination();
+            gain.gain.value=.2;oscillator.frequency.value=440;
+            oscillator.connect(gain).connect(dest);oscillator.start();await c.resume();
+            window.fixtureTracks=dest.stream.getTracks();
+            if(window.holdRecording)await new Promise(resolve=>{window.fixtureRelease=resolve;});
+            return dest.stream;
+          };
+          Object.defineProperty(navigator.mediaDevices,'getUserMedia',{
+            configurable:true,value:window.fixtureGetUserMedia
+          });
+        }"""
+        page.add_init_script('('+fixture+')()')
+        page.goto(origin+'/recorder/',wait_until='domcontentloaded')
+        expect(page.locator('#rec-state')).to_contain_text('Ready.')
+        assert page.evaluate('typeof window.fixtureTracks === "undefined" && window.fixtureRequests===0')
+        assert page.evaluate('navigator.mediaDevices.getUserMedia===window.fixtureGetUserMedia')
+        page.locator('#rec-start').click()
+        expect(page.locator('#rec-state')).to_have_text('Recording',timeout=15000)
+        expect(page.locator('#rec-progress')).not_to_have_text('0 frames',timeout=15000)
+        page.locator('#rec-stop').click()
+        expect(page.locator('#rec-state')).to_have_text('Recording stopped.',timeout=10000)
+        assert page.evaluate('window.fixtureTracks.every(t=>t.readyState==="ended")')
+        page.evaluate('window.fixtureContext.close()')
+        with page.expect_download() as download:
+            page.locator('#rec-save').click()
+        with wave.open(str(download.value.path()),'rb') as wav:
+            assert wav.getnchannels() in (1,2)
+            assert 8000<=wav.getframerate()<=48000
+            assert wav.getsampwidth()==2 and wav.getnframes()>0
+            pcm=wav.readframes(wav.getnframes())
+            assert any(pcm), 'synthetic input must yield non-silent PCM'
+        original=download.value.path().read_bytes()
+        expect(page.locator('#rec-recovery')).to_contain_text('Local recovery saved.',timeout=15000)
+        prior=page.locator('#rec-take').inner_text()
+        page.on('dialog',lambda dialog:dialog.accept())
+        page.reload(wait_until='domcontentloaded')
+        expect(page.locator('#rec-recovery')).to_contain_text('Recovered last locally saved take.',timeout=15000)
+        expect(page.locator('#rec-take')).to_have_text(prior)
+        with page.expect_download() as restored:
+            page.locator('#rec-save').click()
+        assert restored.value.path().read_bytes()==original, 'recovered WAV bytes must be identical'
+        # Install the synthetic permission boundary explicitly in the new document.
+        # Verify the intended fixture is reached instead of accepting an unrelated native error.
+        assert page.evaluate('typeof window.fixtureTracks === "undefined"')
+        page.evaluate(fixture)
+        assert page.evaluate('navigator.mediaDevices.getUserMedia===window.fixtureGetUserMedia')
+        page.evaluate('window.denyRecording=true')
+        page.locator('#rec-start').click()
+        expect(page.locator('#rec-feedback')).to_contain_text('Fixture denied',timeout=10000)
+        assert page.evaluate('window.fixtureDenied===true && window.fixtureRequests===1')
+        expect(page.locator('#rec-take')).to_have_text(prior)
+        page.evaluate('window.denyRecording=false; window.holdRecording=true')
+        page.locator('#rec-start').click()
+        page.wait_for_function('typeof window.fixtureRelease==="function"',timeout=15000)
+        page.locator('#rec-stop').click()
+        expect(page.locator('#rec-state')).to_have_text('Recording canceled.')
+        page.evaluate('window.fixtureRelease()')
+        page.wait_for_function('window.fixtureTracks.every(t=>t.readyState==="ended")',timeout=10000)
+        page.evaluate('window.fixtureContext.close()')
+        expect(page.locator('#rec-take')).to_have_text(prior)
+        with page.expect_download() as after_cancel:
+            page.locator('#rec-save').click()
+        assert after_cancel.value.path().read_bytes()==original, 'canceled permission must preserve prior WAV'
+        print('Recorder delayed permission cancellation, late track release and exact prior take: passed',flush=True)
+        page.locator('#rec-play').click()
+        expect(page.locator('#rec-feedback')).to_have_text('Auditioning last take.')
+        print('Recorder native worklet synthetic input, non-silent WAV, track release, denial retention and audition: passed',flush=True)
+        print('Recorder local recovery and exact restored WAV bytes: passed',flush=True)
+        # Commit a distinct, deterministic take from another document using real IndexedDB.
+        # The original page still owns its older observed revision.
+        other=context.new_page()
+        other.goto(origin+'/recorder/',wait_until='domcontentloaded')
+        expect(other.locator('#rec-recovery')).to_contain_text('Recovered last locally saved take.')
+        committed=bytes(other.evaluate("""async () => {
+            const {RecorderRecoveryStore}=await import('/src/core/recorder-recovery.js');
+            const {RecorderTake}=await import('/src/core/recorder-take.js');
+            const store=new RecorderRecoveryStore(), before=await store.read();
+            const take=new RecorderTake(8000);
+            take.append([Float32Array.of(.25,-.5,.75,0)]);
+            const wav=await take.finish().wav.arrayBuffer();
+            await store.save(wav,before.token); await store.close();
+            return Array.from(new Uint8Array(wav));
+        }"""))
+        other.close()
+        page.bring_to_front()
+        page.evaluate('window.holdRecording=false')
+        page.locator('#rec-start').click()
+        expect(page.locator('#rec-state')).to_have_text('Recording',timeout=15000)
+        expect(page.locator('#rec-progress')).not_to_have_text('0 frames',timeout=15000)
+        page.locator('#rec-stop').click()
+        expect(page.locator('#rec-state')).to_have_text('Recording stopped.',timeout=10000)
+        expect(page.locator('#rec-recovery')).to_contain_text('Another page changed recorder recovery',timeout=15000)
+        assert page.evaluate('window.fixtureTracks.every(t=>t.readyState==="ended")')
+        page.evaluate('window.fixtureContext.close()')
+        with page.expect_download() as conflict_backup:
+            page.locator('#rec-save').click()
+        with wave.open(str(conflict_backup.value.path()),'rb') as audio:
+            assert audio.getnframes()>0 and any(audio.readframes(audio.getnframes()))
+        assert conflict_backup.value.path().read_bytes()!=committed
+        page.reload(wait_until='domcontentloaded')
+        expect(page.locator('#rec-recovery')).to_contain_text('Recovered last locally saved take.')
+        with page.expect_download() as winner:
+            page.locator('#rec-save').click()
+        assert winner.value.path().read_bytes()==committed, 'stale capture must not overwrite winning take'
+        # Corrupt only the newest snapshot using a native transaction; the previous original must survive.
+        page.evaluate("""async () => {
+            const {RecorderRecoveryStore,RECORDER_RECOVERY_STORE}=await import('/src/core/recorder-recovery.js');
+            const store=new RecorderRecoveryStore(),db=await store.database();
+            await new Promise((resolve,reject)=>{
+                const tx=db.transaction(RECORDER_RECOVERY_STORE,'readwrite');
+                tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
+                const table=tx.objectStore(RECORDER_RECOVERY_STORE),get=table.get('standalone');
+                get.onsuccess=()=>{const record=get.result;record.latest.bytes=new ArrayBuffer(1);table.put(record,'standalone');};
+            });
+            await store.close();
+        }""")
+        page.reload(wait_until='domcontentloaded')
+        expect(page.locator('#rec-recovery')).to_contain_text('Recovered previous valid take')
+        with page.expect_download() as fallback:
+            page.locator('#rec-save').click()
+        assert fallback.value.path().read_bytes()==original
+        quota=page.evaluate("""async () => {
+            const {RecorderRecoveryStore}=await import('/src/core/recorder-recovery.js');
+            const store=new RecorderRecoveryStore(),before=await store.read();
+            const put=IDBObjectStore.prototype.put;let code;
+            try {
+                IDBObjectStore.prototype.put=function(){throw new DOMException('Injected quota','QuotaExceededError');};
+                await store.save(await before.take.wav.arrayBuffer(),before.token);
+            } catch(error){code=error.code;}
+            finally{IDBObjectStore.prototype.put=put;}
+            const after=await store.read();await store.close();
+            const a=new Uint8Array(before.snapshot.bytes),b=new Uint8Array(after.snapshot.bytes);
+            return {code,unchanged:before.token===after.token&&after.recoveredPrevious&&
+              a.length===b.length&&a.every((v,i)=>v===b[i])};
+        }""")
+        assert quota=={'code':'quota-exceeded','unchanged':True},quota
+        print('Recorder native recovery: stale writer rejected, portable WAV retained, previous snapshot and injected quota rollback: passed',flush=True)
+    finally:
+        context.close()
+
+
 def run(browser_name):
     child, lines = serve()
     try:
@@ -942,6 +1098,7 @@ def run(browser_name):
                 check_editor_accessibility(browser, origin)
                 check_editor_recovery(browser, origin)
                 check_editor_effects(browser, origin)
+                check_recorder(browser, origin)
                 # Separate deliberate failure injection from genuine native IDB tests.
                 denied = browser.new_context()
                 try:
