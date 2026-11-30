@@ -275,10 +275,57 @@ def check_standalone_recovery_conflict(browser, origin):
             stale.locator('#save-project').click()
         data = json.loads(Path(backup.value.path()).read_text(encoding='utf-8'))
         assert data['name'] == 'Stale writer', 'Conflict must leave local edits exportable'
+        # Deliberately leave the dirty conflicting page after its portable backup.
+        stale.once('dialog', lambda dialog: dialog.accept())
         stale.reload(wait_until='domcontentloaded')
         expect(stale.locator('#project-name')).to_have_value('First writer')
         expect(stale.locator('#feedback')).to_contain_text('Recovered the last saved snapshot.')
         print('Standalone recovery: stale writer rejected, local backup preserved, committed project reopened: passed', flush=True)
+    finally:
+        context.close()
+
+
+def check_standalone_navigation_guard(browser, origin):
+    """Exercise the real UI's cancelable unload handler, not OS dialog behavior."""
+    context = browser.new_context()
+    try:
+        page = context.new_page()
+        page.goto(origin + '/piano-roll/', wait_until='domcontentloaded')
+        expect(page.locator('#connection-state')).to_have_text('Standalone')
+        expect(page.locator('#tool-app')).not_to_have_attribute('aria-busy', 'true')
+        def blocked():
+            return page.evaluate("""() => {
+                const event = new Event('beforeunload', {cancelable: true});
+                window.dispatchEvent(event);
+                return event.defaultPrevented;
+            }""")
+        assert not blocked(), 'Clean project must not warn'
+        original = page.locator('#project-name').input_value()
+        page.locator('#project-name').fill('Uncommitted typing')
+        assert blocked(), 'Focused uncommitted text must warn'
+        page.locator('#project-name').fill(original)
+        assert not blocked(), 'Reverting text before commit must not warn'
+        page.locator('#project-name').fill('Navigation guard fixture')
+        page.locator('#project-name').press('Tab')
+        expect(page.locator('#revision')).to_have_text('1')
+        assert blocked(), 'Edited project awaiting checkpoint must warn'
+        expect(page.locator('#piano-save-state')).to_have_text(re.compile(r'^Saved '), timeout=15000)
+        assert not blocked(), 'Durable checkpoint must remove warning'
+        assert page.evaluate("""() => {
+            const input = document.querySelector('#attack');
+            input.value = '0.5';
+            input.dispatchEvent(new Event('input', {bubbles: true}));
+            const event = new Event('beforeunload', {cancelable: true});
+            window.dispatchEvent(event);
+            return event.defaultPrevented;
+        }"""), 'Throttled range edit must warn before its command runs'
+        expect(page.locator('#revision')).to_have_text('2')
+        expect(page.locator('#piano-save-state')).to_have_text(re.compile(r'^Saved '), timeout=15000)
+        assert not blocked(), 'Range checkpoint must remove warning'
+        page.reload(wait_until='domcontentloaded')
+        expect(page.locator('#project-name')).to_have_value('Navigation guard fixture')
+        expect(page.locator('#attack')).to_have_value('0.5')
+        print('Standalone navigation: draft, dirty and throttled edits warn; saved project reopens: passed', flush=True)
     finally:
         context.close()
 
@@ -572,6 +619,7 @@ def run(browser_name):
                 check_tool_startup_gate(browser, origin)
                 check_piano_live_history(browser, origin)
                 check_standalone_recovery_conflict(browser, origin)
+                check_standalone_navigation_guard(browser, origin)
                 check_media_mixer(browser, origin)
                 check_media_preview_timeout(browser, origin)
                 check_media_recovery(browser, origin)
