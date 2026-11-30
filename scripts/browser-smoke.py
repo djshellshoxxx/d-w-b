@@ -1276,6 +1276,59 @@ def check_arranger(browser, origin):
         expect(page.locator('#arr-start-1')).to_have_value('4000')
         expect(page.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
         print('Arranger history: offsets, no-op redo retention, remove/undo, exact PCM and branching: passed', flush=True)
+        # Trim source frames without rewriting original WAV or moving the timeline start.
+        page.locator('#arr-trim-from-1').fill('2000')
+        page.locator('#arr-trim-to-1').fill('6000')
+        page.locator('#arr-trim-apply-1').click()
+        expect(page.locator('#arr-start-1')).to_have_value('4000')
+        expect(page.locator('#arr-info')).to_contain_text('8000 frames')
+        with page.expect_download() as trim_export:
+            page.locator('#arr-export').click()
+        trimmed = trim_export.value.path().read_bytes()
+        with wave.open(io.BytesIO(trimmed), 'rb') as audio, wave.open(io.BytesIO(original), 'rb') as source_audio:
+            assert audio.getnframes() == 8000
+            assert audio.readframes(8000) == source_audio.readframes(8000)
+        with page.expect_download() as trim_backup:
+            page.locator('#arr-save').click()
+        assert trim_backup.value.path().read_bytes().startswith(b'DWARR002')
+        page.locator('#arr-undo').click()
+        with page.expect_download() as trim_undone:
+            page.locator('#arr-export').click()
+        assert trim_undone.value.path().read_bytes() == original
+        page.locator('#arr-redo').click()
+        expect(page.locator('#arr-trim-from-1')).to_have_value('2000')
+        expect(page.locator('#arr-trim-to-1')).to_have_value('6000')
+        expect(page.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
+        page.reload(wait_until='domcontentloaded')
+        expect(page.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.')
+        expect(page.locator('#arr-trim-from-1')).to_have_value('2000')
+        expect(page.locator('#arr-trim-to-1')).to_have_value('6000')
+        with page.expect_download() as trim_restored:
+            page.locator('#arr-export').click()
+        assert trim_restored.value.path().read_bytes() == trimmed
+        page.locator('#arr-open').set_input_files(str(trim_backup.value.path()))
+        expect(page.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
+        page.locator('#arr-import').set_input_files(clip(4096,'c.wav'))
+        expect(page.locator('#arr-info')).to_contain_text('3 clip(s)')
+        expect(page.locator('#arr-trim-from-1')).to_have_value('2000')
+        expect(page.locator('#arr-trim-to-1')).to_have_value('6000')
+        page.locator('#arr-undo').click()
+        expect(page.locator('#arr-info')).to_contain_text('2 clip(s)')
+        page.locator('#arr-trim-to-1').fill('1000')
+        page.locator('#arr-trim-apply-1').click()
+        expect(page.locator('#arr-feedback')).to_contain_text('Invalid clip source range.')
+        with page.expect_download() as trim_invalid:
+            page.locator('#arr-export').click()
+        assert trim_invalid.value.path().read_bytes() == trimmed
+        page.locator('#arr-trim-from-1').fill('0')
+        page.locator('#arr-trim-to-1').fill('8000')
+        page.locator('#arr-trim-apply-1').click()
+        expect(page.locator('#arr-info')).to_contain_text('12000 frames')
+        with page.expect_download() as trim_reset:
+            page.locator('#arr-export').click()
+        assert trim_reset.value.path().read_bytes() == original
+        expect(page.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
+        print('Arranger trim: anchored range, exact PCM, undo/redo, V2 recovery, import retention, invalid range and reset: passed', flush=True)
         page.locator('#arr-play').click()
         expect(page.locator('#arr-state')).to_have_text('Playing', timeout=5000)
         page.locator('#arr-stop').click()
