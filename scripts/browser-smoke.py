@@ -1192,6 +1192,32 @@ def check_recorder(browser, origin):
         expect(recovered.locator('#rec-draft-status')).to_have_text('No active recovery pending.')
         expect(recovered.locator('#rec-start')).to_be_enabled()
         print('Recorder partial recovery after closing capture: exact previous finalized WAV, non-silent partial WAV, explicit discard and stale-token rejection: passed',flush=True)
+        # Hold partial cleanup after a successful finalized write. Its completion
+        # acknowledgement must not allow a reload into a stale partial checkpoint.
+        recovered.evaluate(fixture)
+        recovered.evaluate("""async () => {
+            const {RecorderDraftStore}=await import('/src/core/recorder-draft.js');
+            const discard=RecorderDraftStore.prototype.discard;
+            RecorderDraftStore.prototype.discard=async function(...args){
+                await new Promise(resolve=>{window.releaseDraftCleanup=resolve;});
+                return discard.apply(this,args);
+            };
+        }""")
+        recovered.locator('#rec-start').click()
+        expect(recovered.locator('#rec-state')).to_have_text('Recording',timeout=15000)
+        expect(recovered.locator('#rec-draft-status')).to_contain_text('Active recovery saved:',timeout=15000)
+        recovered.locator('#rec-stop').click()
+        recovered.wait_for_function("typeof window.releaseDraftCleanup==='function'",timeout=15000)
+        expect(recovered.locator('#rec-recovery')).to_have_text('Saving local recovery…')
+        expect(recovered.locator('#rec-start')).to_be_disabled()
+        recovered.evaluate('window.releaseDraftCleanup()')
+        expect(recovered.locator('#rec-recovery')).to_contain_text('Local recovery saved.',timeout=15000)
+        expect(recovered.locator('#rec-draft-status')).to_have_text('No active recovery pending.')
+        expect(recovered.locator('#rec-start')).to_be_enabled()
+        recovered.reload(wait_until='domcontentloaded')
+        expect(recovered.locator('#rec-draft-status')).to_have_text('No active recovery pending.')
+        expect(recovered.locator('#rec-start')).to_be_enabled()
+        print('Recorder finalized recovery acknowledgement waits for partial cleanup: passed',flush=True)
     finally:
         context.close()
 
@@ -1228,6 +1254,28 @@ def check_arranger(browser, origin):
             pcm = struct.unpack('<' + 'h' * 24000, wav.readframes(12000))
             assert pcm[0] > 0 and abs(pcm[8000] - pcm[0] * 2) <= 1
             assert pcm[16000] == pcm[0]
+        page.locator('#arr-undo').click()
+        expect(page.locator('#arr-start-1')).to_have_value('0')
+        expect(page.locator('#arr-info')).to_contain_text('8000 frames')
+        page.locator('#arr-start-1').fill('0')
+        page.locator('#arr-start-1').press('Tab')
+        expect(page.locator('#arr-redo')).to_be_enabled()
+        page.locator('#arr-redo').click()
+        expect(page.locator('#arr-start-1')).to_have_value('4000')
+        page.get_by_role('button', name='Remove b.wav').click()
+        expect(page.locator('#arr-info')).to_contain_text('1 clip(s)')
+        page.locator('#arr-undo').click()
+        expect(page.locator('#arr-start-1')).to_have_value('4000')
+        with page.expect_download() as undone:
+            page.locator('#arr-export').click()
+        assert undone.value.path().read_bytes() == original
+        page.locator('#arr-start-1').fill('5000')
+        page.locator('#arr-start-1').press('Tab')
+        expect(page.locator('#arr-redo')).to_be_disabled()
+        page.locator('#arr-undo').click()
+        expect(page.locator('#arr-start-1')).to_have_value('4000')
+        expect(page.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
+        print('Arranger history: offsets, no-op redo retention, remove/undo, exact PCM and branching: passed', flush=True)
         page.locator('#arr-play').click()
         expect(page.locator('#arr-state')).to_have_text('Playing', timeout=5000)
         page.locator('#arr-stop').click()

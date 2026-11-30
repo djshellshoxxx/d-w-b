@@ -4,6 +4,8 @@ import { renderArrangement, encodeArrangement, readArrangement } from './core/ar
 import { encodeWav } from './core/synthesis.js';
 import { resumePreviewContext } from './core/media-preview.js';
 import { ArrangementRecoveryStore } from './core/arranger-recovery.js';
+import { ArrangementHistory } from './core/arrangement-history.js';
+const history=new ArrangementHistory();
 
 const $=id=>document.getElementById(id);
 let mix={name:'Arrangement',masterGain:1,tracks:[]},starts=[],busy=true,dirty=false;
@@ -15,6 +17,8 @@ function controls(){
   $('arr-controls').disabled=busy;
   for(const id of ['arr-save','arr-export','arr-play'])$(id).disabled=busy||!mix.tracks.length;
   $('arr-stop').disabled=!context;
+  $('arr-undo').disabled=busy||!history.canUndo;
+  $('arr-redo').disabled=busy||!history.canRedo;
 }
 function stop(){
   generation++;
@@ -84,11 +88,17 @@ function render(){
       if(!Number.isSafeInteger(value)||value<0||value>Number(input.max)){
         input.value=String(starts[i]);feedback('Invalid start frame; previous position preserved.');return;
       }
-      if(value!==starts[i]){starts[i]=value;changed();geometry();}
+      if(value!==starts[i]){
+        const next=starts.map((start,j)=>i===j?value:start);
+        history.record({mix,starts},{mix,starts:next});starts=next;changed();geometry();
+      }
     });
     label.append(input);
     const remove=document.createElement('button');remove.type='button';remove.textContent='Remove clip';remove.setAttribute('aria-label','Remove '+t.name);
-    remove.onclick=()=>{mix={...mix,tracks:mix.tracks.filter((_,j)=>j!==i)};starts=starts.filter((_,j)=>j!==i);changed();render();$('arr-import').focus();};
+    remove.onclick=()=>{
+      const next={mix:{...mix,tracks:mix.tracks.filter((_,j)=>j!==i)},starts:starts.filter((_,j)=>j!==i)};
+      history.record({mix,starts},next);({mix,starts}=next);changed();render();$('arr-import').focus();
+    };
     group.append(label,remove);row.append(title,track,group);$('arr-lanes').append(row);
   }
   geometry();controls();
@@ -99,6 +109,7 @@ async function load(input,operation,replace){
   stop();busy=true;controls();
   try{
     const next=await operation(files);
+    history.record({mix,starts},next);
     mix=next.mix;starts=next.starts;
     dirty=true;revision++;void checkpoint();
     render();feedback(replace?'Portable arrangement opened.':'Audio imported. Save a portable arrangement to keep your work.');
@@ -136,6 +147,18 @@ $('arr-play').onclick=async()=>{
   }catch(error){if(token===generation){stop();feedback(error.message);}}
 };
 $('arr-stop').onclick=stop;
+function navigateHistory(direction){
+  if(busy)return;
+  const next=history[direction]({mix,starts});
+  if(!next)return;
+  ({mix,starts}=next);changed();render();
+  const other=direction==='undo'?'redo':'undo';
+  const button=$('arr-'+direction);
+  if(button.disabled)$('arr-'+other).focus();
+  feedback(direction==='undo'?'Edit undone.':'Edit redone.');
+}
+$('arr-undo').onclick=()=>navigateHistory('undo');
+$('arr-redo').onclick=()=>navigateHistory('redo');
 function hasDraft(){
   return starts.some((start,i)=>{const input=$('arr-start-'+i);return input && input.valueAsNumber!==start;});
 }
