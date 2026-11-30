@@ -592,6 +592,7 @@ def check_audio_editor(browser, origin):
         expect(page.get_by_role('link', name='Audio editor (standalone)')).to_be_visible()
         page.get_by_role('link', name='Audio editor (standalone)').click()
         expect(page.locator('#editor-file')).to_be_visible()
+        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery ready.')
         assert page.locator('#editor-controls').evaluate('(el) => el.disabled'), 'Editor fieldset must be disabled before import'
         expect(page.locator('#editor-trim')).to_be_disabled()
         expect(page.locator('#editor-play')).to_be_disabled()
@@ -630,8 +631,11 @@ def check_audio_editor(browser, origin):
             page.locator('#editor-save-project').click()
         saved = Path(project.value.path()).read_bytes()
         assert saved.endswith(stream.getvalue())
-        other = context.new_page()
+        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.')
+        other_context = browser.new_context(accept_downloads=True)
+        other = other_context.new_page()
         other.goto(origin + '/audio-editor/', wait_until='domcontentloaded')
+        expect(other.locator('#editor-recovery-state')).to_have_text('Local editor recovery ready.')
         other.locator('#editor-file').set_input_files({'name': 'fixture.daewaeb-edit', 'mimeType': 'application/octet-stream', 'buffer': saved})
         expect(other.locator('#editor-info')).to_contain_text('32000 frames')
         other.locator('#editor-undo').click()
@@ -639,18 +643,106 @@ def check_audio_editor(browser, origin):
         assert other.evaluate("() => !window.dispatchEvent(new Event('beforeunload', {cancelable:true}))")
         other.locator('#editor-redo').click()
         expect(other.locator('#editor-info')).to_contain_text('32000 frames')
-        other.once('dialog', lambda dialog: dialog.accept())
         other.locator('#editor-file').set_input_files({'name': 'broken.daewaeb-edit', 'mimeType': 'application/octet-stream', 'buffer': saved[:-1]})
         expect(other.locator('#editor-feedback')).to_contain_text('Existing audio retained')
         expect(other.locator('#editor-info')).to_contain_text('32000 frames')
         with other.expect_download() as reopened:
             other.locator('#editor-export').click()
         assert Path(reopened.value.path()).read_bytes() == Path(output.value.path()).read_bytes()
+        other_context.close()
         print('Portable editor project: original bytes, history, malformed retention and exact reopened export: passed', flush=True)
         assert not errors, errors
         print('Standalone audio editor: exact PCM trim, undo/redo, preview and export: passed', flush=True)
     finally:
         context.close()
+
+
+def check_editor_recovery(browser, origin):
+    import io
+    out = io.BytesIO()
+    with wave.open(out, 'wb') as audio:
+        audio.setnchannels(1); audio.setsampwidth(2); audio.setframerate(8000)
+        audio.writeframes(struct.pack('<h', 4096) * 80)
+    fixture = out.getvalue()
+    context = browser.new_context(accept_downloads=True)
+    try:
+        first, stale = context.new_page(), context.new_page()
+        for page in (first, stale):
+            page.goto(origin + '/audio-editor/', wait_until='domcontentloaded')
+            expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery ready.')
+        first.locator('#editor-file').set_input_files({'name':'First.wav','mimeType':'audio/wav','buffer':fixture})
+        expect(first.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.')
+        stale.locator('#editor-file').set_input_files({'name':'Stale.wav','mimeType':'audio/wav','buffer':fixture})
+        expect(stale.locator('#editor-recovery-state')).to_contain_text('Another page changed')
+        expect(stale.locator('#editor-info')).to_contain_text('Stale.wav')
+        with stale.expect_download() as backup:
+            stale.locator('#editor-save-project').click()
+        assert Path(backup.value.path()).read_bytes().endswith(fixture)
+        first.locator('#editor-end').fill('40')
+        first.locator('#editor-trim').click()
+        expect(first.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.')
+        first.locator('#editor-undo').click()
+        expect(first.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.')
+        restored = context.new_page()
+        restored.goto(origin + '/audio-editor/', wait_until='domcontentloaded')
+        expect(restored.locator('#editor-recovery-state')).to_have_text('Local editor recovery restored.')
+        expect(restored.locator('#editor-info')).to_contain_text('80 frames')
+        expect(restored.locator('#editor-redo')).to_be_enabled()
+        restored.locator('#editor-redo').click()
+        expect(restored.locator('#editor-info')).to_contain_text('40 frames')
+        expect(restored.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.')
+        restored.evaluate("""async () => {
+            const {EditorRecoveryStore, EDITOR_RECOVERY_STORE} = await import('/src/core/editor-recovery.js');
+            const store = new EditorRecoveryStore(), db = await store.database();
+            await new Promise((resolve,reject) => {
+                const tx = db.transaction(EDITOR_RECOVERY_STORE,'readwrite');
+                tx.oncomplete = resolve; tx.onabort = () => reject(tx.error);
+                const table = tx.objectStore(EDITOR_RECOVERY_STORE), get = table.get('standalone');
+                get.onsuccess = () => {
+                    const record = get.result; record.latest.bytes = new ArrayBuffer(1);
+                    table.put(record,'standalone');
+                };
+            });
+            await store.close();
+        }""")
+        fallback = context.new_page()
+        fallback.goto(origin + '/audio-editor/', wait_until='domcontentloaded')
+        expect(fallback.locator('#editor-recovery-state')).to_contain_text('Recovered previous')
+        expect(fallback.locator('#editor-info')).to_contain_text('80 frames')
+        expect(fallback.locator('#editor-redo')).to_be_enabled()
+        quota = fallback.evaluate("""async () => {
+            const {EditorRecoveryStore} = await import('/src/core/editor-recovery.js');
+            const store = new EditorRecoveryStore(), before = await store.read();
+            const original = IDBObjectStore.prototype.put;
+            let code;
+            try {
+                IDBObjectStore.prototype.put = function() { throw new DOMException('Injected quota','QuotaExceededError'); };
+                await store.save(before.project,before.token);
+            } catch(error) { code=error.code; }
+            finally { IDBObjectStore.prototype.put=original; }
+            const after = await store.read(); await store.close();
+            return {code, unchanged: before.token===after.token && after.recoveredPrevious};
+        }""")
+        assert quota == {'code':'quota-exceeded','unchanged':True}, quota
+        print('Native editor recovery: stale tab, original backup, redo-only reload, previous fallback and quota abort: passed', flush=True)
+    finally:
+        context.close()
+    denied = browser.new_context(accept_downloads=True)
+    try:
+        denied.add_init_script("""Object.defineProperty(globalThis,'indexedDB',{
+            configurable:true,get(){throw new DOMException('Test storage denial','SecurityError');}
+        });""")
+        page=denied.new_page()
+        page.goto(origin+'/audio-editor/',wait_until='domcontentloaded')
+        expect(page.locator('#editor-recovery-state')).to_contain_text('Local editor recovery unavailable')
+        page.locator('#editor-file').set_input_files({'name':'Denied.wav','mimeType':'audio/wav','buffer':fixture})
+        expect(page.locator('#editor-info')).to_contain_text('80 frames')
+        with page.expect_download() as backup:
+            page.locator('#editor-save-project').click()
+        assert Path(backup.value.path()).read_bytes().endswith(fixture)
+        print('Editor portable backup under injected storage denial: passed',flush=True)
+    finally:
+        denied.close()
 
 
 def run(browser_name):
@@ -699,6 +791,7 @@ def run(browser_name):
                 check_media_recovery(browser, origin)
                 check_media_keyboard_layout(browser, origin)
                 check_audio_editor(browser, origin)
+                check_editor_recovery(browser, origin)
                 # Separate deliberate failure injection from genuine native IDB tests.
                 denied = browser.new_context()
                 try:
