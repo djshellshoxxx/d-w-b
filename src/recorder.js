@@ -1,16 +1,22 @@
 import { RecorderTake } from './core/recorder-take.js';
 import { resumePreviewContext } from './core/media-preview.js';
 import { RecorderRecoveryStore } from './core/recorder-recovery.js';
+import { RecorderDraftStore, draftCheckpointDue } from './core/recorder-draft.js';
 const $=id=>document.getElementById('rec-'+id);
 const AudioContextClass=globalThis.AudioContext||globalThis.webkitAudioContext;
 let active=null,last=null,dirty=false,preview=null,previewSource=null,previewGeneration=0,deviceGeneration=0;
 const recovery=new RecorderRecoveryStore();
+const drafts=new RecorderDraftStore();
+let draftAvailable=false,draftToken=null,draftTake=null;
+const draftStatus=text=>$('draft-status').textContent=text;
 let restoring=true,saving=false,knownBaseline=false,recoveryToken=null;
 const recoveryStatus=text=>$('recovery').textContent=text;
 const state=text=>$('state').textContent=text;
 const feedback=text=>$('feedback').textContent=text;
 function controls(){
-  $('start').disabled=restoring||saving||!!active; $('stop').disabled=!active;
+  $('start').disabled=restoring||saving||!!active||!!draftTake; $('stop').disabled=!active;
+  $('draft-download').disabled=!draftTake;
+  $('draft-discard').disabled=restoring||saving||!!active||!draftTake||!draftAvailable;
   $('input').disabled=restoring||!!active; $('devices').disabled=restoring||!!active;
   $('play').disabled=!!active||!last; $('pause').disabled=!preview; $('save').disabled=!last;
 }
@@ -40,14 +46,65 @@ function showTake(take){
   $('take').textContent=take.frames+' frames · '+take.sampleRate+' Hz · '+take.channels.length+' channel(s)';
 }
 async function checkpoint(take){
-  if(!knownBaseline){recoveryStatus('Local recovery unavailable. Download this take; stored audio has not been overwritten.');return;}
-  saving=true;controls();recoveryStatus('Saving local recovery…');
+  if(!knownBaseline){recoveryStatus('Local recovery unavailable. Download this take; stored audio has not been overwritten.');return false;}
+  recoveryStatus('Saving local recovery…');
   try{
     recoveryToken=await recovery.save(await take.wav.arrayBuffer(),recoveryToken);
     recoveryStatus('Local recovery saved. Download a separate WAV backup.');
+    return true;
   }catch(error){
     knownBaseline=false;
     recoveryStatus('Recovery not saved: '+error.message+' Download WAV to preserve this take.');
+    return false;
+  }
+}
+function checkpointDraft(s){
+  if(!draftAvailable||s.pendingDraft||!draftCheckpointDue(s.take.frames,s.take.sampleRate,s.draftFrames||0))return;
+  s.pendingDraft=(async()=>{
+    try{
+      const take=s.take.finish();
+      const bytes=await take.wav.arrayBuffer();
+      draftToken=await drafts.save(bytes,draftToken);
+      s.savedDraft=take;s.draftFrames=take.frames;
+      draftStatus('Active recovery saved: '+take.frames+' frames. Newer samples may not survive a crash.');
+    }catch(error){
+      draftAvailable=false;
+      draftStatus('Active recovery not updated: '+error.message+' Recording continues; download the finalized WAV.');
+    }
+  })().finally(()=>{s.pendingDraft=null;});
+}
+function showDraft(take){
+  draftTake=take;
+  draftStatus('Recovered active recording: '+take.frames+' frames. Download or explicitly discard before recording again. The finalized take is unchanged.');
+}
+async function persistFinished(s,take){
+  saving=true;controls();
+  try{
+    const committed=await checkpoint(take);
+    await s.pendingDraft;
+    if(s.savedDraft){
+      if(committed&&draftAvailable){
+        try{
+          draftToken=await drafts.discard(draftToken);
+          draftStatus('No active recovery pending.');
+        }catch(error){
+          draftAvailable=false;showDraft(s.savedDraft);
+          draftStatus('Active recovery could not be cleared: '+error.message+' Download if needed, then reload.');
+        }
+      }else showDraft(s.savedDraft);
+    }
+  }finally{saving=false;controls();}
+}
+async function discardDraft(){
+  if(restoring||saving||active||!draftTake||!draftAvailable)return;
+  if(!confirm('Discard the local partial recording? Download it first if needed.'))return;
+  saving=true;controls();
+  try{
+    draftToken=await drafts.discard(draftToken);
+    draftTake=null;draftStatus('No active recovery pending.');
+  }catch(error){
+    draftAvailable=false;
+    draftStatus('Active recovery not discarded: '+error.message+' Download if needed, then reload.');
   }finally{saving=false;controls();}
 }
 async function restore(){
@@ -60,6 +117,12 @@ async function restore(){
       recoveryStatus(result.recoveredPrevious?'Recovered previous valid take; latest snapshot was invalid. Download a backup.':'Recovered last locally saved take. Download a backup.');
     }else recoveryStatus('No local take saved yet.');
   }catch(error){recoveryStatus('Local recovery unavailable: '+error.message+' Record and download manually.');}
+  try{
+    const result=await drafts.read();
+    draftToken=result.token;draftAvailable=true;
+    if(result.take)showDraft(result.take);
+    else draftStatus('No active recovery pending.');
+  }catch(error){draftStatus('Active recovery unavailable: '+error.message+' Recording and WAV download remain available.');}
   finally{restoring=false;state('Ready. Microphone permission is requested only when starting.');controls();devices();}
 }
 function finish(s,reason,keep=true){
@@ -71,7 +134,7 @@ function finish(s,reason,keep=true){
       const take=s.take.finish(); showTake(take);
       state(reason==='limit'?'Recording reached the 60 second limit.':reason==='stopped'?'Recording stopped.':'Recording interrupted; captured portion retained.');
       feedback((reason==='stopped'||reason==='limit'?'':reason+'. ')+'Download WAV to keep this take.');
-      void checkpoint(take);
+      void persistFinished(s,take);
     }catch(e){state('Recording could not be finalized.');feedback(e.message);}
   }else{
     state(reason==='stopped'?'Recording canceled.':'Recording unavailable or interrupted.');
@@ -93,7 +156,7 @@ function stopCapture(reason='stopped'){
   s.timer=setTimeout(()=>finish(s,'Capture finalization timed out',true),3000);
 }
 async function start(){
-  if(active||restoring||saving)return;
+  if(active||restoring||saving||draftTake)return;
   if(dirty&&!confirm('Replace the unsaved take if this recording succeeds?'))return;
   stopPreview();
   const s={};active=s;++deviceGeneration;controls();feedback('');
@@ -130,6 +193,7 @@ async function start(){
           s.take.append(e.data.channels);
           $('level').value=s.take.peak;
           $('progress').textContent=s.take.frames+' frames · '+(s.take.frames/s.take.sampleRate).toFixed(2)+' s';
+          checkpointDraft(s);
         }else if(e.data.type==='end')finish(s,s.reason||e.data.reason,true);
       }catch(error){finish(s,error.message,true);}
     };
@@ -171,12 +235,17 @@ async function play(){
 }
 $('devices').onclick=devices;$('start').onclick=start;$('stop').onclick=()=>stopCapture();
 $('play').onclick=play;$('pause').onclick=stopPreview;
-$('save').onclick=()=>{
-  if(!last)return;const url=URL.createObjectURL(last.wav),a=document.createElement('a');
-  a.href=url;a.download='daewaeb-take.wav';document.body.append(a);a.click();a.remove();
+function downloadWav(take,name){
+  const url=URL.createObjectURL(take.wav),a=document.createElement('a');
+  a.href=url;a.download=name;document.body.append(a);a.click();a.remove();
   setTimeout(()=>URL.revokeObjectURL(url),10000);
+}
+$('save').onclick=()=>{
+  if(!last)return;downloadWav(last,'daewaeb-take.wav');
   feedback('WAV download requested. Verify the file before closing.');
 };
+$('draft-download').onclick=()=>{if(draftTake)downloadWav(draftTake,'daewaeb-partial-take.wav');};
+$('draft-discard').onclick=discardDraft;
 window.addEventListener('beforeunload',e=>{if(active||dirty){e.preventDefault();e.returnValue='';}});
 window.addEventListener('pagehide',event=>{
   const s=active;

@@ -1144,6 +1144,54 @@ def check_recorder(browser, origin):
             page.locator('#rec-save').click()
         assert unchanged.value.path().read_bytes()==stopped_track.value.path().read_bytes()
         print('Recorder UI under injected storage denial: new portable WAV and unchanged committed take: passed',flush=True)
+        # Close the recorder without Stop after an acknowledged partial checkpoint.
+        # A separate local checkpoint must not overwrite the previous finalized take.
+        page.evaluate(fixture)
+        page.locator('#rec-start').click()
+        expect(page.locator('#rec-state')).to_have_text('Recording',timeout=15000)
+        expect(page.locator('#rec-draft-status')).to_contain_text('Active recovery saved:',timeout=15000)
+        page.close(run_before_unload=False)
+        recovered=context.new_page()
+        recovered.on('dialog',lambda dialog: dialog.accept())
+        recovered.goto(origin+'/recorder/',wait_until='domcontentloaded')
+        expect(recovered.locator('#rec-draft-status')).to_contain_text('Recovered active recording:',timeout=15000)
+        expect(recovered.locator('#rec-start')).to_be_disabled()
+        with recovered.expect_download() as old_take:
+            recovered.locator('#rec-save').click()
+        assert old_take.value.path().read_bytes()==stopped_track.value.path().read_bytes()
+        with recovered.expect_download() as partial:
+            recovered.locator('#rec-draft-download').click()
+        with wave.open(str(partial.value.path()),'rb') as audio:
+            assert audio.getnframes()>=audio.getframerate() and any(audio.readframes(audio.getnframes()))
+        await_token=recovered.evaluate("""async () => {
+            const {RecorderDraftStore}=await import('/src/core/recorder-draft.js');
+            const store=new RecorderDraftStore();
+            const result=await store.read();
+            window.oldDraftToken=result.token;
+            window.oldDraftBytes=await result.take.wav.arrayBuffer();
+            await store.close();
+            return !!window.oldDraftToken;
+        }""")
+        assert await_token
+        recovered.locator('#rec-draft-discard').click()
+        expect(recovered.locator('#rec-draft-status')).to_have_text('No active recovery pending.')
+        assert recovered.evaluate("""async () => {
+            const {RecorderDraftStore,RECORDER_DRAFT_DB,RECORDER_DRAFT_STORE}=await import('/src/core/recorder-draft.js');
+            const store=new RecorderDraftStore();
+            let rejected=false;
+            try{await store.save(window.oldDraftBytes,window.oldDraftToken);}catch(e){rejected=e.code==='conflict';}
+            const db=await store.database();
+            const raw=await new Promise((resolve,reject)=>{
+                const r=db.transaction(RECORDER_DRAFT_STORE).objectStore(RECORDER_DRAFT_STORE).get('standalone');
+                r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);
+            });
+            const result=await store.read();await store.close();
+            return rejected && result.take===null && raw.latest.bytes===null && raw.previous===null;
+        }""")
+        recovered.reload(wait_until='domcontentloaded')
+        expect(recovered.locator('#rec-draft-status')).to_have_text('No active recovery pending.')
+        expect(recovered.locator('#rec-start')).to_be_enabled()
+        print('Recorder partial recovery after closing capture: exact previous finalized WAV, non-silent partial WAV, explicit discard and stale-token rejection: passed',flush=True)
     finally:
         context.close()
 
