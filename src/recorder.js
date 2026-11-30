@@ -29,6 +29,7 @@ async function devices(){
 }
 function release(s){
   clearTimeout(s.timer);
+  clearInterval(s.contextWatch);
   if(s.node){s.node.port.onmessage=null;s.node.port.close();s.node.onprocessorerror=null;s.node.disconnect();}
   s.source?.disconnect();
   for(const t of s.stream?.getTracks()||[])t.stop();
@@ -69,7 +70,7 @@ function finish(s,reason,keep=true){
     try{
       const take=s.take.finish(); showTake(take);
       state(reason==='limit'?'Recording reached the 60 second limit.':reason==='stopped'?'Recording stopped.':'Recording interrupted; captured portion retained.');
-      feedback('Download WAV to keep this take.');
+      feedback((reason==='stopped'||reason==='limit'?'':reason+'. ')+'Download WAV to keep this take.');
       void checkpoint(take);
     }catch(e){state('Recording could not be finalized.');feedback(e.message);}
   }else{
@@ -81,10 +82,14 @@ function finish(s,reason,keep=true){
 function stopCapture(reason='stopped'){
   const s=active;if(!s)return;
   if(!s.node){finish(s,reason,false);return;}
+  // A suspended/closed context cannot be relied on to flush its worklet.
+  // Release the input immediately and keep all complete PCM chunks already received.
+  if(s.context.state!=='running'){finish(s,reason,true);return;}
   if(s.stopping)return;
   s.stopping=true;s.reason=reason;
   state('Finalizing recording…');
-  s.node.port.postMessage('stop');
+  try{s.node.port.postMessage('stop');}
+  catch{finish(s,'Capture finalization unavailable',true);return;}
   s.timer=setTimeout(()=>finish(s,'Capture finalization timed out',true),3000);
 }
 async function start(){
@@ -107,7 +112,9 @@ async function start(){
     },video:false});
     if(active!==s){stream.getTracks().forEach(t=>t.stop());return;}
     s.stream=stream;
-    for(const t of stream.getAudioTracks())t.addEventListener('ended',()=>{if(active===s)stopCapture('Input disconnected');},{once:true});
+    for(const t of stream.getAudioTracks())t.addEventListener('ended',()=>{
+      if(active===s)finish(s,'Input disconnected',true);
+    },{once:true});
     if(!stream.getAudioTracks().some(t=>t.readyState==='live'))throw new Error('No live input track.');
     await s.context.audioWorklet.addModule(new URL('./recorder-worklet.js',import.meta.url));
     if(active!==s)return;
@@ -124,10 +131,21 @@ async function start(){
           $('level').value=s.take.peak;
           $('progress').textContent=s.take.frames+' frames · '+(s.take.frames/s.take.sampleRate).toFixed(2)+' s';
         }else if(e.data.type==='end')finish(s,s.reason||e.data.reason,true);
-      }catch(error){finish(s,error.message,false);}
+      }catch(error){finish(s,error.message,true);}
     };
     s.node.onprocessorerror=()=>finish(s,'Audio processor interrupted',true);
-    s.context.onstatechange=()=>{if(active===s&&s.context.state!=='running')stopCapture('Audio device interrupted');};
+    const checkCaptureContext=()=>{
+      if(active!==s)return;
+      if(!s.stream.getAudioTracks().every(t=>t.readyState==='live')){
+        finish(s,'Input disconnected',true);return;
+      }
+      if(s.context.state!=='running')stopCapture('Audio device interrupted');
+    };
+    s.context.onstatechange=checkCaptureContext;
+    // A stopped track may not dispatch ended (including explicit stop()).
+    // Do not depend on a disconnected input worklet flushing its final block.
+    // Check only during capture; release() clears the timer on every exit path.
+    s.contextWatch=setInterval(checkCaptureContext,100);
     // The worklet emits only zeros. Connecting it keeps capture running; no microphone monitoring.
     s.source.connect(s.node);s.node.connect(s.context.destination);
     state('Recording');
