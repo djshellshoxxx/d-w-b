@@ -50,7 +50,6 @@ async function checkpoint(take){
   recoveryStatus('Saving local recovery…');
   try{
     recoveryToken=await recovery.save(await take.wav.arrayBuffer(),recoveryToken);
-    recoveryStatus('Local recovery saved. Download a separate WAV backup.');
     return true;
   }catch(error){
     knownBaseline=false;
@@ -93,6 +92,9 @@ async function persistFinished(s,take){
         }
       }else showDraft(s.savedDraft);
     }
+    // Do not advertise a completed checkpoint while its partial-take cleanup is pending.
+    // Reloading at that point can recover the just-finalized draft and block a new take.
+    if(committed)recoveryStatus('Local recovery saved. Download a separate WAV backup.');
   }finally{saving=false;controls();}
 }
 async function discardDraft(){
