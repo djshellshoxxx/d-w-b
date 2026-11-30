@@ -1402,6 +1402,64 @@ def check_arranger(browser, origin):
             page.locator('#arr-export').click()
         assert view_export.value.path().read_bytes() == original
         print('Arranger waveform/zoom: 512 bounded source peaks, fit, keyboard pan, exact unchanged audio and history: passed', flush=True)
+        # Real mouse movement previews only; cancel and release use the same frame scale.
+        page.locator('#arr-view').select_option('5')
+        drag_clip=page.locator('#arr-clip-1')
+        drag_clip.scroll_into_view_if_needed()
+        box=drag_clip.bounding_box()
+        x=int(box['x']+box['width']/2)
+        y=int(box['y']+box['height']/2)
+        width=drag_clip.evaluate('(el) => el.parentElement.clientWidth')
+        expected=4000+int(40*40000/width+.5)
+        left=drag_clip.evaluate('(el) => el.style.left')
+        page.mouse.move(x,y)
+        page.mouse.down()
+        page.mouse.move(x+40,y,steps=4)
+        expect(drag_clip).to_have_class('arr-clip arr-dragging')
+        assert drag_clip.evaluate('(el) => el.style.left') != left
+        expect(page.locator('#arr-start-1')).to_have_value('4000')
+        page.keyboard.press('Escape')
+        page.mouse.up()
+        expect(drag_clip).to_have_class('arr-clip')
+        assert drag_clip.evaluate('(el) => el.style.left') == left
+        expect(page.locator('#arr-start-1')).to_have_value('4000')
+        # Cancel a second gesture through the browser pointer-cancel path.
+        page.evaluate("""() => document.addEventListener('pointerdown',e=>{window.arrTestPointer=e.pointerId},{once:true,capture:true})""")
+        page.mouse.move(x,y)
+        page.mouse.down()
+        page.mouse.move(x+40,y,steps=4)
+        drag_clip.evaluate("""el => el.dispatchEvent(new PointerEvent('pointercancel',{pointerId:window.arrTestPointer,bubbles:true}))""")
+        page.mouse.up()
+        assert drag_clip.evaluate('(el) => el.style.left') == left
+        expect(page.locator('#arr-start-1')).to_have_value('4000')
+        with page.expect_download() as cancelled_drag:
+            page.locator('#arr-export').click()
+        assert cancelled_drag.value.path().read_bytes() == original
+        # A completed multi-event drag must produce exactly one undo entry.
+        page.mouse.move(x,y)
+        page.mouse.down()
+        page.mouse.move(x+40,y,steps=4)
+        page.mouse.up()
+        expect(page.locator('#arr-start-1')).to_have_value(str(expected))
+        with page.expect_download() as dragged:
+            page.locator('#arr-export').click()
+        dragged_bytes=dragged.value.path().read_bytes()
+        assert dragged_bytes != original
+        page.locator('#arr-undo').click()
+        expect(page.locator('#arr-start-1')).to_have_value('4000')
+        with page.expect_download() as drag_undo:
+            page.locator('#arr-export').click()
+        assert drag_undo.value.path().read_bytes() == original
+        page.locator('#arr-redo').click()
+        expect(page.locator('#arr-start-1')).to_have_value(str(expected))
+        with page.expect_download() as drag_redo:
+            page.locator('#arr-export').click()
+        assert drag_redo.value.path().read_bytes() == dragged_bytes
+        page.locator('#arr-undo').click()
+        expect(page.locator('#arr-start-1')).to_have_value('4000')
+        expect(page.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
+        page.locator('#arr-view').select_option('fit')
+        print('Arranger drag: preview, Escape/pointercancel rollback, one-step undo/redo and exact WAV parity: passed', flush=True)
         page.locator('#arr-play').click()
         expect(page.locator('#arr-state')).to_have_text('Playing', timeout=5000)
         page.locator('#arr-stop').click()

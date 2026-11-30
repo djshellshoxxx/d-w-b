@@ -11,3 +11,8 @@
 #arr-view-start { width:180px; }
 #arr-view-status { overflow-wrap:anywhere; }
 #arr-feedback { overflow-wrap:anywhere; }
+
+/* Only the draggable clip consumes touch gestures; the surrounding page scrolls. */
+.arr-clip { cursor:grab; touch-action:none; user-select:none; }
+.arr-clip.arr-dragging { cursor:grabbing; outline:2px solid #e6c573; outline-offset:-2px; }
+.arr-wave { pointer-events:none; }

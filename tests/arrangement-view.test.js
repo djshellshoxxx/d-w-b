@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { timelineViewport, pcmRangePeaks } from '../src/core/arrangement-view.js';
+import { timelineViewport, pcmRangePeaks, dragStartFrame } from '../src/core/arrangement-view.js';
 
 test('timeline fits exact frame duration and clamps fixed viewport to project bounds',()=>{
   assert.deepEqual(timelineViewport(8000,12000,'fit',55),{start:0,end:12000,span:12000,maxOffsetSeconds:0});
@@ -31,4 +31,13 @@ test('waveform resolution is bounded and rejects invalid PCM, ranges and columns
   for(const args of [[[long],1,1],[[long],0,long.length+1],[[long],0,2,513],[[long],0,2,0],[[long,new Float32Array(1)],0,2],[[Float32Array.of(NaN)],0,1]]){
     assert.throws(()=>pcmRangePeaks(...args),RangeError);
   }
+});
+
+test('drag uses frozen viewport scale, integer frames and timeline bounds',()=>{
+  assert.equal(dragStartFrame(4000,40,800,40000,472000),6000);
+  assert.equal(dragStartFrame(4000,-800,800,40000,472000),0);
+  assert.equal(dragStartFrame(471999,100,800,40000,472000),472000);
+  assert.equal(dragStartFrame(4000,0,800,40000,472000),4000);
+  assert.equal(dragStartFrame(2,1,3,10,30),5);
+  for(const args of [[0,1,0,10,20],[0,NaN,10,10,20],[1,1,10,0,20],[21,1,10,10,20],[0,1,10,10,-1]])assert.throws(()=>dragStartFrame(...args),RangeError);
 });

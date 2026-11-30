@@ -28,3 +28,12 @@ export function pcmRangePeaks(channels,from,to,columns=512){
     return [low,high];
   });
 }
+
+// Convert displacement to integer source-independent timeline frames. The
+ // viewport and pixel width are captured at pointer-down, not recomputed mid-drag.
+export function dragStartFrame(start,deltaPixels,width,span,maxStart){
+  if(!Number.isSafeInteger(start)||!Number.isSafeInteger(maxStart)||maxStart<0||start<0||start>maxStart||
+    !Number.isSafeInteger(span)||span<1||!Number.isFinite(width)||width<=0||!Number.isFinite(deltaPixels))
+    throw new RangeError('Invalid clip drag geometry.');
+  return Math.max(0,Math.min(maxStart,start+Math.round(deltaPixels/width*span)));
+}
