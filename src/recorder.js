@@ -1,13 +1,17 @@
 import { RecorderTake } from './core/recorder-take.js';
 import { resumePreviewContext } from './core/media-preview.js';
+import { RecorderRecoveryStore } from './core/recorder-recovery.js';
 const $=id=>document.getElementById('rec-'+id);
 const AudioContextClass=globalThis.AudioContext||globalThis.webkitAudioContext;
 let active=null,last=null,dirty=false,preview=null,previewSource=null,previewGeneration=0,deviceGeneration=0;
+const recovery=new RecorderRecoveryStore();
+let restoring=true,saving=false,knownBaseline=false,recoveryToken=null;
+const recoveryStatus=text=>$('recovery').textContent=text;
 const state=text=>$('state').textContent=text;
 const feedback=text=>$('feedback').textContent=text;
 function controls(){
-  $('start').disabled=!!active; $('stop').disabled=!active;
-  $('input').disabled=!!active; $('devices').disabled=!!active;
+  $('start').disabled=restoring||saving||!!active; $('stop').disabled=!active;
+  $('input').disabled=restoring||!!active; $('devices').disabled=restoring||!!active;
   $('play').disabled=!!active||!last; $('pause').disabled=!preview; $('save').disabled=!last;
 }
 async function devices(){
@@ -30,16 +34,43 @@ function release(s){
   for(const t of s.stream?.getTracks()||[])t.stop();
   if(s.context){s.context.onstatechange=null;s.context.close().catch(()=>{});}
 }
+function showTake(take){
+  last=take;dirty=true;
+  $('take').textContent=take.frames+' frames · '+take.sampleRate+' Hz · '+take.channels.length+' channel(s)';
+}
+async function checkpoint(take){
+  if(!knownBaseline){recoveryStatus('Local recovery unavailable. Download this take; stored audio has not been overwritten.');return;}
+  saving=true;controls();recoveryStatus('Saving local recovery…');
+  try{
+    recoveryToken=await recovery.save(await take.wav.arrayBuffer(),recoveryToken);
+    recoveryStatus('Local recovery saved. Download a separate WAV backup.');
+  }catch(error){
+    knownBaseline=false;
+    recoveryStatus('Recovery not saved: '+error.message+' Download WAV to preserve this take.');
+  }finally{saving=false;controls();}
+}
+async function restore(){
+  controls();state('Loading local recovery…');
+  try{
+    const result=await recovery.read();
+    recoveryToken=result.token;knownBaseline=true;
+    if(result.take){
+      showTake(result.take);
+      recoveryStatus(result.recoveredPrevious?'Recovered previous valid take; latest snapshot was invalid. Download a backup.':'Recovered last locally saved take. Download a backup.');
+    }else recoveryStatus('No local take saved yet.');
+  }catch(error){recoveryStatus('Local recovery unavailable: '+error.message+' Record and download manually.');}
+  finally{restoring=false;state('Ready. Microphone permission is requested only when starting.');controls();devices();}
+}
 function finish(s,reason,keep=true){
   if(active!==s)return;
   active=null;release(s);
   $('level').value=0;
   if(keep&&s.take?.frames){
     try{
-      const take=s.take.finish(); last=take;dirty=true;
-      $('take').textContent=take.frames+' frames · '+take.sampleRate+' Hz · '+take.channels.length+' channel(s)';
+      const take=s.take.finish(); showTake(take);
       state(reason==='limit'?'Recording reached the 60 second limit.':reason==='stopped'?'Recording stopped.':'Recording interrupted; captured portion retained.');
       feedback('Download WAV to keep this take.');
+      void checkpoint(take);
     }catch(e){state('Recording could not be finalized.');feedback(e.message);}
   }else{
     state(reason==='stopped'?'Recording canceled.':'Recording unavailable or interrupted.');
@@ -57,7 +88,7 @@ function stopCapture(reason='stopped'){
   s.timer=setTimeout(()=>finish(s,'Capture finalization timed out',true),3000);
 }
 async function start(){
-  if(active)return;
+  if(active||restoring||saving)return;
   if(dirty&&!confirm('Replace the unsaved take if this recording succeeds?'))return;
   stopPreview();
   const s={};active=s;++deviceGeneration;controls();feedback('');
@@ -80,6 +111,8 @@ async function start(){
     if(!stream.getAudioTracks().some(t=>t.readyState==='live'))throw new Error('No live input track.');
     await s.context.audioWorklet.addModule(new URL('./recorder-worklet.js',import.meta.url));
     if(active!==s)return;
+    if(s.context.state!=='running'||!stream.getAudioTracks().some(t=>t.readyState==='live'))
+      throw new Error('Audio input or context interrupted during setup.');
     s.source=s.context.createMediaStreamSource(stream);
     s.node=new AudioWorkletNode(s.context,'local-recorder',{numberOfInputs:1,numberOfOutputs:1,
       outputChannelCount:[1],channelCountMode:'max',processorOptions:{maxFrames:s.take.limit}});
@@ -127,6 +160,12 @@ $('save').onclick=()=>{
   feedback('WAV download requested. Verify the file before closing.');
 };
 window.addEventListener('beforeunload',e=>{if(active||dirty){e.preventDefault();e.returnValue='';}});
-window.addEventListener('pagehide',()=>{const s=active;active=null;if(s)release(s);stopPreview();});
+window.addEventListener('pagehide',event=>{
+  const s=active;
+  if(s&&event.persisted)finish(s,'Page suspended',true);
+  else if(s){active=null;release(s);}
+  stopPreview();
+});
+window.addEventListener('pageshow',event=>{if(event.persisted){controls();devices();}});
 navigator.mediaDevices?.addEventListener?.('devicechange',devices);
-controls();devices();
+void restore();

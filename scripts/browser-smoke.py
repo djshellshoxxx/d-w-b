@@ -926,8 +926,16 @@ def check_recorder(browser, origin):
             assert wav.getsampwidth()==2 and wav.getnframes()>0
             pcm=wav.readframes(wav.getnframes())
             assert any(pcm), 'synthetic input must yield non-silent PCM'
+        original=download.value.path().read_bytes()
+        expect(page.locator('#rec-recovery')).to_contain_text('Local recovery saved.',timeout=15000)
         prior=page.locator('#rec-take').inner_text()
         page.on('dialog',lambda dialog:dialog.accept())
+        page.reload(wait_until='domcontentloaded')
+        expect(page.locator('#rec-recovery')).to_contain_text('Recovered last locally saved take.',timeout=15000)
+        expect(page.locator('#rec-take')).to_have_text(prior)
+        with page.expect_download() as restored:
+            page.locator('#rec-save').click()
+        assert restored.value.path().read_bytes()==original, 'recovered WAV bytes must be identical'
         page.evaluate('window.denyRecording=true')
         page.locator('#rec-start').click()
         expect(page.locator('#rec-feedback')).to_contain_text('Fixture denied',timeout=10000)
@@ -935,6 +943,7 @@ def check_recorder(browser, origin):
         page.locator('#rec-play').click()
         expect(page.locator('#rec-feedback')).to_have_text('Auditioning last take.')
         print('Recorder native worklet synthetic input, non-silent WAV, track release, denial retention and audition: passed',flush=True)
+        print('Recorder local recovery and exact restored WAV bytes: passed',flush=True)
     finally:
         context.close()
 
