@@ -588,8 +588,14 @@ def check_audio_editor(browser, origin):
         page = context.new_page()
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))
-        page.goto(origin + '/audio-editor/', wait_until='domcontentloaded')
-        expect(page.locator('#editor-controls')).to_be_disabled()
+        page.goto(origin + '/bridge/', wait_until='domcontentloaded')
+        expect(page.get_by_role('link', name='Audio editor (standalone)')).to_be_visible()
+        page.get_by_role('link', name='Audio editor (standalone)').click()
+        expect(page.locator('#editor-file')).to_be_visible()
+        assert page.locator('#editor-controls').evaluate('(el) => el.disabled'), 'Editor fieldset must be disabled before import'
+        expect(page.locator('#editor-trim')).to_be_disabled()
+        expect(page.locator('#editor-play')).to_be_disabled()
+        expect(page.locator('#editor-export')).to_be_disabled()
         stream = io.BytesIO()
         values = [-32768, 32767, -1, 1, 12345, -23456] * 8000
         with wave.open(stream, 'wb') as wav:
@@ -598,6 +604,9 @@ def check_audio_editor(browser, origin):
             wav.setframerate(8000)
             wav.writeframes(struct.pack('<' + 'h' * len(values), *values))
         page.locator('#editor-file').set_input_files({'name': 'fixture.wav', 'mimeType': 'audio/wav', 'buffer': stream.getvalue()})
+        expect(page.locator('#editor-info')).to_contain_text('48000 frames')
+        page.locator('#editor-file').set_input_files({'name': 'bad.wav', 'mimeType': 'audio/wav', 'buffer': b'invalid WAV'})
+        expect(page.locator('#editor-feedback')).to_contain_text('Existing audio retained')
         expect(page.locator('#editor-info')).to_contain_text('48000 frames')
         page.locator('#editor-start').fill('1')
         page.locator('#editor-end').fill('32001')
