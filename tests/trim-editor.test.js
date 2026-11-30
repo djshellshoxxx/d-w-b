@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { TrimEditor } from '../src/core/trim-editor.js';
+import { encodeEditorProject, decodeEditorProject } from '../src/core/editor-project.js';
 import { decodePcm16Wav } from '../src/core/media.js';
 
 function fixture(channels = 2) {
@@ -58,4 +59,50 @@ test('history is bounded even for repeated valid one-frame trims', () => {
   for(let i=0;i<100;i++) editor.trim(1,editor.frames);
   let count=0; while(editor.undo()) count++;
   assert.equal(count,64); assert.equal(editor.frames,164);
+});
+
+test('portable editor project preserves original bytes, current range and both history stacks', () => {
+  const original=fixture(2), editor=new TrimEditor(original);
+  editor.trim(1,5); editor.trim(1,3); editor.undo();
+  const stored=encodeEditorProject(editor,'source.wav');
+  const reopened=decodeEditorProject(stored);
+  assert.equal(reopened.name,'source.wav');
+  assert.deepEqual(reopened.editor.originalBytes(),original);
+  assert.deepEqual(reopened.editor.snapshot(),editor.snapshot());
+  assert.deepEqual(reopened.editor.exportWav(),editor.exportWav());
+  assert.equal(reopened.editor.redo(),true); assert.equal(reopened.editor.frames,2);
+  assert.equal(reopened.editor.undo(),true); assert.equal(reopened.editor.undo(),true);
+  assert.deepEqual(reopened.editor.exportWav(),original);
+  assert.equal(reopened.editor.hasHistory,true);
+  const copy=reopened.editor.originalBytes(); new Uint8Array(copy).fill(0);
+  assert.deepEqual(reopened.editor.originalBytes(),original);
+});
+test('editor project rejects bad header, truncation, trailing bytes and invalid history', () => {
+  const original=fixture(), editor=new TrimEditor(original);
+  const stored=encodeEditorProject(editor,'original.wav');
+  const bad=stored.slice(0); new Uint8Array(bad)[0]=0;
+  assert.throws(()=>decodeEditorProject(bad),TypeError);
+  assert.throws(()=>decodeEditorProject(stored.slice(0,-1)),TypeError);
+  const trailing=new Uint8Array(stored.byteLength+1); trailing.set(new Uint8Array(stored));
+  assert.throws(()=>decodeEditorProject(trailing.buffer),TypeError);
+  const invalidLength=stored.slice(0); new DataView(invalidLength).setUint32(8,0xffffffff,true);
+  assert.throws(()=>decodeEditorProject(invalidLength),TypeError);
+  for(const state of [
+    {range:{start:0,end:7},undo:[],redo:[]},
+    {range:{start:0,end:6},undo:[{start:1,end:5}],redo:[]},
+    {range:{start:0,end:6},undo:[],redo:[{start:0,end:6}]},
+    {range:{start:0,end:6},undo:[],redo:Array(65).fill({start:1,end:5})}
+  ]) assert.throws(()=>TrimEditor.restore(original,state),TypeError);
+  assert.throws(()=>encodeEditorProject(editor,''),TypeError);
+});
+test('portable project preserves non-audio WAV chunks byte-for-byte', () => {
+  const source=fixture(1), extra=new Uint8Array(source.byteLength+12);
+  extra.set(new Uint8Array(source).subarray(0,12));
+  extra.set([74,85,78,75,4,0,0,0,11,22,33,44],12);
+  extra.set(new Uint8Array(source).subarray(12),24);
+  new DataView(extra.buffer).setUint32(4,extra.byteLength-8,true);
+  const editor=new TrimEditor(extra.buffer); editor.trim(1,5);
+  const restored=decodeEditorProject(encodeEditorProject(editor,'chunks.wav')).editor;
+  assert.deepEqual(restored.originalBytes(),extra.buffer);
+  assert.deepEqual(restored.exportWav(),editor.exportWav());
 });

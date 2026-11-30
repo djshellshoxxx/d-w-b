@@ -3,11 +3,13 @@ import { decodePcm16Wav } from './media.js';
 
 export class TrimEditor {
   #audio;
+  #original;
   #range;
   #undo = [];
   #redo = [];
   constructor(bytes) {
     this.#audio = decodePcm16Wav(bytes);
+    this.#original = bytes.slice(0);
     this.#range = { start: 0, end: this.#audio.channels[0].length };
   }
   get sampleRate() { return this.#audio.sampleRate; }
@@ -17,6 +19,32 @@ export class TrimEditor {
   get canUndo() { return this.#undo.length > 0; }
   get canRedo() { return this.#redo.length > 0; }
   get edited() { return this.frames !== this.originalFrames; }
+  // The redo stack may contain work even when the current range is the original.
+  get hasHistory() { return this.edited || this.canUndo || this.canRedo; }
+  originalBytes() { return this.#original.slice(0); }
+  snapshot() {
+    return { range: {...this.#range}, undo: this.#undo.map(r => ({...r})), redo: this.#redo.map(r => ({...r})) };
+  }
+  static restore(bytes, state) {
+    const editor = new TrimEditor(bytes);
+    const valid = r => r && Number.isSafeInteger(r.start) && Number.isSafeInteger(r.end) &&
+      r.start >= 0 && r.end > r.start && r.end <= editor.originalFrames;
+    if (!state || !Array.isArray(state.undo) || !Array.isArray(state.redo) ||
+        state.undo.length + state.redo.length > 64 || !valid(state.range) ||
+        !state.undo.every(valid) || !state.redo.every(valid)) throw new TypeError('Invalid editor history.');
+    const chain = [...state.undo, state.range, ...state.redo.slice().reverse()];
+    for (let i = 1; i < chain.length; i++) {
+      const a = chain[i-1], b = chain[i];
+      if (b.start < a.start || b.end > a.end || (a.start === b.start && a.end === b.end)) {
+        throw new TypeError('Invalid nested editor history.');
+      }
+    }
+    const copy = ({start,end}) => ({start,end});
+    editor.#range = copy(state.range);
+    editor.#undo = state.undo.map(copy);
+    editor.#redo = state.redo.map(copy);
+    return editor;
+  }
   #selection(start, end) {
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
       start < 0 || end <= start || end > this.frames) throw new RangeError('Select a nonempty range inside the current audio.');

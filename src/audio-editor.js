@@ -1,5 +1,6 @@
 import { TrimEditor } from './core/trim-editor.js';
 import { MEDIA_LIMITS } from './core/media.js';
+import { encodeEditorProject, decodeEditorProject, MAX_EDITOR_PROJECT_BYTES } from './core/editor-project.js';
 import { resumePreviewContext } from './core/media-preview.js';
 const $ = id => document.getElementById('editor-' + id);
 let editor, filename = 'edited', context, source, generation = 0, busy = false, drag = null, peaks = [];
@@ -48,15 +49,16 @@ function refresh() {
 $('file').addEventListener('change',async event=>{
   const file=event.target.files[0]; event.target.value='';
   if (!file||busy) return;
-  if (editor?.edited && !confirm('Discard the current edit history? Export edited audio first.')) return;
+  if (editor?.hasHistory && !confirm('Discard the current edit history? Save an editor project first.')) return;
   busy=true; $('file').disabled=true; $('controls').disabled=true; stop();
   try {
-    if(file.size<44||file.size>MEDIA_LIMITS.maxFileBytes) throw new Error('WAV file size is outside supported limits.');
+    const project = /\.daewaeb-edit$/i.test(file.name);
+    if(file.size<44||file.size>(project?MAX_EDITOR_PROJECT_BYTES:MEDIA_LIMITS.maxFileBytes)) throw new Error('File size is outside supported limits.');
     const bytes=await file.arrayBuffer();
     if(bytes.byteLength!==file.size) throw new Error('Incomplete WAV read.');
-    const next=new TrimEditor(bytes);
-    editor=next; filename=file.name; refresh();
-    feedback('WAV loaded. Original audio is unchanged.');
+    const next=project?decodeEditorProject(bytes):{editor:new TrimEditor(bytes),name:file.name};
+    editor=next.editor; filename=next.name; refresh();
+    feedback(project?'Editor project reopened with original audio and history.':'WAV loaded. Original audio is unchanged.');
   } catch(error) { feedback(error.message+' Existing audio retained.'); }
   finally { busy=false; $('file').disabled=false; $('controls').disabled=!editor; }
 });
@@ -114,9 +116,20 @@ $('export').addEventListener('click',()=>{
     link.download=(filename.replace(/\.wav$/i,'').replace(/[^\p{L}\p{N}._-]+/gu,'-').slice(0,80)||'audio')+'-edited.wav';
     link.hidden=true;document.body.append(link);
     try{link.click();}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
-    feedback('Edited WAV download requested. Verify the file; edit history remains only in memory.');
+    feedback('Edited WAV download requested. Save an editor project to retain history.');
   } catch(error){feedback(error.message);}
 });
-window.addEventListener('beforeunload',event=>{if(editor?.edited){event.preventDefault();event.returnValue='';}});
+$('save-project').addEventListener('click',()=>{
+  try {
+    const bytes=encodeEditorProject(editor,filename);
+    const url=URL.createObjectURL(new Blob([bytes],{type:'application/octet-stream'}));
+    const link=document.createElement('a');link.href=url;
+    link.download=(filename.replace(/\.wav$/i,'').replace(/[^\p{L}\p{N}._-]+/gu,'-').slice(0,80)||'audio')+'.daewaeb-edit';
+    link.hidden=true;document.body.append(link);
+    try{link.click();}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+    feedback('Editor project download requested. Verify the file before leaving.');
+  } catch(error){feedback(error.message);}
+});
+window.addEventListener('beforeunload',event=>{if(editor?.hasHistory){event.preventDefault();event.returnValue='';}});
 window.addEventListener('pagehide',()=>{stop();context?.close().catch(()=>{});context=null;});
 draw();

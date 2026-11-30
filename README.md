@@ -57,7 +57,7 @@ Most entries remain target workflows. Bridge, Piano Roll and the two-track built
 - Target both WAM 2 and WebCLAP through separate adapters, qualifying specific plugin builds before claiming support.
 - Keep native VST3/CLAP hosting an optional future component.
 
-The standalone audio editor candidate supports bounded PCM16 WAV import, waveform selection, nondestructive trim, undo/redo, selection preview and sample-exact edited WAV export. Edit history is memory-only; portable editor projects, recovery, split, fades and Bridge attachment remain planned. Qualification is pending.
+The standalone audio editor supports bounded PCM16 WAV import, waveform selection, nondestructive trim, undo/redo, selection preview and sample-exact edited WAV export. The portable `.daewaeb-edit` project candidate preserves original WAV bytes and undo/redo history; qualification is pending. Automatic recovery, split, fades and Bridge attachment remain planned.
 
 ## Future implementation checkpoint
 
