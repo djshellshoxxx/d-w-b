@@ -94,6 +94,7 @@ function updateSelection() {
 }
 function setSelection(start,end) { $('start').value=start; $('end').value=end; updateSelection(); }
 function refresh() {
+  cancelDrag();
   $('controls').disabled=!editor||busy;
   if (!editor) return;
   $('info').textContent=filename+' · '+editor.frames+' frames · '+editor.sampleRate+' Hz · '+editor.channelCount+' channel(s)';
@@ -105,7 +106,7 @@ $('file').addEventListener('change',async event=>{
   const file=event.target.files[0]; event.target.value='';
   if (!file||busy) return;
   
-  busy=true; drag=null; $('file').disabled=true; $('controls').disabled=true; stop();
+  cancelDrag(); busy=true; $('file').disabled=true; $('controls').disabled=true; stop();
   try {
     const project = /\.daewaeb-edit$/i.test(file.name);
     if(file.size<44||file.size>(project?MAX_EDITOR_PROJECT_BYTES:MEDIA_LIMITS.maxFileBytes)) throw new Error('File size is outside supported limits.');
@@ -137,10 +138,17 @@ for(const id of ['gain-apply','fade-in','fade-out']) $(id).addEventListener('cli
   } catch(error) { feedback(error.message); }
 });
 const wave=$('wave');
+function cancelDrag() {
+  if(!drag)return;
+  const previous=drag; drag=null;
+  $('start').value=previous.previousStart; $('end').value=previous.previousEnd; updateSelection();
+  if(wave.hasPointerCapture(previous.id))wave.releasePointerCapture(previous.id);
+}
 function frameAt(e) { const rect=wave.getBoundingClientRect(); return Math.max(0,Math.min(editor.frames,Math.round((e.clientX-rect.left)/rect.width*editor.frames))); }
 wave.addEventListener('pointerdown',e=>{
-  if(!editor||busy||!e.isPrimary||e.button!==0)return;
-  stop(); drag={id:e.pointerId,start:frameAt(e)}; wave.setPointerCapture(e.pointerId);
+  if(!editor||busy||drag||!e.isPrimary||e.button!==0)return;
+  try { wave.setPointerCapture(e.pointerId); } catch { return; }
+  stop(); drag={id:e.pointerId,start:frameAt(e),previousStart:$('start').value,previousEnd:$('end').value};
 });
 wave.addEventListener('pointermove',e=>{
   if(drag?.id!==e.pointerId)return;
@@ -148,8 +156,12 @@ wave.addEventListener('pointermove',e=>{
 });
 for(const type of ['pointerup','pointercancel','lostpointercapture']) wave.addEventListener(type,e=>{
   if(drag?.id!==e.pointerId)return;
-  if(type==='pointerup'){const end=frameAt(e);setSelection(Math.min(drag.start,end),Math.max(drag.start,end));}
+  if(type!=='pointerup'){cancelDrag();return;}
+  const end=frameAt(e); setSelection(Math.min(drag.start,end),Math.max(drag.start,end));
   drag=null;
+});
+window.addEventListener('keydown',event=>{
+  if(event.key==='Escape'&&drag){cancelDrag();event.preventDefault();}
 });
 $('play').addEventListener('click',async()=>{
   const r=selection(); if(!r)return;
@@ -208,6 +220,6 @@ for(const side of ['left','right']) $('split-'+side).addEventListener('click',()
   } catch(error){feedback(error.message);}
 });
 window.addEventListener('beforeunload',event=>{if(dirty || editor?.hasHistory){event.preventDefault();event.returnValue='';}});
-window.addEventListener('pagehide',()=>{stop();context?.close().catch(()=>{});context=null;});
+window.addEventListener('pagehide',()=>{cancelDrag();stop();context?.close().catch(()=>{});context=null;});
 draw();
 restoreRecovery();

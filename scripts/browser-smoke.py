@@ -579,6 +579,76 @@ def check_media_keyboard_layout(browser, origin):
         context.close()
 
 
+def check_editor_accessibility(browser, origin):
+    """Viewport/keyboard/mouse acceptance plus injected pointer cancellation, not physical touch."""
+    import io
+    fixture = io.BytesIO()
+    with wave.open(fixture, 'wb') as wav:
+        wav.setnchannels(1); wav.setsampwidth(2); wav.setframerate(8000)
+        wav.writeframes(struct.pack('<h', 4096) * 80)
+    context = browser.new_context(viewport={'width': 320, 'height': 800}, reduced_motion='reduce')
+    try:
+        page = context.new_page()
+        page.goto(origin+'/audio-editor/', wait_until='domcontentloaded')
+        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery ready.')
+        page.locator('#editor-file').set_input_files({'name':'Long-editor-filename-for-mobile-layout-and-recovery.wav','mimeType':'audio/wav','buffer':fixture.getvalue()})
+        expect(page.locator('#editor-info')).to_contain_text('80 frames')
+        for width in (320,390,768,1280):
+            page.set_viewport_size({'width':width,'height':800})
+            assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth + 1'), width
+            for selector in ('#editor-start','#editor-end','#editor-trim','#editor-play','#editor-save-project'):
+                box = page.locator(selector).bounding_box()
+                assert box['height'] >= 44 and box['width'] >= 44, (width,selector,box)
+        # The generic rack panel must not override the editor's dark surface.
+        assert page.locator('.editor-panel').evaluate("(el) => getComputedStyle(el).backgroundColor === 'rgb(36, 41, 41)' && getComputedStyle(el).backgroundImage === 'none'")
+        page.set_viewport_size({'width':390,'height':800})
+        start = page.get_by_role('spinbutton',name='Start frame',exact=True)
+        end = page.get_by_role('spinbutton',name='End frame (exclusive)',exact=True)
+        start.focus()
+        start.press('ArrowUp')
+        expect(start).to_have_value('1')
+        expect(start).to_be_focused()
+        end.focus()
+        end.press('ArrowDown')
+        expect(end).to_have_value('79')
+        canvas = page.locator('#editor-wave')
+        canvas.scroll_into_view_if_needed()
+        box = canvas.bounding_box()
+        def move(frac):
+            page.mouse.move(box['x']+box['width']*frac,box['y']+box['height']/2)
+        move(.25); page.mouse.down(); move(.75); page.mouse.up()
+        expect(start).to_have_value('20')
+        expect(end).to_have_value('60')
+        # Cancellation is injected into an actual mouse gesture; no physical touchscreen claim.
+        canvas.evaluate("""el => el.addEventListener('pointerdown', e => {
+            el.dataset.testPointerId=String(e.pointerId);
+        })""")
+        move(.125); page.mouse.down(); move(.875)
+        expect(start).to_have_value('10')
+        expect(end).to_have_value('70')
+        canvas.evaluate("""el => el.dispatchEvent(new PointerEvent('pointercancel',
+            {pointerId:Number(el.dataset.testPointerId),bubbles:true}))""")
+        page.mouse.up()
+        expect(start).to_have_value('20')
+        expect(end).to_have_value('60')
+        move(.125); page.mouse.down(); move(.875)
+        page.keyboard.press('Escape')
+        page.mouse.up()
+        expect(start).to_have_value('20')
+        expect(end).to_have_value('60')
+        trim = page.get_by_role('button',name='Trim to selection')
+        trim.focus()
+        trim.press('Enter')
+        expect(page.locator('#editor-info')).to_contain_text('40 frames')
+        expect(trim).to_be_focused()
+        page.get_by_role('button',name='Undo',exact=True).press('Enter')
+        expect(page.locator('#editor-info')).to_contain_text('80 frames')
+        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.')
+        print('Editor 320/390/768/1280 px, dark panel, keyboard frames, drag/cancel/Escape, trim/undo focus: passed',flush=True)
+    finally:
+        context.close()
+
+
 def check_audio_editor(browser, origin):
     import io
     import struct
@@ -869,6 +939,7 @@ def run(browser_name):
                 check_media_recovery(browser, origin)
                 check_media_keyboard_layout(browser, origin)
                 check_audio_editor(browser, origin)
+                check_editor_accessibility(browser, origin)
                 check_editor_recovery(browser, origin)
                 check_editor_effects(browser, origin)
                 # Separate deliberate failure injection from genuine native IDB tests.
