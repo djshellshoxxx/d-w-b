@@ -1228,6 +1228,28 @@ def check_arranger(browser, origin):
             pcm = struct.unpack('<' + 'h' * 24000, wav.readframes(12000))
             assert pcm[0] > 0 and abs(pcm[8000] - pcm[0] * 2) <= 1
             assert pcm[16000] == pcm[0]
+        page.locator('#arr-undo').click()
+        expect(page.locator('#arr-start-1')).to_have_value('0')
+        expect(page.locator('#arr-info')).to_contain_text('8000 frames')
+        page.locator('#arr-start-1').fill('0')
+        page.locator('#arr-start-1').press('Tab')
+        expect(page.locator('#arr-redo')).to_be_enabled()
+        page.locator('#arr-redo').click()
+        expect(page.locator('#arr-start-1')).to_have_value('4000')
+        page.get_by_role('button', name='Remove b.wav').click()
+        expect(page.locator('#arr-info')).to_contain_text('1 clip(s)')
+        page.locator('#arr-undo').click()
+        expect(page.locator('#arr-start-1')).to_have_value('4000')
+        with page.expect_download() as undone:
+            page.locator('#arr-export').click()
+        assert undone.value.path().read_bytes() == original
+        page.locator('#arr-start-1').fill('5000')
+        page.locator('#arr-start-1').press('Tab')
+        expect(page.locator('#arr-redo')).to_be_disabled()
+        page.locator('#arr-undo').click()
+        expect(page.locator('#arr-start-1')).to_have_value('4000')
+        expect(page.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
+        print('Arranger history: offsets, no-op redo retention, remove/undo, exact PCM and branching: passed', flush=True)
         page.locator('#arr-play').click()
         expect(page.locator('#arr-state')).to_have_text('Playing', timeout=5000)
         page.locator('#arr-stop').click()
