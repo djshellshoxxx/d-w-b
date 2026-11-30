@@ -1045,6 +1045,88 @@ def check_recorder(browser, origin):
         }""")
         assert quota=={'code':'quota-exceeded','unchanged':True},quota
         print('Recorder native recovery: stale writer rejected, portable WAV retained, previous snapshot and injected quota rollback: passed',flush=True)
+        # Exercise a real suspended capture AudioContext and injected track-ended event.
+        # Capture the actual application context, not the fixture oscillator context.
+        page.evaluate(fixture)
+        page.evaluate("""() => {
+            const proto=AudioContext.prototype, create=proto.createMediaStreamSource;
+            proto.createMediaStreamSource=function(stream){
+                window.captureContext=this;
+                return create.call(this,stream);
+            };
+        }""")
+        page.locator('#rec-start').click()
+        expect(page.locator('#rec-state')).to_have_text('Recording',timeout=15000)
+        expect(page.locator('#rec-progress')).not_to_have_text('0 frames',timeout=15000)
+        minimum=int(page.locator('#rec-progress').inner_text().split()[0])
+        page.evaluate('window.captureContext.suspend()')
+        expect(page.locator('#rec-state')).to_have_text('Recording interrupted; captured portion retained.',timeout=2500)
+        assert page.evaluate('window.fixtureTracks.every(t=>t.readyState==="ended")')
+        page.evaluate('window.fixtureContext.close()')
+        expect(page.locator('#rec-feedback')).to_contain_text('Audio device interrupted')
+        expect(page.locator('#rec-recovery')).to_contain_text('Local recovery saved.',timeout=15000)
+        with page.expect_download() as interrupted:
+            page.locator('#rec-save').click()
+        with wave.open(str(interrupted.value.path()),'rb') as audio:
+            assert audio.getnframes()>=minimum and any(audio.readframes(audio.getnframes()))
+        # Repeat with the input track's ended event; stop() itself does not dispatch ended.
+        page.locator('#rec-start').click()
+        expect(page.locator('#rec-state')).to_have_text('Recording',timeout=15000)
+        expect(page.locator('#rec-progress')).not_to_have_text('0 frames',timeout=15000)
+        minimum=int(page.locator('#rec-progress').inner_text().split()[0])
+        page.evaluate("""() => {
+            const track=window.fixtureTracks[0];
+            track.stop();track.dispatchEvent(new Event('ended'));
+        }""")
+        expect(page.locator('#rec-state')).to_have_text('Recording interrupted; captured portion retained.',timeout=10000)
+        assert page.evaluate('window.fixtureTracks.every(t=>t.readyState==="ended")')
+        page.evaluate('window.fixtureContext.close()')
+        expect(page.locator('#rec-feedback')).to_contain_text('Input disconnected')
+        expect(page.locator('#rec-recovery')).to_contain_text('Local recovery saved.',timeout=15000)
+        with page.expect_download() as disconnected:
+            page.locator('#rec-save').click()
+        with wave.open(str(disconnected.value.path()),'rb') as audio:
+            assert audio.getnframes()>=minimum and any(audio.readframes(audio.getnframes()))
+        print('Recorder native context suspension and injected input-ended event retain confirmed PCM and release tracks: passed',flush=True)
+        # Deny only recorder database opens in a new document, then prove the
+        # committed take survives while a new take remains independently downloadable.
+        denied=context.new_page()
+        denied.add_init_script('('+fixture+')()')
+        denied.add_init_script("""(() => {
+            const open=IDBFactory.prototype.open;
+            IDBFactory.prototype.open=function(name,...args){
+                if(name==='daewaeb-recorder-recovery'){
+                    window.recorderStorageDenied=true;
+                    throw new DOMException('Injected storage denial','SecurityError');
+                }
+                return open.call(this,name,...args);
+            };
+        })()""")
+        denied.goto(origin+'/recorder/',wait_until='domcontentloaded')
+        expect(denied.locator('#rec-state')).to_contain_text('Ready.')
+        expect(denied.locator('#rec-recovery')).to_contain_text('Local recovery unavailable')
+        assert denied.evaluate('window.recorderStorageDenied===true')
+        denied.evaluate(fixture)
+        denied.locator('#rec-start').click()
+        expect(denied.locator('#rec-state')).to_have_text('Recording',timeout=15000)
+        expect(denied.locator('#rec-progress')).not_to_have_text('0 frames',timeout=15000)
+        denied.locator('#rec-stop').click()
+        expect(denied.locator('#rec-state')).to_have_text('Recording stopped.',timeout=10000)
+        expect(denied.locator('#rec-recovery')).to_contain_text('stored audio has not been overwritten')
+        assert denied.evaluate('window.fixtureTracks.every(t=>t.readyState==="ended")')
+        denied.evaluate('window.fixtureContext.close()')
+        with denied.expect_download() as portable:
+            denied.locator('#rec-save').click()
+        with wave.open(str(portable.value.path()),'rb') as audio:
+            assert audio.getnframes()>0 and any(audio.readframes(audio.getnframes()))
+        denied.close()
+        page.bring_to_front()
+        page.reload(wait_until='domcontentloaded')
+        expect(page.locator('#rec-recovery')).to_contain_text('Recovered last locally saved take.')
+        with page.expect_download() as unchanged:
+            page.locator('#rec-save').click()
+        assert unchanged.value.path().read_bytes()==disconnected.value.path().read_bytes()
+        print('Recorder UI under injected storage denial: new portable WAV and unchanged committed take: passed',flush=True)
     finally:
         context.close()
 

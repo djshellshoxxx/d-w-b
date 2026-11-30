@@ -69,7 +69,7 @@ function finish(s,reason,keep=true){
     try{
       const take=s.take.finish(); showTake(take);
       state(reason==='limit'?'Recording reached the 60 second limit.':reason==='stopped'?'Recording stopped.':'Recording interrupted; captured portion retained.');
-      feedback('Download WAV to keep this take.');
+      feedback((reason==='stopped'||reason==='limit'?'':reason+'. ')+'Download WAV to keep this take.');
       void checkpoint(take);
     }catch(e){state('Recording could not be finalized.');feedback(e.message);}
   }else{
@@ -81,10 +81,14 @@ function finish(s,reason,keep=true){
 function stopCapture(reason='stopped'){
   const s=active;if(!s)return;
   if(!s.node){finish(s,reason,false);return;}
+  // A suspended/closed context cannot be relied on to flush its worklet.
+  // Release the input immediately and keep all complete PCM chunks already received.
+  if(s.context.state!=='running'){finish(s,reason,true);return;}
   if(s.stopping)return;
   s.stopping=true;s.reason=reason;
   state('Finalizing recording…');
-  s.node.port.postMessage('stop');
+  try{s.node.port.postMessage('stop');}
+  catch{finish(s,'Capture finalization unavailable',true);return;}
   s.timer=setTimeout(()=>finish(s,'Capture finalization timed out',true),3000);
 }
 async function start(){
@@ -124,7 +128,7 @@ async function start(){
           $('level').value=s.take.peak;
           $('progress').textContent=s.take.frames+' frames · '+(s.take.frames/s.take.sampleRate).toFixed(2)+' s';
         }else if(e.data.type==='end')finish(s,s.reason||e.data.reason,true);
-      }catch(error){finish(s,error.message,false);}
+      }catch(error){finish(s,error.message,true);}
     };
     s.node.onprocessorerror=()=>finish(s,'Audio processor interrupted',true);
     s.context.onstatechange=()=>{if(active===s&&s.context.state!=='running')stopCapture('Audio device interrupted');};
