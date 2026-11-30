@@ -112,7 +112,9 @@ async function start(){
     },video:false});
     if(active!==s){stream.getTracks().forEach(t=>t.stop());return;}
     s.stream=stream;
-    for(const t of stream.getAudioTracks())t.addEventListener('ended',()=>{if(active===s)stopCapture('Input disconnected');},{once:true});
+    for(const t of stream.getAudioTracks())t.addEventListener('ended',()=>{
+      if(active===s)finish(s,'Input disconnected',true);
+    },{once:true});
     if(!stream.getAudioTracks().some(t=>t.readyState==='live'))throw new Error('No live input track.');
     await s.context.audioWorklet.addModule(new URL('./recorder-worklet.js',import.meta.url));
     if(active!==s)return;
@@ -133,11 +135,16 @@ async function start(){
     };
     s.node.onprocessorerror=()=>finish(s,'Audio processor interrupted',true);
     const checkCaptureContext=()=>{
-      if(active===s&&s.context.state!=='running')stopCapture('Audio device interrupted');
+      if(active!==s)return;
+      if(!s.stream.getAudioTracks().every(t=>t.readyState==='live')){
+        finish(s,'Input disconnected',true);return;
+      }
+      if(s.context.state!=='running')stopCapture('Audio device interrupted');
     };
     s.context.onstatechange=checkCaptureContext;
-    // Some engines delay or omit statechange while an input stream is active.
-    // Check only while capturing; release() clears the timer on every exit path.
+    // A stopped track may not dispatch ended (including explicit stop()).
+    // Do not depend on a disconnected input worklet flushing its final block.
+    // Check only during capture; release() clears the timer on every exit path.
     s.contextWatch=setInterval(checkCaptureContext,100);
     // The worklet emits only zeros. Connecting it keeps capture running; no microphone monitoring.
     s.source.connect(s.node);s.node.connect(s.context.destination);
