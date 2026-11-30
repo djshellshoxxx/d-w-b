@@ -72,13 +72,14 @@ function unit(value, min, max) {
   return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
 }
 
-export function mixPcmTracks(tracks, masterGain = 1) {
+export function mixPcmTracks(tracks, masterGain = 1, startFrames = null) {
   requireMedia(Array.isArray(tracks) && tracks.length >= 1 && tracks.length <= MEDIA_LIMITS.maxTracks, 'Select between 1 and 8 audio tracks.');
   requireMedia(unit(masterGain, 0, 1), 'Invalid master gain.');
+  requireMedia(startFrames === null || (Array.isArray(startFrames) && startFrames.length === tracks.length), 'Invalid timeline offsets.');
   let sampleRate;
   let length = 0;
   let totalFrames = 0;
-  for (const track of tracks) {
+  for (const [index, track] of tracks.entries()) {
     requireMedia(track && unit(track.gain, 0, 1) && unit(track.pan, -1, 1) && typeof track.mute === 'boolean' && typeof track.solo === 'boolean', 'Invalid mixer controls.');
     const audio = track.audio;
     requireMedia(audio && validRate(audio.sampleRate) && Array.isArray(audio.channels) && (audio.channels.length === 1 || audio.channels.length === 2), 'Invalid audio track.');
@@ -92,12 +93,15 @@ export function mixPcmTracks(tracks, masterGain = 1) {
       requireMedia(channel instanceof Float32Array && channel.length === frames, 'Invalid PCM channel length.');
       for (const sample of channel) requireMedia(unit(sample, -1, 1), 'Invalid PCM sample.');
     }
-    length = Math.max(length, frames);
+    const start = startFrames === null ? 0 : startFrames[index];
+    requireMedia(Number.isSafeInteger(start) && start >= 0 && start + frames <= sampleRate * MEDIA_LIMITS.maxSeconds, 'Clip exceeds the 60 second timeline limit.');
+    length = Math.max(length, start + frames);
   }
   const left = new Float32Array(length);
   const right = new Float32Array(length);
   const anySolo = tracks.some(track => track.solo);
-  for (const { audio, gain, pan, mute, solo } of tracks) {
+  for (const [index, { audio, gain, pan, mute, solo }] of tracks.entries()) {
+    const start = startFrames === null ? 0 : startFrames[index];
     if (mute || (anySolo && !solo)) continue;
     const level = gain * masterGain;
     const [a, b] = audio.channels;
@@ -107,14 +111,14 @@ export function mixPcmTracks(tracks, masterGain = 1) {
     const remain = Math.cos(stereoAngle);
     for (let i = 0; i < a.length; i++) {
       if (!b) {
-        left[i] += a[i] * Math.cos(angle) * level;
-        right[i] += a[i] * Math.sin(angle) * level;
+        left[start + i] += a[i] * Math.cos(angle) * level;
+        right[start + i] += a[i] * Math.sin(angle) * level;
       } else if (pan <= 0) {
-        left[i] += (a[i] + b[i] * cross) * level;
-        right[i] += b[i] * remain * level;
+        left[start + i] += (a[i] + b[i] * cross) * level;
+        right[start + i] += b[i] * remain * level;
       } else {
-        left[i] += a[i] * remain * level;
-        right[i] += (b[i] + a[i] * cross) * level;
+        left[start + i] += a[i] * remain * level;
+        right[start + i] += (b[i] + a[i] * cross) * level;
       }
     }
   }

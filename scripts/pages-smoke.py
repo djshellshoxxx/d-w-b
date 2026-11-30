@@ -29,6 +29,7 @@ def check_package(parent):
         ('mixer/?media=1', 'mixer/?media=1', '#media-import', None),
         ('audio-editor/', 'audio-editor/', '#editor-file', None),
         ('effects/', 'effects/', '#layout-status', None),
+        ('arranger/', 'arranger/', '#arr-import', None),
     ]
     if (site / 'recorder/index.html').is_file():
         routes.append(('recorder/', 'recorder/', '#rec-start', None))

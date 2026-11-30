@@ -1,0 +1,6 @@
+#arr-lanes { display:grid; gap:12px; }
+.arr-lane { min-width:0; padding:12px; border:1px solid #556254; background:#171e1c; }
+.arr-lane h3 { overflow-wrap:anywhere; margin:0 0 8px; }
+.arr-track { height:26px; position:relative; background:#0c100e; border:1px solid #63735e; overflow:hidden; }
+.arr-clip { position:absolute; height:100%; background:#7aa66b; border:1px solid #b2d0a2; }
+#arr-feedback { overflow-wrap:anywhere; }
