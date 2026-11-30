@@ -657,6 +657,47 @@ def check_audio_editor(browser, origin):
         context.close()
 
 
+def check_editor_effects(browser, origin):
+    import io
+    output = io.BytesIO()
+    with wave.open(output, 'wb') as wav:
+        wav.setnchannels(1); wav.setsampwidth(2); wav.setframerate(8000)
+        wav.writeframes(struct.pack('<hhhh', 8192, 8192, 8192, 8192))
+    context = browser.new_context(accept_downloads=True)
+    try:
+        page = context.new_page()
+        page.goto(origin + '/audio-editor/', wait_until='domcontentloaded')
+        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery ready.')
+        page.locator('#editor-file').set_input_files({'name':'effects.wav','mimeType':'audio/wav','buffer':output.getvalue()})
+        expect(page.locator('#editor-info')).to_contain_text('4 frames')
+        page.locator('#editor-gain-value').fill('50')
+        page.locator('#editor-gain-apply').click()
+        page.locator('#editor-end').fill('3')
+        page.locator('#editor-fade-in').click()
+        def assert_export(expected):
+            with page.expect_download() as result:
+                page.locator('#editor-export').click()
+            with wave.open(str(result.value.path()), 'rb') as wav:
+                assert wav.readframes(4) == struct.pack('<hhhh', *expected)
+        assert_export([0, 2048, 4096, 4096])
+        page.locator('#editor-undo').click()
+        assert_export([4096]*4)
+        page.locator('#editor-redo').click()
+        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.')
+        with page.expect_download() as project:
+            page.locator('#editor-save-project').click()
+        saved = Path(project.value.path()).read_bytes()
+        assert saved.startswith(b'DWAEDIT2') and saved.endswith(output.getvalue())
+        page.reload(wait_until='domcontentloaded')
+        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery restored.')
+        assert_export([0, 2048, 4096, 4096])
+        page.locator('#editor-undo').click()
+        assert_export([4096]*4)
+        print('Editor nondestructive gain/fade: exact PCM, history, V2 backup and native recovery: passed', flush=True)
+    finally:
+        context.close()
+
+
 def check_editor_recovery(browser, origin):
     import io
     out = io.BytesIO()
@@ -792,6 +833,7 @@ def run(browser_name):
                 check_media_keyboard_layout(browser, origin)
                 check_audio_editor(browser, origin)
                 check_editor_recovery(browser, origin)
+                check_editor_effects(browser, origin)
                 # Separate deliberate failure injection from genuine native IDB tests.
                 denied = browser.new_context()
                 try:

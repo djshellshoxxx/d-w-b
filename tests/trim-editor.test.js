@@ -106,3 +106,47 @@ test('portable project preserves non-audio WAV chunks byte-for-byte', () => {
   assert.deepEqual(restored.originalBytes(),extra.buffer);
   assert.deepEqual(restored.exportWav(),editor.exportWav());
 });
+
+test('gain and fades process original coordinates, preserve source and roundtrip V2 history',()=>{
+  const original=fixture(2), editor=new TrimEditor(original);
+  const base=editor.render();
+  editor.gain(0,3,.5); editor.fade(0,3,'fade-in');
+  for(let c=0;c<2;c++){
+    const expected=base[c].slice(); expected[0]=0; expected[1]*=.25; expected[2]*=.5;
+    assert.deepEqual(editor.render()[c],expected);
+  }
+  const processed=editor.render(); editor.trim(1,5);
+  assert.deepEqual(editor.render()[0],processed[0].slice(1,5));
+  editor.undo(); editor.undo();
+  const saved=encodeEditorProject(editor,'effects.wav');
+  assert.equal(new TextDecoder().decode(saved.slice(0,8)),'DWAEDIT2');
+  const restored=decodeEditorProject(saved).editor;
+  assert.deepEqual(restored.snapshot(),editor.snapshot());
+  assert.equal(restored.redo(),true); assert.deepEqual(restored.render()[1],processed[1]);
+  assert.deepEqual(restored.originalBytes(),original);
+  assert.equal(restored.redo(),true); assert.equal(restored.frames,4);
+  assert.deepEqual(restored.exportWav(),(()=>{editor.redo();editor.redo();return editor.exportWav()})());
+});
+test('gain clips at PCM limits and fade endpoints agree with WAV export and extrema',()=>{
+  const e=new TrimEditor(fixture(1)); e.gain(0,2,4);
+  assert.deepEqual(Array.from(e.render(0,2)[0]),[-1,32767/32768]);
+  e.fade(0,2,'fade-out');
+  assert.deepEqual(Array.from(e.render(0,2)[0]),[-1,0]);
+  assert.equal(new DataView(e.exportWav()).getInt16(46,true),0);
+  assert.deepEqual(e.peaks(1),[[-1,12345/32768]]);
+});
+test('invalid and exhausted effects are atomic; legacy project version remains readable',()=>{
+  const e=new TrimEditor(fixture(1)), legacy=encodeEditorProject(e,'v1.wav');
+  assert.equal(new TextDecoder().decode(legacy.slice(0,8)),'DWAEDIT1');
+  assert.deepEqual(decodeEditorProject(legacy).editor.originalBytes(),e.originalBytes());
+  assert.equal(e.gain(0,6,1),false);
+  for(const value of [NaN,Infinity,-1,4.1]) assert.throws(()=>e.gain(0,6,value),RangeError);
+  assert.throws(()=>e.fade(0,1,'fade-in'),RangeError);
+  for(let i=0;i<16;i++) e.gain(0,6,.5);
+  const before=e.snapshot(); assert.throws(()=>e.gain(0,6,.5),RangeError);
+  assert.deepEqual(e.snapshot(),before);
+  const malformed=structuredClone(before); malformed.range.effects[0].value=Infinity;
+  assert.throws(()=>TrimEditor.restore(e.originalBytes(),malformed),TypeError);
+  const v2=encodeEditorProject(e,'advanced.wav'); new Uint8Array(v2)[7]=49;
+  assert.throws(()=>decodeEditorProject(v2),TypeError);
+});
