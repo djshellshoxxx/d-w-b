@@ -579,6 +579,59 @@ def check_media_keyboard_layout(browser, origin):
         context.close()
 
 
+def check_audio_editor(browser, origin):
+    import io
+    import struct
+    import wave
+    context = browser.new_context(accept_downloads=True)
+    try:
+        page = context.new_page()
+        errors = []
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        page.goto(origin + '/bridge/', wait_until='domcontentloaded')
+        expect(page.get_by_role('link', name='Audio editor (standalone)')).to_be_visible()
+        page.get_by_role('link', name='Audio editor (standalone)').click()
+        expect(page.locator('#editor-file')).to_be_visible()
+        assert page.locator('#editor-controls').evaluate('(el) => el.disabled'), 'Editor fieldset must be disabled before import'
+        expect(page.locator('#editor-trim')).to_be_disabled()
+        expect(page.locator('#editor-play')).to_be_disabled()
+        expect(page.locator('#editor-export')).to_be_disabled()
+        stream = io.BytesIO()
+        values = [-32768, 32767, -1, 1, 12345, -23456] * 8000
+        with wave.open(stream, 'wb') as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(8000)
+            wav.writeframes(struct.pack('<' + 'h' * len(values), *values))
+        page.locator('#editor-file').set_input_files({'name': 'fixture.wav', 'mimeType': 'audio/wav', 'buffer': stream.getvalue()})
+        expect(page.locator('#editor-info')).to_contain_text('48000 frames')
+        page.locator('#editor-file').set_input_files({'name': 'bad.wav', 'mimeType': 'audio/wav', 'buffer': b'invalid WAV'})
+        expect(page.locator('#editor-feedback')).to_contain_text('Existing audio retained')
+        expect(page.locator('#editor-info')).to_contain_text('48000 frames')
+        page.locator('#editor-start').fill('1')
+        page.locator('#editor-end').fill('32001')
+        page.locator('#editor-trim').click()
+        expect(page.locator('#editor-info')).to_contain_text('32000 frames')
+        page.locator('#editor-undo').click()
+        expect(page.locator('#editor-info')).to_contain_text('48000 frames')
+        page.locator('#editor-redo').click()
+        expect(page.locator('#editor-info')).to_contain_text('32000 frames')
+        page.locator('#editor-play').click()
+        expect(page.locator('#editor-play-state')).to_have_text('Playing preview', timeout=5000)
+        page.locator('#editor-stop').click()
+        expect(page.locator('#editor-play-state')).to_have_text('Stopped')
+        with page.expect_download() as output:
+            page.locator('#editor-export').click()
+        with wave.open(str(output.value.path()), 'rb') as wav:
+            assert wav.getnchannels() == 1 and wav.getframerate() == 8000
+            assert wav.getnframes() == 32000
+            assert wav.readframes(32000) == struct.pack('<' + 'h' * 32000, *values[1:32001])
+        assert not errors, errors
+        print('Standalone audio editor: exact PCM trim, undo/redo, preview and export: passed', flush=True)
+    finally:
+        context.close()
+
+
 def run(browser_name):
     child, lines = serve()
     try:
@@ -624,6 +677,7 @@ def run(browser_name):
                 check_media_preview_timeout(browser, origin)
                 check_media_recovery(browser, origin)
                 check_media_keyboard_layout(browser, origin)
+                check_audio_editor(browser, origin)
                 # Separate deliberate failure injection from genuine native IDB tests.
                 denied = browser.new_context()
                 try:

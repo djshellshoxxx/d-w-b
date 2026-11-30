@@ -1,0 +1,122 @@
+import { TrimEditor } from './core/trim-editor.js';
+import { MEDIA_LIMITS } from './core/media.js';
+import { resumePreviewContext } from './core/media-preview.js';
+const $ = id => document.getElementById('editor-' + id);
+let editor, filename = 'edited', context, source, generation = 0, busy = false, drag = null, peaks = [];
+function feedback(message) { $('feedback').textContent = message; }
+function stop() {
+  generation++;
+  const old = source; source = null;
+  if (old) { old.onended = null; try { old.stop(); } catch {} old.disconnect(); }
+  $('play-state').textContent = 'Stopped';
+}
+function selection() {
+  const start = $('start').valueAsNumber, end = $('end').valueAsNumber;
+  if (!editor || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start || end > editor.frames) return null;
+  return { start, end };
+}
+function draw() {
+  const canvas = $('wave'), g = canvas.getContext('2d');
+  if (!g) return;
+  const w = canvas.width, h = canvas.height;
+  g.fillStyle = '#101811'; g.fillRect(0,0,w,h);
+  g.strokeStyle = '#405840'; g.beginPath(); g.moveTo(0,h/2); g.lineTo(w,h/2); g.stroke();
+  const range = selection();
+  if (range) { g.fillStyle = '#365938'; g.fillRect(range.start/editor.frames*w,0,(range.end-range.start)/editor.frames*w,h); }
+  g.strokeStyle='#b7e68c'; g.beginPath();
+  for (let i=0;i<peaks.length;i++) {
+    const x=(i+.5)*w/peaks.length, [lo,hi]=peaks[i];
+    g.moveTo(x,h/2-hi*h*.45); g.lineTo(x,h/2-lo*h*.45);
+  }
+  g.stroke();
+}
+function updateSelection() {
+  const range=selection();
+  $('selection').textContent=range ? ((range.end-range.start)/editor.sampleRate).toFixed(4)+' s selected' : 'Invalid or empty selection';
+  $('trim').disabled=!range; $('play').disabled=!range;
+  draw();
+}
+function setSelection(start,end) { $('start').value=start; $('end').value=end; updateSelection(); }
+function refresh() {
+  $('controls').disabled=!editor||busy;
+  if (!editor) return;
+  $('info').textContent=filename+' · '+editor.frames+' frames · '+editor.sampleRate+' Hz · '+editor.channelCount+' channel(s)';
+  $('start').max=editor.frames-1; $('end').max=editor.frames;
+  $('undo').disabled=!editor.canUndo; $('redo').disabled=!editor.canRedo;
+  peaks=editor.peaks(800); setSelection(0,editor.frames);
+}
+$('file').addEventListener('change',async event=>{
+  const file=event.target.files[0]; event.target.value='';
+  if (!file||busy) return;
+  if (editor?.edited && !confirm('Discard the current edit history? Export edited audio first.')) return;
+  busy=true; $('file').disabled=true; $('controls').disabled=true; stop();
+  try {
+    if(file.size<44||file.size>MEDIA_LIMITS.maxFileBytes) throw new Error('WAV file size is outside supported limits.');
+    const bytes=await file.arrayBuffer();
+    if(bytes.byteLength!==file.size) throw new Error('Incomplete WAV read.');
+    const next=new TrimEditor(bytes);
+    editor=next; filename=file.name; refresh();
+    feedback('WAV loaded. Original audio is unchanged.');
+  } catch(error) { feedback(error.message+' Existing audio retained.'); }
+  finally { busy=false; $('file').disabled=false; $('controls').disabled=!editor; }
+});
+for(const id of ['start','end']) $(id).addEventListener('input',()=>{stop();updateSelection();});
+$('all').addEventListener('click',()=>{stop();setSelection(0,editor.frames);});
+for(const id of ['trim','undo','redo']) $(id).addEventListener('click',()=>{
+  stop();
+  try {
+    if(id==='trim') { const r=selection(); if(!r)return; editor.trim(r.start,r.end); }
+    else editor[id]();
+    refresh(); feedback('Edit updated. Export edited WAV to retain the result.');
+  } catch(error) { feedback(error.message); }
+});
+const wave=$('wave');
+function frameAt(e) { const rect=wave.getBoundingClientRect(); return Math.max(0,Math.min(editor.frames,Math.round((e.clientX-rect.left)/rect.width*editor.frames))); }
+wave.addEventListener('pointerdown',e=>{
+  if(!editor||busy||!e.isPrimary||e.button!==0)return;
+  stop(); drag={id:e.pointerId,start:frameAt(e)}; wave.setPointerCapture(e.pointerId);
+});
+wave.addEventListener('pointermove',e=>{
+  if(drag?.id!==e.pointerId)return;
+  const end=frameAt(e); setSelection(Math.min(drag.start,end),Math.max(drag.start,end));
+});
+for(const type of ['pointerup','pointercancel','lostpointercapture']) wave.addEventListener(type,e=>{
+  if(drag?.id!==e.pointerId)return;
+  if(type==='pointerup'){const end=frameAt(e);setSelection(Math.min(drag.start,end),Math.max(drag.start,end));}
+  drag=null;
+});
+$('play').addEventListener('click',async()=>{
+  const r=selection(); if(!r)return;
+  stop(); const token=generation; $('play-state').textContent='Starting preview';
+  try {
+    const AudioContext=globalThis.AudioContext||globalThis.webkitAudioContext;
+    if(!AudioContext)throw new Error('Audio preview is unavailable.');
+    if(!context){
+      const created=new AudioContext(); context=created;
+      created.addEventListener('statechange',()=>{if(context===created&&source&&created.state!=='running')stop();});
+    }
+    await resumePreviewContext(context);
+    if(token!==generation)return;
+    const channels=editor.render(r.start,r.end);
+    const buffer=context.createBuffer(channels.length,channels[0].length,editor.sampleRate);
+    channels.forEach((data,i)=>buffer.copyToChannel(data,i));
+    const node=context.createBufferSource(); source=node; node.buffer=buffer; node.connect(context.destination);
+    node.onended=()=>{if(source===node)stop();}; node.start(); $('play-state').textContent='Playing preview';
+  } catch(error) {
+    if(token===generation){stop();const failed=context;context=null;failed?.close().catch(()=>{});feedback(error.message);}
+  }
+});
+$('stop').addEventListener('click',stop);
+$('export').addEventListener('click',()=>{
+  try {
+    const url=URL.createObjectURL(new Blob([editor.exportWav()],{type:'audio/wav'}));
+    const link=document.createElement('a');link.href=url;
+    link.download=(filename.replace(/\.wav$/i,'').replace(/[^\p{L}\p{N}._-]+/gu,'-').slice(0,80)||'audio')+'-edited.wav';
+    link.hidden=true;document.body.append(link);
+    try{link.click();}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+    feedback('Edited WAV download requested. Verify the file; edit history remains only in memory.');
+  } catch(error){feedback(error.message);}
+});
+window.addEventListener('beforeunload',event=>{if(editor?.edited){event.preventDefault();event.returnValue='';}});
+window.addEventListener('pagehide',()=>{stop();context?.close().catch(()=>{});context=null;});
+draw();
