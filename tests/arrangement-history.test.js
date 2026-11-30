@@ -21,3 +21,12 @@ test('arrangement history bounds retained unique media, not repeated offsets',()
   h.record(a,b);assert.equal(h.canUndo,true);h.record(b,c);
   assert.equal(h.canUndo,false);assert.equal(h.canRedo,false);
 });
+
+test('trim metadata snapshots share buffers without consuming additional media budget',()=>{
+  const t=track(),h=new ArrangementHistory(50,0),a=state([t]);
+  const b=state([{...t,trim:[1,3]}]),c=state([{...t,trim:[2,4]}]);
+  h.record(a,b);h.record(b,c);
+  assert.deepEqual(h.undo(c).mix.tracks[0].trim,[1,3]);
+  assert.equal(h.undo(b).mix.tracks[0],t);
+  assert.deepEqual(h.redo(a).mix.tracks[0].trim,[1,3]);
+});
