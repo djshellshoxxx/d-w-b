@@ -2,8 +2,56 @@ import { TrimEditor } from './core/trim-editor.js';
 import { MEDIA_LIMITS } from './core/media.js';
 import { encodeEditorProject, decodeEditorProject, MAX_EDITOR_PROJECT_BYTES } from './core/editor-project.js';
 import { resumePreviewContext } from './core/media-preview.js';
+import { EditorRecoveryStore } from './core/editor-recovery.js';
 const $ = id => document.getElementById('editor-' + id);
-let editor, filename = 'edited', context, source, generation = 0, busy = false, drag = null, peaks = [];
+let editor, filename = 'edited', context, source, generation = 0, busy = true, drag = null, peaks = [];
+const recovery = new EditorRecoveryStore();
+let recoveryToken = null, recoveryReady = false, dirty = false, editVersion = 0, checkpointPending = false, checkpointTimer;
+function recoveryStatus(message) { $('recovery-state').textContent = message; }
+function scheduleCheckpoint() {
+  clearTimeout(checkpointTimer);
+  if (recoveryReady && !checkpointPending && dirty) checkpointTimer = setTimeout(checkpoint,180);
+}
+async function checkpoint() {
+  if (!recoveryReady || checkpointPending || !dirty || !editor) return;
+  checkpointPending = true;
+  const version = editVersion;
+  recoveryStatus('Saving local editor recovery…');
+  try {
+    recoveryToken = await recovery.save({ editor, name:filename },recoveryToken);
+    if (version === editVersion) {
+      dirty = false;
+      recoveryStatus('Local editor recovery saved.');
+    }
+  } catch(error) {
+    recoveryReady = false;
+    recoveryStatus('Local editor recovery unavailable: '+error.message+' Save a portable editor project.');
+  } finally {
+    checkpointPending = false;
+    scheduleCheckpoint();
+  }
+}
+function markDirty() {
+  dirty = true; editVersion++;
+  if (recoveryReady) recoveryStatus('Local editor recovery pending…');
+  scheduleCheckpoint();
+}
+async function restoreRecovery() {
+  try {
+    const restored = await recovery.read();
+    recoveryToken = restored.token;
+    if (restored.project) {
+      editor = restored.project.editor; filename = restored.project.name; refresh();
+    }
+    recoveryReady = true;
+    recoveryStatus(restored.recoveredPrevious ? 'Recovered previous local editor snapshot. Save a portable backup.' :
+      restored.project ? 'Local editor recovery restored.' : 'Local editor recovery ready.');
+  } catch(error) {
+    recoveryStatus('Local editor recovery unavailable: '+error.message+' Use portable backups.');
+  } finally {
+    busy = false; $('file').disabled = false; refresh();
+  }
+}
 function feedback(message) { $('feedback').textContent = message; }
 function stop() {
   generation++;
@@ -49,15 +97,16 @@ function refresh() {
 $('file').addEventListener('change',async event=>{
   const file=event.target.files[0]; event.target.value='';
   if (!file||busy) return;
-  if (editor?.hasHistory && !confirm('Discard the current edit history? Save an editor project first.')) return;
-  busy=true; $('file').disabled=true; $('controls').disabled=true; stop();
+  
+  busy=true; drag=null; $('file').disabled=true; $('controls').disabled=true; stop();
   try {
     const project = /\.daewaeb-edit$/i.test(file.name);
     if(file.size<44||file.size>(project?MAX_EDITOR_PROJECT_BYTES:MEDIA_LIMITS.maxFileBytes)) throw new Error('File size is outside supported limits.');
     const bytes=await file.arrayBuffer();
     if(bytes.byteLength!==file.size) throw new Error('Incomplete WAV read.');
     const next=project?decodeEditorProject(bytes):{editor:new TrimEditor(bytes),name:file.name};
-    editor=next.editor; filename=next.name; refresh();
+    if ((dirty || editor?.hasHistory) && !confirm('Replace the current editor project? Save a portable project first.')) return;
+    editor=next.editor; filename=next.name; refresh(); markDirty();
     feedback(project?'Editor project reopened with original audio and history.':'WAV loaded. Original audio is unchanged.');
   } catch(error) { feedback(error.message+' Existing audio retained.'); }
   finally { busy=false; $('file').disabled=false; $('controls').disabled=!editor; }
@@ -69,7 +118,7 @@ for(const id of ['trim','undo','redo']) $(id).addEventListener('click',()=>{
   try {
     if(id==='trim') { const r=selection(); if(!r)return; editor.trim(r.start,r.end); }
     else editor[id]();
-    refresh(); feedback('Edit updated. Export edited WAV to retain the result.');
+    refresh(); markDirty(); feedback('Edit updated. Save a portable editor project for a separate backup.');
   } catch(error) { feedback(error.message); }
 });
 const wave=$('wave');
@@ -130,6 +179,7 @@ $('save-project').addEventListener('click',()=>{
     feedback('Editor project download requested. Verify the file before leaving.');
   } catch(error){feedback(error.message);}
 });
-window.addEventListener('beforeunload',event=>{if(editor?.hasHistory){event.preventDefault();event.returnValue='';}});
+window.addEventListener('beforeunload',event=>{if(dirty || editor?.hasHistory){event.preventDefault();event.returnValue='';}});
 window.addEventListener('pagehide',()=>{stop();context?.close().catch(()=>{});context=null;});
 draw();
+restoreRecovery();
