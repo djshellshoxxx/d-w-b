@@ -32,6 +32,15 @@ export class RecorderTake {
     }
     this.frames += n; this.peak=peak;
   }
+  // Encode directly from the captured prefix. encodeWav is synchronous and creates
+  // an independent Blob; no live PCM views escape and no channel copies are retained.
+  checkpoint() {
+    if (!this.frames) throw new Error('No audio was captured.');
+    const frames=this.frames;
+    const buffer={sampleRate:this.sampleRate,numberOfChannels:this.channels.length,length:frames,
+      getChannelData:i=>this.channels[i].subarray(0,frames)};
+    return {sampleRate:this.sampleRate,frames,wav:encodeWav(buffer)};
+  }
   finish() {
     if (!this.frames) throw new Error('No audio was captured.');
     const channels=this.channels.map(c=>c.slice(0,this.frames));
