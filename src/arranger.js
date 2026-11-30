@@ -1,6 +1,6 @@
 import { appendMediaFiles } from './core/media-import.js';
 import { MEDIA_LIMITS } from './core/media.js';
-import { renderArrangement, encodeArrangement, readArrangement } from './core/arrangement.js';
+import { renderArrangement, encodeArrangement, readArrangement, clipBounds, trimArrangementClip } from './core/arrangement.js';
 import { encodeWav } from './core/synthesis.js';
 import { resumePreviewContext } from './core/media-preview.js';
 import { ArrangementRecoveryStore } from './core/arranger-recovery.js';
@@ -64,11 +64,11 @@ async function restore(){
 }
 function geometry(){
   const rate=mix.tracks[0]?.audio.sampleRate;
-  const end=mix.tracks.reduce((n,t,i)=>Math.max(n,starts[i]+t.audio.channels[0].length),0);
+  const end=mix.tracks.reduce((n,t,i)=>{const [from,to]=clipBounds(t);return Math.max(n,starts[i]+to-from);},0);
   $('arr-info').textContent=rate?mix.tracks.length+' clip(s) · '+rate+' Hz · '+end+' frames · '+(end/rate).toFixed(3)+' s':'Import audio to begin.';
   for(const [i,t] of mix.tracks.entries()){
     const clip=$('arr-clip-'+i);
-    if(clip){clip.style.left=(starts[i]/(rate*MEDIA_LIMITS.maxSeconds)*100)+'%';clip.style.width=(t.audio.channels[0].length/(rate*MEDIA_LIMITS.maxSeconds)*100)+'%';}
+    if(clip){const [from,to]=clipBounds(t);clip.style.left=(starts[i]/(rate*MEDIA_LIMITS.maxSeconds)*100)+'%';clip.style.width=((to-from)/(rate*MEDIA_LIMITS.maxSeconds)*100)+'%';}
   }
 }
 function render(){
@@ -81,7 +81,8 @@ function render(){
     const group=document.createElement('div');group.className='editor-row';
     const label=document.createElement('label');label.className='field';label.textContent='Start frame';
     const input=document.createElement('input');input.type='number';input.min='0';input.step='1';
-    input.max=String(t.audio.sampleRate*MEDIA_LIMITS.maxSeconds-t.audio.channels[0].length);input.value=String(starts[i]);input.id='arr-start-'+i;
+    const [from,to]=clipBounds(t);
+    input.max=String(t.audio.sampleRate*MEDIA_LIMITS.maxSeconds-(to-from));input.value=String(starts[i]);input.id='arr-start-'+i;
     input.setAttribute('aria-label','Start frame for '+t.name);
     input.addEventListener('change',()=>{
       const value=input.valueAsNumber;
@@ -94,12 +95,33 @@ function render(){
       }
     });
     label.append(input);
+    const rangeField=(kind,value)=>{
+      const field=document.createElement('label');field.className='field';
+      field.textContent=kind==='from'?'Source first frame':'Source end frame (exclusive)';
+      const control=document.createElement('input');control.type='number';control.min=kind==='from'?'0':'1';
+      control.max=String(t.audio.channels[0].length);control.step='1';control.value=String(value);
+      control.id='arr-trim-'+kind+'-'+i;control.setAttribute('aria-label',field.textContent+' for '+t.name);
+      field.append(control);return {field,control};
+    };
+    const first=rangeField('from',from),end=rangeField('to',to);
+    const apply=document.createElement('button');apply.type='button';apply.textContent='Apply trim';
+    apply.id='arr-trim-apply-'+i;apply.setAttribute('aria-label','Apply trim to '+t.name);
+    apply.onclick=()=>{
+      if(busy)return;
+      try{
+        const next=trimArrangementClip(mix,starts,i,first.control.valueAsNumber,end.control.valueAsNumber);
+        if(next===mix){feedback('Clip source range unchanged.');return;}
+        history.record({mix,starts},{mix:next,starts});mix=next;changed();render();
+        $('arr-trim-apply-'+i).focus();
+        feedback('Clip trim applied. Original audio preserved; timeline start unchanged.');
+      }catch(error){feedback(error.message+' Previous clip preserved.');}
+    };
     const remove=document.createElement('button');remove.type='button';remove.textContent='Remove clip';remove.setAttribute('aria-label','Remove '+t.name);
     remove.onclick=()=>{
       const next={mix:{...mix,tracks:mix.tracks.filter((_,j)=>j!==i)},starts:starts.filter((_,j)=>j!==i)};
       history.record({mix,starts},next);({mix,starts}=next);changed();render();$('arr-import').focus();
     };
-    group.append(label,remove);row.append(title,track,group);$('arr-lanes').append(row);
+    group.append(label,first.field,end.field,apply,remove);row.append(title,track,group);$('arr-lanes').append(row);
   }
   geometry();controls();
 }
@@ -118,6 +140,9 @@ async function load(input,operation,replace){
 }
 $('arr-import').onchange=e=>load(e.target,async files=>{
   const next=await appendMediaFiles(mix,files);
+  // appendMediaFiles validates the complete mix but the generic mixer envelope
+  // has no trim metadata. Retain existing immutable source/range references.
+  next.tracks=[...mix.tracks,...next.tracks.slice(mix.tracks.length)];
   return {mix:next,starts:[...starts,...Array(files.length).fill(0)]};
 },false);
 $('arr-open').onchange=e=>load(e.target,async files=>readArrangement(files[0]),true);
@@ -160,7 +185,11 @@ function navigateHistory(direction){
 $('arr-undo').onclick=()=>navigateHistory('undo');
 $('arr-redo').onclick=()=>navigateHistory('redo');
 function hasDraft(){
-  return starts.some((start,i)=>{const input=$('arr-start-'+i);return input && input.valueAsNumber!==start;});
+  return starts.some((start,i)=>{
+    const input=$('arr-start-'+i),first=$('arr-trim-from-'+i),end=$('arr-trim-to-'+i);
+    const [from,to]=clipBounds(mix.tracks[i]);
+    return (input&&input.valueAsNumber!==start)||(first&&first.valueAsNumber!==from)||(end&&end.valueAsNumber!==to);
+  });
 }
 window.addEventListener('beforeunload',e=>{if(dirty||busy||hasDraft()){e.preventDefault();e.returnValue='';}});
 window.addEventListener('pagehide',stop);
