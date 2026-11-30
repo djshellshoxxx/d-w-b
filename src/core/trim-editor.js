@@ -1,6 +1,16 @@
-// Nondestructive PCM16 editor: history contains only frame ranges, not audio copies.
+// Nondestructive PCM16 editor: history stores ranges and bounded gain envelopes, never audio copies.
 import { decodePcm16Wav } from './media.js';
 
+const MAX_EFFECTS = 16;
+const effects = range => range.effects ?? [];
+const copyRange = r => ({start:r.start,end:r.end,...(effects(r).length ? {effects:effects(r).map(e=>({...e}))} : {})});
+const validEffect = (e, frames) => e && Object.keys(e).length === 4 &&
+  Number.isSafeInteger(e.start) && Number.isSafeInteger(e.end) &&
+  e.start >= 0 && e.end > e.start && e.end <= frames &&
+  (e.kind === 'gain' ? typeof e.value === 'number' && Number.isFinite(e.value) && e.value >= 0 && e.value <= 4 && e.value !== 1 :
+    (e.kind === 'fade-in' || e.kind === 'fade-out') && e.end-e.start >= 2 && e.value === 0);
+const sameEffects = (a,b) => a.length === b.length && a.every((e,i) =>
+  e.kind===b[i].kind && e.start===b[i].start && e.end===b[i].end && e.value===b[i].value);
 export class TrimEditor {
   #audio;
   #original;
@@ -18,31 +28,35 @@ export class TrimEditor {
   get frames() { return this.#range.end - this.#range.start; }
   get canUndo() { return this.#undo.length > 0; }
   get canRedo() { return this.#redo.length > 0; }
-  get edited() { return this.frames !== this.originalFrames; }
+  get edited() { return this.frames !== this.originalFrames || effects(this.#range).length > 0; }
   // The redo stack may contain work even when the current range is the original.
   get hasHistory() { return this.edited || this.canUndo || this.canRedo; }
   originalBytes() { return this.#original.slice(0); }
   snapshot() {
-    return { range: {...this.#range}, undo: this.#undo.map(r => ({...r})), redo: this.#redo.map(r => ({...r})) };
+    return { range: copyRange(this.#range), undo: this.#undo.map(copyRange), redo: this.#redo.map(copyRange) };
   }
   static restore(bytes, state) {
     const editor = new TrimEditor(bytes);
     const valid = r => r && Number.isSafeInteger(r.start) && Number.isSafeInteger(r.end) &&
-      r.start >= 0 && r.end > r.start && r.end <= editor.originalFrames;
+      r.start >= 0 && r.end > r.start && r.end <= editor.originalFrames &&
+      (!Object.hasOwn(r,'effects') || Array.isArray(r.effects) && r.effects.length <= MAX_EFFECTS && r.effects.every(e=>validEffect(e,editor.originalFrames)));
     if (!state || !Array.isArray(state.undo) || !Array.isArray(state.redo) ||
         state.undo.length + state.redo.length > 64 || !valid(state.range) ||
         !state.undo.every(valid) || !state.redo.every(valid)) throw new TypeError('Invalid editor history.');
     const chain = [...state.undo, state.range, ...state.redo.slice().reverse()];
     for (let i = 1; i < chain.length; i++) {
       const a = chain[i-1], b = chain[i];
-      if (b.start < a.start || b.end > a.end || (a.start === b.start && a.end === b.end)) {
-        throw new TypeError('Invalid nested editor history.');
-      }
+      const ae=effects(a), be=effects(b);
+      const sameRange=a.start===b.start && a.end===b.end;
+      const trim = !sameRange && b.start>=a.start && b.end<=a.end && sameEffects(ae,be);
+      const last=be.at(-1);
+      const append = sameRange && be.length===ae.length+1 &&
+        sameEffects(ae,be.slice(0,-1)) && last.start>=a.start && last.end<=a.end;
+      if (!trim && !append) throw new TypeError('Invalid nested editor history.');
     }
-    const copy = ({start,end}) => ({start,end});
-    editor.#range = copy(state.range);
-    editor.#undo = state.undo.map(copy);
-    editor.#redo = state.redo.map(copy);
+    editor.#range = copyRange(state.range);
+    editor.#undo = state.undo.map(copyRange);
+    editor.#redo = state.redo.map(copyRange);
     return editor;
   }
   #selection(start, end) {
@@ -53,11 +67,29 @@ export class TrimEditor {
   trim(start, end) {
     const next = this.#selection(start, end);
     if (start === 0 && end === this.frames) return false;
+    return this.#commit({...this.#range,...next});
+  }
+  #commit(next) {
     this.#undo.push(this.#range);
     if (this.#undo.length > 64) this.#undo.shift();
     this.#range = next;
     this.#redo = [];
     return true;
+  }
+  gain(start,end,value) {
+    const range=this.#selection(start,end);
+    if(typeof value!=='number' || !Number.isFinite(value) || value<0 || value>4) throw new RangeError('Gain must be between 0 and 400%.');
+    if(value===1) return false;
+    return this.#addEffect({...range,kind:'gain',value});
+  }
+  fade(start,end,kind) {
+    const range=this.#selection(start,end);
+    if((kind!=='fade-in' && kind!=='fade-out') || end-start<2) throw new RangeError('Select at least two frames for a fade.');
+    return this.#addEffect({...range,kind,value:0});
+  }
+  #addEffect(effect) {
+    if(effects(this.#range).length>=MAX_EFFECTS) throw new RangeError('16 gain/fade operations reached. Undo an operation or export a new WAV before continuing.');
+    return this.#commit({...this.#range,effects:[...effects(this.#range),effect]});
   }
   undo() {
     if (!this.canUndo) return false;
@@ -74,17 +106,36 @@ export class TrimEditor {
   // Copy the selected samples; callers cannot mutate the source.
   render(start = 0, end = this.frames) {
     const range = this.#selection(start, end);
-    return this.#audio.channels.map(channel => channel.slice(range.start, range.end));
+    const result=this.#audio.channels.map(channel=>channel.slice(range.start,range.end));
+    // Effects use original frame coordinates: later trims cannot shift fade endpoints.
+    for(const effect of effects(this.#range)) {
+      const lo=Math.max(range.start,effect.start), hi=Math.min(range.end,effect.end);
+      for(let frame=lo;frame<hi;frame++) {
+        const fraction=(frame-effect.start)/Math.max(1,effect.end-effect.start-1);
+        const factor=effect.kind==='gain'?effect.value:effect.kind==='fade-in'?fraction:1-fraction;
+        for(const channel of result) channel[frame-range.start]*=factor;
+      }
+    }
+    // Bound preview and export identically. Intermediate gain has headroom.
+    if(effects(this.#range).length) for(const channel of result) for(let i=0;i<channel.length;i++) {
+      const sample=Math.max(-1,Math.min(32767/32768,channel[i]));
+      // PCM silence has one representation, including negative inputs faded to zero.
+      channel[i]=sample===0?0:sample;
+    }
+    return result;
   }
   // Per-pixel extrema retain brief transients; work is bounded by import limits.
   peaks(columns) {
     if (!Number.isSafeInteger(columns) || columns < 1 || columns > 2048) throw new RangeError('Invalid waveform resolution.');
     const count = Math.min(columns, this.frames);
+    const processed=effects(this.#range).length>0;
+    const channels=processed?this.render():this.#audio.channels;
+    const offset=processed?0:this.#range.start;
     return Array.from({ length: count }, (_, i) => {
-      const start = this.#range.start + Math.floor(i * this.frames / count);
-      const end = this.#range.start + Math.floor((i + 1) * this.frames / count);
+      const start = offset + Math.floor(i * this.frames / count);
+      const end = offset + Math.floor((i + 1) * this.frames / count);
       let low = 1, high = -1;
-      for (const channel of this.#audio.channels) {
+      for (const channel of channels) {
         for (let j = start; j < end; j++) {
           low = Math.min(low, channel[j]); high = Math.max(high, channel[j]);
         }
@@ -106,8 +157,11 @@ export class TrimEditor {
     view.setUint16(32, channels * 2, true); view.setUint16(34, 16, true);
     tag(36, 'data'); view.setUint32(40, size, true);
     let offset = 44;
-    for (let i = this.#range.start; i < this.#range.end; i++) {
-      for (const channel of this.#audio.channels) {
+    const processed=effects(this.#range).length>0;
+    const data=processed?this.render():this.#audio.channels;
+    const start=processed?0:this.#range.start;
+    for (let i = start; i < start+frames; i++) {
+      for (const channel of data) {
         view.setInt16(offset, Math.round(channel[i] * 32768), true); offset += 2;
       }
     }

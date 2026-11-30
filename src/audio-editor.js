@@ -83,6 +83,9 @@ function updateSelection() {
   const range=selection();
   $('selection').textContent=range ? ((range.end-range.start)/editor.sampleRate).toFixed(4)+' s selected' : 'Invalid or empty selection';
   $('trim').disabled=!range; $('play').disabled=!range;
+  $('gain-apply').disabled=!range;
+  $('fade-in').disabled=!range||range.end-range.start<2;
+  $('fade-out').disabled=$('fade-in').disabled;
   draw();
 }
 function setSelection(start,end) { $('start').value=start; $('end').value=end; updateSelection(); }
@@ -119,6 +122,14 @@ for(const id of ['trim','undo','redo']) $(id).addEventListener('click',()=>{
     if(id==='trim') { const r=selection(); if(!r)return; editor.trim(r.start,r.end); }
     else editor[id]();
     refresh(); markDirty(); feedback('Edit updated. Save a portable editor project for a separate backup.');
+  } catch(error) { feedback(error.message); }
+});
+for(const id of ['gain-apply','fade-in','fade-out']) $(id).addEventListener('click',()=>{
+  const r=selection(); if(!r||busy)return;
+  stop();
+  try {
+    const changed=id==='gain-apply'?editor.gain(r.start,r.end,$('gain-value').valueAsNumber/100):editor.fade(r.start,r.end,id);
+    if(changed) { refresh(); setSelection(r.start,r.end); markDirty(); feedback('Edit updated. Save a portable editor project for a separate backup.'); }
   } catch(error) { feedback(error.message); }
 });
 const wave=$('wave');
