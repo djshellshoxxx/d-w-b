@@ -34,3 +34,38 @@ test('active checkpoint cadence is based on confirmed frames and bounded writes'
   assert.equal(draftCheckpointDue(48000,8000,8000),true);
   assert.equal(draftCheckpointDue(48000,8000,48000),false);
 });
+
+test('60-second stereo checkpoint stress preserves immutable sample-exact WAV prefixes',async()=>{
+  const take=new RecorderTake(48000);
+  assert.throws(()=>take.checkpoint(),/No audio/);
+  let lastFrames=0,count=0,first=null,last=null;
+  while(take.frames<take.limit){
+    const n=Math.min(2048,take.limit-take.frames);
+    const polarity=(Math.floor(take.frames/2048)%2===0)?1:-1;
+    take.append([new Float32Array(n).fill(.25*polarity),
+      new Float32Array(n).fill(-.5*polarity)]);
+    if(draftCheckpointDue(take.frames,take.sampleRate,lastFrames)){
+      const snap=take.checkpoint();
+      assert.equal(snap.frames,take.frames);
+      assert.equal(snap.sampleRate,48000);
+      assert.equal(Object.hasOwn(snap,'channels'),false);
+      assert.equal(snap.wav.size,44+4*snap.frames);
+      if(!first)first=snap;
+      last=snap;lastFrames=snap.frames;count++;
+    }
+  }
+  assert.equal(take.frames,2880000);
+  assert.equal(count,12);
+  const final=take.finish(),fast=take.checkpoint();
+  const bytes=Buffer.from(await final.wav.arrayBuffer());
+  assert.equal(bytes.length,44+4*2880000);
+  assert.equal(Buffer.compare(Buffer.from(await fast.wav.arrayBuffer()),bytes),0);
+  for(const snap of [first,last]){
+    const prefix=Buffer.from(await snap.wav.arrayBuffer());
+    assert.equal(prefix.readUInt32LE(40),snap.frames*4);
+    assert.equal(prefix.readUInt32LE(24),48000);
+    assert.equal(prefix.readUInt16LE(22),2);
+    assert.equal(Buffer.compare(prefix.subarray(44),bytes.subarray(44,44+snap.frames*4)),0);
+  }
+  assert.throws(()=>take.append([Float32Array.of(0),Float32Array.of(0)]),/frame count/);
+});
