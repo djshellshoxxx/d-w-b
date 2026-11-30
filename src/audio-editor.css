@@ -1,0 +1,10 @@
+.editor-shell .tool-topbar,.editor-shell nav,.editor-row { flex-wrap: wrap; }
+.editor-shell .tool-topbar { padding-block: 12px; }
+.editor-panel { padding: 16px; color: #e8ece3; background: #242929; }
+.editor-panel fieldset { min-width: 0; margin: 12px 0; border: 1px solid #556254; padding: 12px; }
+.editor-panel input[type=file] { max-width: 100%; min-width: 0; width: 100%; }
+.editor-panel input[type=number] { width: 110px; max-width: 100%; }
+.editor-panel button { min-height: 44px; padding: 8px 12px; }
+.editor-row { display: flex; gap: 12px; align-items: end; margin: 12px 0; }
+#editor-wave { display:block; width:100%; height:180px; background:#101811; border:1px solid #617554; touch-action:none; }
+#editor-info,#editor-feedback { overflow-wrap:anywhere; }
