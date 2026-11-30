@@ -626,6 +626,27 @@ def check_audio_editor(browser, origin):
             assert wav.getnchannels() == 1 and wav.getframerate() == 8000
             assert wav.getnframes() == 32000
             assert wav.readframes(32000) == struct.pack('<' + 'h' * 32000, *values[1:32001])
+        with page.expect_download() as project:
+            page.locator('#editor-save-project').click()
+        saved = Path(project.value.path()).read_bytes()
+        assert saved.endswith(stream.getvalue())
+        other = context.new_page()
+        other.goto(origin + '/audio-editor/', wait_until='domcontentloaded')
+        other.locator('#editor-file').set_input_files({'name': 'fixture.daewaeb-edit', 'mimeType': 'application/octet-stream', 'buffer': saved})
+        expect(other.locator('#editor-info')).to_contain_text('32000 frames')
+        other.locator('#editor-undo').click()
+        expect(other.locator('#editor-info')).to_contain_text('48000 frames')
+        assert other.evaluate("() => !window.dispatchEvent(new Event('beforeunload', {cancelable:true}))")
+        other.locator('#editor-redo').click()
+        expect(other.locator('#editor-info')).to_contain_text('32000 frames')
+        other.once('dialog', lambda dialog: dialog.accept())
+        other.locator('#editor-file').set_input_files({'name': 'broken.daewaeb-edit', 'mimeType': 'application/octet-stream', 'buffer': saved[:-1]})
+        expect(other.locator('#editor-feedback')).to_contain_text('Existing audio retained')
+        expect(other.locator('#editor-info')).to_contain_text('32000 frames')
+        with other.expect_download() as reopened:
+            other.locator('#editor-export').click()
+        assert Path(reopened.value.path()).read_bytes() == Path(output.value.path()).read_bytes()
+        print('Portable editor project: original bytes, history, malformed retention and exact reopened export: passed', flush=True)
         assert not errors, errors
         print('Standalone audio editor: exact PCM trim, undo/redo, preview and export: passed', flush=True)
     finally:
