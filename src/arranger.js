@@ -1,0 +1,102 @@
+import { appendMediaFiles } from './core/media-import.js';
+import { MEDIA_LIMITS } from './core/media.js';
+import { renderArrangement, encodeArrangement, readArrangement } from './core/arrangement.js';
+import { encodeWav } from './core/synthesis.js';
+import { resumePreviewContext } from './core/media-preview.js';
+
+const $=id=>document.getElementById(id);
+let mix={name:'Arrangement',masterGain:1,tracks:[]},starts=[],busy=false,dirty=false;
+let context=null,source=null,generation=0;
+function feedback(message){$('arr-feedback').textContent=message;}
+function controls(){
+  $('arr-controls').disabled=busy;
+  for(const id of ['arr-save','arr-export','arr-play'])$(id).disabled=busy||!mix.tracks.length;
+  $('arr-stop').disabled=!context;
+}
+function stop(){
+  generation++;
+  if(source){source.onended=null;try{source.stop();}catch{}source.disconnect();source=null;}
+  const old=context;context=null;old?.close().catch(()=>{});
+  $('arr-state').textContent='Stopped';controls();
+}
+function changed(){dirty=true;stop();feedback('Arrangement updated. Save a portable backup before leaving.');}
+function geometry(){
+  const rate=mix.tracks[0]?.audio.sampleRate;
+  const end=mix.tracks.reduce((n,t,i)=>Math.max(n,starts[i]+t.audio.channels[0].length),0);
+  $('arr-info').textContent=rate?mix.tracks.length+' clip(s) · '+rate+' Hz · '+end+' frames · '+(end/rate).toFixed(3)+' s':'Import audio to begin.';
+  for(const [i,t] of mix.tracks.entries()){
+    const clip=$('arr-clip-'+i);
+    if(clip){clip.style.left=(starts[i]/(rate*MEDIA_LIMITS.maxSeconds)*100)+'%';clip.style.width=(t.audio.channels[0].length/(rate*MEDIA_LIMITS.maxSeconds)*100)+'%';}
+  }
+}
+function render(){
+  $('arr-lanes').replaceChildren();
+  for(const [i,t] of mix.tracks.entries()){
+    const row=document.createElement('section');row.className='arr-lane';
+    const title=document.createElement('h3');title.textContent=t.name;
+    const track=document.createElement('div');track.className='arr-track';track.setAttribute('aria-hidden','true');
+    const clip=document.createElement('div');clip.className='arr-clip';clip.id='arr-clip-'+i;track.append(clip);
+    const group=document.createElement('div');group.className='editor-row';
+    const label=document.createElement('label');label.className='field';label.textContent='Start frame';
+    const input=document.createElement('input');input.type='number';input.min='0';input.step='1';
+    input.max=String(t.audio.sampleRate*MEDIA_LIMITS.maxSeconds-t.audio.channels[0].length);input.value=String(starts[i]);input.id='arr-start-'+i;
+    input.setAttribute('aria-label','Start frame for '+t.name);
+    input.addEventListener('change',()=>{
+      const value=input.valueAsNumber;
+      if(!Number.isSafeInteger(value)||value<0||value>Number(input.max)){
+        input.value=String(starts[i]);feedback('Invalid start frame; previous position preserved.');return;
+      }
+      if(value!==starts[i]){starts[i]=value;changed();geometry();}
+    });
+    label.append(input);
+    const remove=document.createElement('button');remove.type='button';remove.textContent='Remove clip';remove.setAttribute('aria-label','Remove '+t.name);
+    remove.onclick=()=>{mix={...mix,tracks:mix.tracks.filter((_,j)=>j!==i)};starts=starts.filter((_,j)=>j!==i);changed();render();$('arr-import').focus();};
+    group.append(label,remove);row.append(title,track,group);$('arr-lanes').append(row);
+  }
+  geometry();controls();
+}
+async function load(input,operation,replace){
+  const files=[...input.files];input.value='';if(!files.length||busy)return;
+  if(replace&&dirty&&!confirm('Replace current arrangement? Save a portable backup first.'))return;
+  stop();busy=true;controls();
+  try{
+    const next=await operation(files);
+    mix=next.mix;starts=next.starts;dirty=!replace;
+    render();feedback(replace?'Portable arrangement opened.':'Audio imported. Save a portable arrangement to keep your work.');
+  }catch(error){feedback(error.message+' Current arrangement preserved.');}
+  finally{busy=false;controls();}
+}
+$('arr-import').onchange=e=>load(e.target,async files=>{
+  const next=await appendMediaFiles(mix,files);
+  return {mix:next,starts:[...starts,...Array(files.length).fill(0)]};
+},false);
+$('arr-open').onchange=e=>load(e.target,async files=>readArrangement(files[0]),true);
+function download(blob,name){
+  const a=document.createElement('a'),url=URL.createObjectURL(blob);a.href=url;a.download=name;
+  document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);
+}
+$('arr-save').onclick=()=>{try{download(new Blob([encodeArrangement(mix,starts)]),'song.daewaeb-arrangement');feedback('Portable backup download requested. Verify it before leaving.');}catch(error){feedback(error.message);}};
+$('arr-export').onclick=()=>{try{download(encodeWav(renderArrangement(mix,starts)),'arrangement.wav');feedback('WAV export requested.');}catch(error){feedback(error.message);}};
+$('arr-play').onclick=async()=>{
+  stop();const token=generation;
+  try{
+    const audio=renderArrangement(mix,starts),Audio=globalThis.AudioContext||globalThis.webkitAudioContext;
+    if(!Audio)throw new Error('AudioContext unavailable.');
+    const c=context=new Audio();controls();$('arr-state').textContent='Starting preview…';
+    await resumePreviewContext(c);
+    if(token!==generation)return;
+    const buffer=c.createBuffer(2,audio.length,audio.sampleRate);
+    for(let i=0;i<2;i++){
+      const channel=audio.getChannelData(i);
+      for(let j=0;j<channel.length;j++)channel[j]=Math.max(-1,Math.min(1,channel[j]));
+      buffer.copyToChannel(channel,i);
+    }
+    const node=source=c.createBufferSource();node.buffer=buffer;node.connect(c.destination);
+    node.onended=()=>{if(token===generation)stop();};
+    node.start();$('arr-state').textContent='Playing';
+  }catch(error){if(token===generation){stop();feedback(error.message);}}
+};
+$('arr-stop').onclick=stop;
+window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue='';}});
+window.addEventListener('pagehide',stop);
+render();

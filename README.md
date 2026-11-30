@@ -61,6 +61,8 @@ The standalone audio editor supports bounded PCM16 WAV import, waveform selectio
 
 The standalone recorder at `/recorder/` uses explicit microphone permission, bounded mono/stereo AudioWorklet capture, silent live output, input peak display, take audition and PCM16 WAV download. Native browser synthetic-input qualification passed. Finalized-take local recovery preserves exact WAV bytes, retains a previous valid snapshot and rejects stale writers (hosted three-engine qualification). Active-recording crash recovery and physical hardware remain unqualified.
 
+The standalone Arranger candidate at `/arranger/` imports up to eight common-rate PCM16 WAV clips, positions each by exact sample frame within a 60-second timeline, previews and exports the stereo mix, and saves/opens a media-inclusive portable arrangement. Browser qualification, local automatic recovery, clip trimming, history and Bridge attachment remain pending.
+
 ## Future implementation checkpoint
 
 After GUI decisions, qualify the prototypes in real browsers. The standalone imported-audio mixer now has hosted regression evidence for two-file import, mixing, preview, media-inclusive save/reopen, recovery and export. Desktop/mobile ergonomics, physical audio-device testing and shared media routing remain follow-up acceptance items.

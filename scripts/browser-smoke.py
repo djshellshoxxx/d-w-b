@@ -1196,6 +1196,56 @@ def check_recorder(browser, origin):
         context.close()
 
 
+def check_arranger(browser, origin):
+    import io
+    import struct
+    context = browser.new_context(accept_downloads=True)
+    try:
+        page = context.new_page()
+        errors = []
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        page.goto(origin + '/arranger/', wait_until='domcontentloaded')
+        def clip(value, name):
+            output = io.BytesIO()
+            with wave.open(output, 'wb') as wav:
+                wav.setnchannels(1)
+                wav.setsampwidth(2)
+                wav.setframerate(8000)
+                wav.writeframes(struct.pack('<h', value) * 8000)
+            return {'name': name, 'mimeType': 'audio/wav', 'buffer': output.getvalue()}
+        page.locator('#arr-import').set_input_files([clip(8192, 'a.wav'), clip(8192, 'b.wav')])
+        expect(page.locator('#arr-info')).to_contain_text('2 clip(s)')
+        page.locator('#arr-start-1').fill('4000')
+        page.locator('#arr-start-1').press('Tab')
+        expect(page.locator('#arr-info')).to_contain_text('12000 frames')
+        with page.expect_download() as wav_download:
+            page.locator('#arr-export').click()
+        original = wav_download.value.path().read_bytes()
+        with wave.open(io.BytesIO(original), 'rb') as wav:
+            assert wav.getnframes() == 12000 and wav.getnchannels() == 2
+            assert wav.getframerate() == 8000
+            pcm = struct.unpack('<' + 'h' * 24000, wav.readframes(12000))
+            assert pcm[0] > 0 and abs(pcm[8000] - pcm[0] * 2) <= 1
+            assert pcm[16000] == pcm[0]
+        page.locator('#arr-play').click()
+        expect(page.locator('#arr-state')).to_have_text('Playing', timeout=5000)
+        page.locator('#arr-stop').click()
+        expect(page.locator('#arr-state')).to_have_text('Stopped')
+        with page.expect_download() as saved:
+            page.locator('#arr-save').click()
+        reopened = context.new_page()
+        reopened.on('pageerror', lambda error: errors.append(str(error)))
+        reopened.goto(origin + '/arranger/', wait_until='domcontentloaded')
+        reopened.locator('#arr-open').set_input_files(str(saved.value.path()))
+        expect(reopened.locator('#arr-start-1')).to_have_value('4000')
+        with reopened.expect_download() as second:
+            reopened.locator('#arr-export').click()
+        assert second.value.path().read_bytes() == original
+        assert not errors, errors
+        print('Arranger: two clips, exact overlap timing, native preview and portable WAV parity: passed', flush=True)
+    finally:
+        context.close()
+
 def run(browser_name):
     child, lines = serve()
     try:
@@ -1246,6 +1296,7 @@ def run(browser_name):
                 check_editor_recovery(browser, origin)
                 check_editor_effects(browser, origin)
                 check_recorder(browser, origin)
+                check_arranger(browser, origin)
                 # Separate deliberate failure injection from genuine native IDB tests.
                 denied = browser.new_context()
                 try:
