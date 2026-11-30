@@ -1233,9 +1233,15 @@ def check_arranger(browser, origin):
         expect(page.locator('#arr-state')).to_have_text('Stopped')
         with page.expect_download() as saved:
             page.locator('#arr-save').click()
+        expect(page.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
         reopened = context.new_page()
         reopened.on('pageerror', lambda error: errors.append(str(error)))
         reopened.goto(origin + '/arranger/', wait_until='domcontentloaded')
+        expect(reopened.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.')
+        expect(reopened.locator('#arr-start-1')).to_have_value('4000')
+        with reopened.expect_download() as recovered:
+            reopened.locator('#arr-export').click()
+        assert recovered.value.path().read_bytes() == original
         reopened.locator('#arr-open').set_input_files(str(saved.value.path()))
         expect(reopened.locator('#arr-start-1')).to_have_value('4000')
         with reopened.expect_download() as second:
@@ -1243,6 +1249,36 @@ def check_arranger(browser, origin):
         assert second.value.path().read_bytes() == original
         assert not errors, errors
         print('Arranger: two clips, exact overlap timing, native preview and portable WAV parity: passed', flush=True)
+        expect(reopened.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
+        reopened.locator('#arr-start-1').fill('6000')
+        reopened.locator('#arr-start-1').press('Tab')
+        expect(reopened.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
+        page.locator('#arr-start-1').fill('2000')
+        page.locator('#arr-start-1').press('Tab')
+        expect(page.locator('#arr-recovery')).to_contain_text('Another page changed', timeout=15000)
+        with page.expect_download() as stale:
+            page.locator('#arr-export').click()
+        with wave.open(str(stale.value.path()), 'rb') as wav:
+            assert wav.getnframes() == 10000
+        with reopened.expect_download() as winning:
+            reopened.locator('#arr-export').click()
+        winner = winning.value.path().read_bytes()
+        fresh = context.new_page()
+        fresh.on('pageerror', lambda error: errors.append(str(error)))
+        fresh.goto(origin + '/arranger/', wait_until='domcontentloaded')
+        expect(fresh.locator('#arr-start-1')).to_have_value('6000')
+        with fresh.expect_download() as recovered_winner:
+            fresh.locator('#arr-export').click()
+        assert recovered_winner.value.path().read_bytes() == winner
+        fresh.get_by_role('button', name='Remove a.wav').click()
+        fresh.get_by_role('button', name='Remove b.wav').click()
+        expect(fresh.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
+        fresh.reload(wait_until='domcontentloaded')
+        expect(fresh.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.')
+        expect(fresh.locator('#arr-info')).to_have_text('Import audio to begin.')
+        expect(fresh.locator('#arr-export')).to_be_disabled()
+        assert not errors, errors
+        print('Arranger recovery: exact restored audio, stale writer rejected, winning bytes and empty checkpoint: passed', flush=True)
     finally:
         context.close()
 
