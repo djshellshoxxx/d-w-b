@@ -1282,6 +1282,8 @@ def check_arranger(browser, origin):
         page.locator('#arr-trim-apply-1').click()
         expect(page.locator('#arr-start-1')).to_have_value('4000')
         expect(page.locator('#arr-info')).to_contain_text('8000 frames')
+        expect(page.locator('#arr-clip-1 svg')).to_have_attribute('data-from','2000')
+        expect(page.locator('#arr-clip-1 svg')).to_have_attribute('data-to','6000')
         with page.expect_download() as trim_export:
             page.locator('#arr-export').click()
         trimmed = trim_export.value.path().read_bytes()
@@ -1335,6 +1337,8 @@ def check_arranger(browser, origin):
         expect(page.locator('#arr-info')).to_contain_text('3 clip(s)')
         expect(page.locator('#arr-start-2')).to_have_value('8000')
         expect(page.locator('#arr-trim-from-2')).to_have_value('4000')
+        expect(page.locator('#arr-clip-1 svg')).to_have_attribute('data-to','4000')
+        expect(page.locator('#arr-clip-2 svg')).to_have_attribute('data-from','4000')
         with page.expect_download() as split_export:
             page.locator('#arr-export').click()
         assert split_export.value.path().read_bytes() == original
@@ -1373,6 +1377,31 @@ def check_arranger(browser, origin):
         page.locator('#arr-trim-apply-1').click()
         expect(page.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
         print('Arranger split: shared source, exact PCM, history, V3 recovery, import and boundary rejection: passed', flush=True)
+        # View controls are non-editing: show actual source waveform and keep PCM/history identical.
+        expect(page.locator('#arr-clip-1 svg')).to_have_attribute('data-from','0')
+        expect(page.locator('#arr-clip-1 svg')).to_have_attribute('data-to','8000')
+        peaks = page.locator('#arr-clip-1 .arr-wave-peaks')
+        before_path = peaks.get_attribute('d')
+        assert before_path and before_path.count('M') == 512
+        fit_width = page.locator('#arr-clip-1').evaluate('(el) => parseFloat(el.style.width)')
+        undo_before = page.locator('#arr-undo').is_enabled()
+        redo_before = page.locator('#arr-redo').is_enabled()
+        page.locator('#arr-view').select_option('5')
+        expect(page.locator('#arr-view-status')).to_contain_text('0.000–5.000 s')
+        assert page.locator('#arr-clip-1').evaluate('(el) => parseFloat(el.style.width)') < fit_width
+        page.locator('#arr-view-start').press('End')
+        expect(page.locator('#arr-view-status')).to_contain_text('55.000–60.000 s')
+        assert page.locator('#arr-clip-1').evaluate('(el) => parseFloat(el.style.left)') < 0
+        page.locator('#arr-view').select_option('fit')
+        expect(page.locator('#arr-view-start')).to_be_disabled()
+        assert peaks.get_attribute('d') == before_path
+        assert page.locator('#arr-undo').is_enabled() == undo_before
+        assert page.locator('#arr-redo').is_enabled() == redo_before
+        assert abs(page.locator('#arr-clip-1').evaluate('(el) => parseFloat(el.style.width)') - fit_width) < 1e-6
+        with page.expect_download() as view_export:
+            page.locator('#arr-export').click()
+        assert view_export.value.path().read_bytes() == original
+        print('Arranger waveform/zoom: 512 bounded source peaks, fit, keyboard pan, exact unchanged audio and history: passed', flush=True)
         page.locator('#arr-play').click()
         expect(page.locator('#arr-state')).to_have_text('Playing', timeout=5000)
         page.locator('#arr-stop').click()
