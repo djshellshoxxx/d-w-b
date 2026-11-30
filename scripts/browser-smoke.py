@@ -1329,6 +1329,50 @@ def check_arranger(browser, origin):
         assert trim_reset.value.path().read_bytes() == original
         expect(page.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
         print('Arranger trim: anchored range, exact PCM, undo/redo, V2 recovery, import retention, invalid range and reset: passed', flush=True)
+        # Split the second clip at an interior source frame; adjacency must sound identical.
+        page.locator('#arr-split-frame-1').fill('4000')
+        page.locator('#arr-split-1').click()
+        expect(page.locator('#arr-info')).to_contain_text('3 clip(s)')
+        expect(page.locator('#arr-start-2')).to_have_value('8000')
+        expect(page.locator('#arr-trim-from-2')).to_have_value('4000')
+        with page.expect_download() as split_export:
+            page.locator('#arr-export').click()
+        assert split_export.value.path().read_bytes() == original
+        with page.expect_download() as split_backup:
+            page.locator('#arr-save').click()
+        split_bytes=split_backup.value.path().read_bytes()
+        assert split_bytes.startswith(b'DWARR003')
+        page.locator('#arr-undo').click()
+        expect(page.locator('#arr-info')).to_contain_text('2 clip(s)')
+        page.locator('#arr-redo').click()
+        expect(page.locator('#arr-info')).to_contain_text('3 clip(s)')
+        expect(page.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
+        page.reload(wait_until='domcontentloaded')
+        expect(page.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.')
+        expect(page.locator('#arr-info')).to_contain_text('3 clip(s)')
+        with page.expect_download() as split_restored:
+            page.locator('#arr-save').click()
+        assert split_restored.value.path().read_bytes() == split_bytes
+        page.locator('#arr-import').set_input_files(clip(4096,'split-import.wav'))
+        expect(page.locator('#arr-info')).to_contain_text('4 clip(s)')
+        expect(page.locator('#arr-trim-from-2')).to_have_value('4000')
+        page.locator('#arr-undo').click()
+        expect(page.locator('#arr-info')).to_contain_text('3 clip(s)')
+        page.locator('#arr-split-frame-2').fill('4000')
+        page.locator('#arr-split-2').click()
+        expect(page.locator('#arr-feedback')).to_contain_text('Split must be inside')
+        with page.expect_download() as split_invalid:
+            page.locator('#arr-export').click()
+        assert split_invalid.value.path().read_bytes() == original
+        # Return to the original two-clip fixture for later recovery assertions.
+        expect(page.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
+        page.locator('#arr-open').set_input_files(str(trim_backup.value.path()))
+        expect(page.locator('#arr-info')).to_contain_text('2 clip(s)')
+        page.locator('#arr-trim-from-1').fill('0')
+        page.locator('#arr-trim-to-1').fill('8000')
+        page.locator('#arr-trim-apply-1').click()
+        expect(page.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
+        print('Arranger split: shared source, exact PCM, history, V3 recovery, import and boundary rejection: passed', flush=True)
         page.locator('#arr-play').click()
         expect(page.locator('#arr-state')).to_have_text('Playing', timeout=5000)
         page.locator('#arr-stop').click()

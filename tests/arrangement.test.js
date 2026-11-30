@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { encodeWav } from '../src/core/synthesis.js';
 import { decodePcm16Wav, MEDIA_LIMITS } from '../src/core/media.js';
-import { encodeArrangement, decodeArrangement, renderArrangement, readArrangement, MAX_ARRANGEMENT_BYTES, clipBounds, trimArrangementClip } from '../src/core/arrangement.js';
+import { encodeArrangement, decodeArrangement, renderArrangement, readArrangement, MAX_ARRANGEMENT_BYTES, clipBounds, trimArrangementClip, splitArrangementClip } from '../src/core/arrangement.js';
 async function fixture(){
   const tracks=[];
   for(const [i,values] of [[0,[.5,.25]],[1,[.25,.5]]]){
@@ -83,4 +83,58 @@ test('clip trimming rejects malformed ranges, invalid indices, overrun and corru
   assert.throws(()=>decodeArrangement(bytes.slice(0,24)),TypeError);
   const forged={...trimmed,tracks:[{...trimmed.tracks[0],trim:[0,3]},trimmed.tracks[1]]};
   assert.throws(()=>encodeArrangement(forged,starts),TypeError);
+});
+
+test('split shares original source, preserves exact overlap and roundtrips V3 without duplicate media',async()=>{
+  const mix=await fixture(),starts=[1,1],source=mix.tracks[0];
+  const next=splitArrangementClip(mix,starts,0,1);
+  assert.deepEqual(next.starts,[1,2,1]);
+  assert.equal(next.mix.tracks.length,3);
+  assert.equal(next.mix.tracks[0].bytes,source.bytes);
+  assert.equal(next.mix.tracks[1].bytes,source.bytes);
+  assert.equal(next.mix.tracks[1].audio,source.audio);
+  assert.notEqual(next.mix.tracks[1].id,source.id);
+  const wav=async p=>encodeWav(renderArrangement(p.mix,p.starts)).arrayBuffer();
+  assert.deepEqual(await wav(next),await wav({mix,starts}));
+  const bytes=encodeArrangement(next.mix,next.starts);
+  assert.equal(new TextDecoder().decode(bytes.slice(0,8)),'DWARR003');
+  const opened=decodeArrangement(bytes);
+  assert.equal(opened.mix.tracks[0].bytes,opened.mix.tracks[1].bytes);
+  assert.equal(opened.mix.tracks[0].audio,opened.mix.tracks[1].audio);
+  assert.deepEqual(opened.mix.tracks[0].bytes,source.bytes);
+  assert.deepEqual(opened.mix.tracks.map(clipBounds),[[0,1],[1,2],[0,2]]);
+  assert.deepEqual(await wav(opened),await wav(next));
+  assert.deepEqual(encodeArrangement(opened.mix,opened.starts),bytes);
+  assert.equal(mix.tracks.length,2);
+});
+test('split rejects boundary and malformed values, invalid index and clip cap',async()=>{
+  const mix=await fixture(),starts=[0,0];
+  for(const frame of [-1,0,2,3,0.5,NaN,Infinity]){
+    assert.throws(()=>splitArrangementClip(mix,starts,0,frame),TypeError);
+  }
+  assert.throws(()=>splitArrangementClip(mix,starts,2,1),TypeError);
+  const full={...mix,tracks:Array.from({length:MEDIA_LIMITS.maxTracks},(_,i)=>({...mix.tracks[0],id:'id-'+i}))};
+  assert.throws(()=>splitArrangementClip(full,full.tracks.map(()=>0),0,1),TypeError);
+});
+test('shared clip manifest rejects invalid references, duplicate IDs and corrupt lengths',async()=>{
+  const mix=await fixture(),next=splitArrangementClip(mix,[0,0],0,1);
+  const bytes=encodeArrangement(next.mix,next.starts),length=new DataView(bytes).getUint32(8,true);
+  const manifest=JSON.parse(new TextDecoder().decode(bytes.slice(12,12+length)));
+  const mutate=fn=>{
+    const clips=structuredClone(manifest);fn(clips);
+    const meta=new TextEncoder().encode(JSON.stringify(clips)),embedded=bytes.slice(12+length);
+    const bad=new ArrayBuffer(12+meta.length+embedded.byteLength),data=new Uint8Array(bad);
+    data.set(new Uint8Array(bytes,0,8));new DataView(bad).setUint32(8,meta.length,true);
+    data.set(meta,12);data.set(new Uint8Array(embedded),12+meta.length);
+    assert.throws(()=>decodeArrangement(bad),TypeError);
+  };
+  mutate(c=>c[1].id=c[0].id);
+  mutate(c=>c[1].asset=99);
+  mutate(c=>c[1].from=c[1].to);
+  mutate(c=>c[1].gain=2);
+  mutate(c=>c[1].unexpected=true);
+  mutate(c=>c.pop()); // orphan source
+  const malformed=bytes.slice(0);new DataView(malformed).setUint32(8,0xffffffff,true);
+  assert.throws(()=>decodeArrangement(malformed),TypeError);
+  assert.throws(()=>decodeArrangement(bytes.slice(0,-1)),TypeError);
 });
