@@ -1428,7 +1428,9 @@ def check_arranger(browser, origin):
         page.mouse.move(x,y)
         page.mouse.down()
         page.mouse.move(x+40,y,steps=4)
+        expect(drag_clip).to_have_class('arr-clip arr-dragging')
         drag_clip.evaluate("""el => el.dispatchEvent(new PointerEvent('pointercancel',{pointerId:window.arrTestPointer,bubbles:true}))""")
+        expect(drag_clip).to_have_class('arr-clip')
         page.mouse.up()
         assert drag_clip.evaluate('(el) => el.style.left') == left
         expect(page.locator('#arr-start-1')).to_have_value('4000')
@@ -1436,6 +1438,12 @@ def check_arranger(browser, origin):
             page.locator('#arr-export').click()
         assert cancelled_drag.value.path().read_bytes() == original
         # A completed multi-event drag must produce exactly one undo entry.
+        # Download controls may have scrolled the clip out of the viewport.
+        drag_clip.scroll_into_view_if_needed()
+        box=drag_clip.bounding_box()
+        x=int(box['x']+box['width']/2)
+        y=int(box['y']+box['height']/2)
+        assert drag_clip.evaluate('(el) => el.parentElement.clientWidth') == width
         page.mouse.move(x,y)
         page.mouse.down()
         page.mouse.move(x+40,y,steps=4)
