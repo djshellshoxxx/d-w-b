@@ -8,14 +8,15 @@ export class ArrangementHistory {
   get canUndo(){return this.past.length>0;}
   get canRedo(){return this.future.length>0;}
   trim(current){
-    const currentTracks=new Set(current.mix.tracks);
+    const buffers=track=>[track.bytes,...track.audio.channels.map(channel=>channel.buffer)];
+    const currentBuffers=new Set(current.mix.tracks.flatMap(buffers));
     const bytes=()=>{
-      const seen=new Set(currentTracks);let total=0;
+      const seen=new Set(currentBuffers);let total=0;
       for(const state of [...this.past,...this.future])for(const track of state.mix.tracks){
-        if(seen.has(track))continue;
-        seen.add(track);
-        total+=track.bytes.byteLength;
-        for(const channel of track.audio.channels)total+=channel.byteLength;
+        for(const buffer of buffers(track)){
+          if(seen.has(buffer))continue;
+          seen.add(buffer);total+=buffer.byteLength;
+        }
       }
       return total;
     };
