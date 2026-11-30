@@ -29,6 +29,7 @@ async function devices(){
 }
 function release(s){
   clearTimeout(s.timer);
+  clearInterval(s.contextWatch);
   if(s.node){s.node.port.onmessage=null;s.node.port.close();s.node.onprocessorerror=null;s.node.disconnect();}
   s.source?.disconnect();
   for(const t of s.stream?.getTracks()||[])t.stop();
@@ -131,7 +132,13 @@ async function start(){
       }catch(error){finish(s,error.message,true);}
     };
     s.node.onprocessorerror=()=>finish(s,'Audio processor interrupted',true);
-    s.context.onstatechange=()=>{if(active===s&&s.context.state!=='running')stopCapture('Audio device interrupted');};
+    const checkCaptureContext=()=>{
+      if(active===s&&s.context.state!=='running')stopCapture('Audio device interrupted');
+    };
+    s.context.onstatechange=checkCaptureContext;
+    // Some engines delay or omit statechange while an input stream is active.
+    // Check only while capturing; release() clears the timer on every exit path.
+    s.contextWatch=setInterval(checkCaptureContext,100);
     // The worklet emits only zeros. Connecting it keeps capture running; no microphone monitoring.
     s.source.connect(s.node);s.node.connect(s.context.destination);
     state('Recording');
