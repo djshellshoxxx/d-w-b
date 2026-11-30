@@ -25,6 +25,28 @@ let waveformKey = '';
 let waveformData = new Map();
 let mixerLayout = 'vertical';
 const pendingRanges = new Map();
+const textDrafts = new Set();
+let pendingActions = 0;
+let unloadGuardActive = false;
+
+// A checkpoint is not durable until its transaction completes. Pending UI
+// commands, throttled sliders and uncommitted text also count as unsaved work.
+function needsUnloadWarning() {
+  return controller.mode === 'standalone' &&
+    (controller.dirty || pendingActions > 0 || pendingRanges.size > 0 || textDrafts.size > 0);
+}
+function warnBeforeUnload(event) {
+  if (!needsUnloadWarning()) return;
+  event.preventDefault();
+  event.returnValue = '';
+}
+function syncUnloadGuard() {
+  const active = needsUnloadWarning();
+  if (active === unloadGuardActive) return;
+  unloadGuardActive = active;
+  if (active) window.addEventListener('beforeunload', warnBeforeUnload);
+  else window.removeEventListener('beforeunload', warnBeforeUnload);
+}
 try { mixerLayout = localStorage.getItem('daewaeb.mixer.layout') === 'horizontal' ? 'horizontal' : 'vertical'; } catch { /* A layout preference is optional. */ }
 
 function soundControls() {
@@ -101,10 +123,13 @@ async function run(action, success) {
 }
 
 function enqueueAction(action, success) {
+  pendingActions++;
+  syncUnloadGuard();
   commandChain = commandChain.then(async () => {
     await action();
     if (success) feedback(success);
-  }).catch(error => { feedback(error?.message || 'This edit could not be applied.', true); syncProject(); });
+  }).catch(error => { feedback(error?.message || 'This edit could not be applied.', true); syncProject(); })
+    .finally(() => { pendingActions--; syncUnloadGuard(); });
   return commandChain;
 }
 
@@ -134,6 +159,7 @@ function queueRange(id, buildCommand) {
     if (pending) pending.value = value;
     else pendingRanges.set(id, { value, timer: setTimeout(flush, 45), flush });
     updateRangeReadout(id, value);
+    syncUnloadGuard();
   });
   input.addEventListener('change', flush);
 }
@@ -443,6 +469,15 @@ $('connect').addEventListener('click', () => run(async () => { flushRanges(); aw
 $('detach').addEventListener('click', () => run(async () => { flushRanges(); await commandChain; await controller.detach(); }, 'Working standalone with a stopped copy of the last project.'));
 $('project-name').addEventListener('change', event => enqueue({ type: 'project.rename', name: event.target.value }));
 $('bpm').addEventListener('change', event => enqueue({ type: 'transport.set', values: { bpm: Number(event.target.value) } }));
+for (const [id, current] of [['project-name', () => controller.project.name], ['bpm', () => String(controller.project.transport.bpm)]]) {
+  $(id).addEventListener('input', () => {
+    if ($(id).value === current()) textDrafts.delete(id);
+    else textDrafts.add(id);
+    syncUnloadGuard();
+  });
+  // Existing change handlers enqueue the edit before this listener runs.
+  $(id).addEventListener('change', () => { textDrafts.delete(id); syncUnloadGuard(); });
+}
 for (const field of ['loop', 'metronome']) $(field).addEventListener('change', event => enqueue({ type: 'transport.set', values: { [field]: event.target.checked } }));
 for (const action of ['play', 'pause', 'stop', 'panic']) $(action).addEventListener('click', () => run(() => controller[action]()));
 $('waveform').addEventListener('change', event => enqueue({ type: 'instrument.set', values: { waveform: event.target.value } }));
@@ -472,9 +507,10 @@ if (isPiano) bindPiano(); else {
   document.querySelector('#mixer-workspace .tool-panel-head').append(mediaLink);
 }
 for (const field of document.querySelectorAll('input, select')) field.addEventListener('blur', () => setTimeout(syncProject, 0));
-controller.addEventListener('change', syncProject);
+controller.addEventListener('change', () => { syncProject(); syncUnloadGuard(); });
 controller.addEventListener('status', () => {
   syncStatus();
+  syncUnloadGuard();
   if (controller.statusText) feedback(controller.statusText, controller.mode === 'disconnected' || /recovery unavailable|recovery checkpoint unavailable|save failed/i.test(controller.statusText));
 });
 const initialized = await run(async () => {
