@@ -3,9 +3,12 @@ import { MEDIA_LIMITS } from './core/media.js';
 import { renderArrangement, encodeArrangement, readArrangement } from './core/arrangement.js';
 import { encodeWav } from './core/synthesis.js';
 import { resumePreviewContext } from './core/media-preview.js';
+import { ArrangementRecoveryStore } from './core/arranger-recovery.js';
 
 const $=id=>document.getElementById(id);
-let mix={name:'Arrangement',masterGain:1,tracks:[]},starts=[],busy=false,dirty=false;
+let mix={name:'Arrangement',masterGain:1,tracks:[]},starts=[],busy=true,dirty=false;
+const recovery=new ArrangementRecoveryStore();
+let recoveryToken=null,knownBaseline=false,saving=false,revision=0;
 let context=null,source=null,generation=0;
 function feedback(message){$('arr-feedback').textContent=message;}
 function controls(){
@@ -19,7 +22,42 @@ function stop(){
   const old=context;context=null;old?.close().catch(()=>{});
   $('arr-state').textContent='Stopped';controls();
 }
-function changed(){dirty=true;stop();feedback('Arrangement updated. Save a portable backup before leaving.');}
+function recoveryStatus(message){$('arr-recovery').textContent=message;}
+async function checkpoint(){
+  if(saving)return;
+  if(!knownBaseline){recoveryStatus('Local recovery unavailable. Download a portable backup; stored work was not overwritten.');return;}
+  saving=true;
+  recoveryStatus('Saving local recovery…');
+  try{
+    // Save one immutable snapshot at a time; coalesce edits made while a transaction is pending.
+    while(dirty){
+      const captured=revision;
+      recoveryToken=await recovery.save({mix,starts},recoveryToken);
+      if(captured===revision)dirty=false;
+    }
+    recoveryStatus('Local recovery saved. Keep a separate portable backup.');
+  }catch(error){
+    knownBaseline=false;
+    recoveryStatus('Recovery not saved: '+error.message);
+  }finally{saving=false;}
+}
+function changed(){
+  dirty=true;revision++;stop();
+  feedback('Arrangement updated. Keep a portable backup.');
+  void checkpoint();
+}
+async function restore(){
+  controls();
+  try{
+    const result=await recovery.read();
+    recoveryToken=result.token;knownBaseline=true;
+    if(result.project){
+      ({mix,starts}=result.project);
+      recoveryStatus(result.recoveredPrevious?'Recovered previous valid arrangement; latest snapshot was invalid.':'Recovered local arrangement.');
+    }else recoveryStatus('No local arrangement saved yet.');
+  }catch(error){recoveryStatus('Local recovery unavailable: '+error.message+' Open or save portable backups manually.');}
+  finally{busy=false;render();}
+}
 function geometry(){
   const rate=mix.tracks[0]?.audio.sampleRate;
   const end=mix.tracks.reduce((n,t,i)=>Math.max(n,starts[i]+t.audio.channels[0].length),0);
@@ -61,7 +99,8 @@ async function load(input,operation,replace){
   stop();busy=true;controls();
   try{
     const next=await operation(files);
-    mix=next.mix;starts=next.starts;dirty=!replace;
+    mix=next.mix;starts=next.starts;
+    dirty=true;revision++;void checkpoint();
     render();feedback(replace?'Portable arrangement opened.':'Audio imported. Save a portable arrangement to keep your work.');
   }catch(error){feedback(error.message+' Current arrangement preserved.');}
   finally{busy=false;controls();}
@@ -97,6 +136,9 @@ $('arr-play').onclick=async()=>{
   }catch(error){if(token===generation){stop();feedback(error.message);}}
 };
 $('arr-stop').onclick=stop;
-window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue='';}});
+function hasDraft(){
+  return starts.some((start,i)=>{const input=$('arr-start-'+i);return input && input.valueAsNumber!==start;});
+}
+window.addEventListener('beforeunload',e=>{if(dirty||busy||hasDraft()){e.preventDefault();e.returnValue='';}});
 window.addEventListener('pagehide',stop);
-render();
+void restore();

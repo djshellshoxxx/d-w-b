@@ -1213,6 +1213,7 @@ def check_arranger(browser, origin):
                 wav.setframerate(8000)
                 wav.writeframes(struct.pack('<h', value) * 8000)
             return {'name': name, 'mimeType': 'audio/wav', 'buffer': output.getvalue()}
+        expect(page.locator('#arr-import')).to_be_enabled(timeout=15000)
         page.locator('#arr-import').set_input_files([clip(8192, 'a.wav'), clip(8192, 'b.wav')])
         expect(page.locator('#arr-info')).to_contain_text('2 clip(s)')
         page.locator('#arr-start-1').fill('4000')
@@ -1233,9 +1234,15 @@ def check_arranger(browser, origin):
         expect(page.locator('#arr-state')).to_have_text('Stopped')
         with page.expect_download() as saved:
             page.locator('#arr-save').click()
+        expect(page.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
         reopened = context.new_page()
         reopened.on('pageerror', lambda error: errors.append(str(error)))
         reopened.goto(origin + '/arranger/', wait_until='domcontentloaded')
+        expect(reopened.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.')
+        expect(reopened.locator('#arr-start-1')).to_have_value('4000')
+        with reopened.expect_download() as recovered:
+            reopened.locator('#arr-export').click()
+        assert recovered.value.path().read_bytes() == original
         reopened.locator('#arr-open').set_input_files(str(saved.value.path()))
         expect(reopened.locator('#arr-start-1')).to_have_value('4000')
         with reopened.expect_download() as second:
@@ -1243,6 +1250,61 @@ def check_arranger(browser, origin):
         assert second.value.path().read_bytes() == original
         assert not errors, errors
         print('Arranger: two clips, exact overlap timing, native preview and portable WAV parity: passed', flush=True)
+        expect(reopened.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
+        reopened.locator('#arr-start-1').fill('6000')
+        reopened.locator('#arr-start-1').press('Tab')
+        expect(reopened.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
+        page.locator('#arr-start-1').fill('2000')
+        page.locator('#arr-start-1').press('Tab')
+        expect(page.locator('#arr-recovery')).to_contain_text('Another page changed', timeout=15000)
+        with page.expect_download() as stale:
+            page.locator('#arr-export').click()
+        with wave.open(str(stale.value.path()), 'rb') as wav:
+            assert wav.getnframes() == 10000
+        with page.expect_download() as stale_backup:
+            page.locator('#arr-save').click()
+        assert stale_backup.value.path().read_bytes().startswith(b'DWARR001')
+        with reopened.expect_download() as winning:
+            reopened.locator('#arr-export').click()
+        winner = winning.value.path().read_bytes()
+        fresh = context.new_page()
+        fresh.on('pageerror', lambda error: errors.append(str(error)))
+        fresh.goto(origin + '/arranger/', wait_until='domcontentloaded')
+        expect(fresh.locator('#arr-start-1')).to_have_value('6000')
+        with fresh.expect_download() as recovered_winner:
+            fresh.locator('#arr-export').click()
+        assert recovered_winner.value.path().read_bytes() == winner
+        fresh.get_by_role('button', name='Remove a.wav').click()
+        fresh.get_by_role('button', name='Remove b.wav').click()
+        expect(fresh.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
+        fresh.reload(wait_until='domcontentloaded')
+        expect(fresh.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.')
+        expect(fresh.locator('#arr-info')).to_have_text('Import audio to begin.')
+        expect(fresh.locator('#arr-export')).to_be_disabled()
+        assert not errors, errors
+        print('Arranger recovery: exact restored audio, stale writer rejected, winning bytes and empty checkpoint: passed', flush=True)
+        denied = context.new_page()
+        denied.on('pageerror', lambda error: errors.append(str(error)))
+        denied.add_init_script("""Object.defineProperty(IDBFactory.prototype, 'open', {
+            configurable:true, value(){throw new DOMException('Injected denial','SecurityError');}
+        })""")
+        denied.goto(origin + '/arranger/', wait_until='domcontentloaded')
+        expect(denied.locator('#arr-recovery')).to_contain_text('Local recovery unavailable:')
+        expect(denied.locator('#arr-import')).to_be_enabled()
+        denied.locator('#arr-import').set_input_files(clip(8192,'manual.wav'))
+        expect(denied.locator('#arr-info')).to_contain_text('1 clip(s)')
+        with denied.expect_download() as manual:
+            denied.locator('#arr-save').click()
+        assert manual.value.path().read_bytes().startswith(b'DWARR001')
+        with denied.expect_download() as audio:
+            denied.locator('#arr-export').click()
+        with wave.open(str(audio.value.path()), 'rb') as wav:
+            assert wav.getnframes() == 8000 and any(wav.readframes(8000))
+        fresh.reload(wait_until='domcontentloaded')
+        expect(fresh.locator('#arr-info')).to_have_text('Import audio to begin.')
+        expect(fresh.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.')
+        assert not errors, errors
+        print('Arranger storage denial: portable backup and audio export remain available; committed empty state unchanged: passed', flush=True)
     finally:
         context.close()
 
