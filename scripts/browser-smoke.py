@@ -1305,6 +1305,87 @@ def check_arranger(browser, origin):
         expect(fresh.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.')
         assert not errors, errors
         print('Arranger storage denial: portable backup and audio export remain available; committed empty state unchanged: passed', flush=True)
+        # Commit two distinct snapshots, then corrupt the newest with a real IDB transaction.
+        fresh.locator('#arr-open').set_input_files(str(saved.value.path()))
+        expect(fresh.locator('#arr-start-1')).to_have_value('4000')
+        expect(fresh.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
+        fresh.locator('#arr-start-1').fill('6000')
+        fresh.locator('#arr-start-1').press('Tab')
+        expect(fresh.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
+        corrupt_token = fresh.evaluate("""async () => {
+            const {ArrangementRecoveryStore, ARRANGER_RECOVERY_STORE} =
+                await import('/src/core/arranger-recovery.js');
+            const store = new ArrangementRecoveryStore(), db = await store.database();
+            let token;
+            await new Promise((resolve, reject) => {
+                const tx = db.transaction(ARRANGER_RECOVERY_STORE, 'readwrite');
+                tx.oncomplete = resolve; tx.onabort = () => reject(tx.error);
+                const table = tx.objectStore(ARRANGER_RECOVERY_STORE), get = table.get('standalone');
+                get.onsuccess = () => {
+                    const record = get.result;
+                    token = record.token;
+                    record.latest.bytes = new ArrayBuffer(1);
+                    table.put(record, 'standalone');
+                };
+            });
+            await store.close();
+            return token;
+        }""")
+        assert corrupt_token
+        fresh.reload(wait_until='domcontentloaded')
+        expect(fresh.locator('#arr-recovery')).to_contain_text('Recovered previous valid arrangement')
+        expect(fresh.locator('#arr-start-1')).to_have_value('4000')
+        with fresh.expect_download() as fallback:
+            fresh.locator('#arr-export').click()
+        assert fallback.value.path().read_bytes() == original
+        with fresh.expect_download() as fallback_portable:
+            fresh.locator('#arr-save').click()
+        assert fallback_portable.value.path().read_bytes() == saved.value.path().read_bytes()
+        # Inject quota failure into the UI write, not merely the storage adapter.
+        fresh.evaluate("""() => {
+            const put = IDBObjectStore.prototype.put;
+            IDBObjectStore.prototype.put = function(...args) {
+                if (this.name === 'arrangements')
+                    throw new DOMException('Injected quota', 'QuotaExceededError');
+                return put.apply(this, args);
+            };
+        }""")
+        fresh.locator('#arr-start-1').fill('2000')
+        fresh.locator('#arr-start-1').press('Tab')
+        expect(fresh.locator('#arr-recovery')).to_contain_text('Local media recovery storage is full.', timeout=15000)
+        with fresh.expect_download() as quota_wav:
+            fresh.locator('#arr-export').click()
+        with wave.open(str(quota_wav.value.path()), 'rb') as audio:
+            assert audio.getnframes() == 10000 and any(audio.readframes(10000))
+        with fresh.expect_download() as quota_portable:
+            fresh.locator('#arr-save').click()
+        assert quota_portable.value.path().read_bytes().startswith(b'DWARR001')
+        verifier = context.new_page()
+        verifier.on('pageerror', lambda error: errors.append(str(error)))
+        verifier.goto(origin + '/arranger/', wait_until='domcontentloaded')
+        expect(verifier.locator('#arr-recovery')).to_contain_text('Recovered previous valid arrangement')
+        expect(verifier.locator('#arr-start-1')).to_have_value('4000')
+        assert verifier.evaluate("""async token => {
+            const {ArrangementRecoveryStore} = await import('/src/core/arranger-recovery.js');
+            const store = new ArrangementRecoveryStore(), result = await store.read();
+            await store.close();
+            return result.token === token && result.recoveredPrevious;
+        }""", corrupt_token)
+        with verifier.expect_download() as unchanged:
+            verifier.locator('#arr-export').click()
+        assert unchanged.value.path().read_bytes() == original
+        # A successful new checkpoint after fallback must fence the corrupt revision and repair latest.
+        verifier.locator('#arr-start-1').fill('2000')
+        verifier.locator('#arr-start-1').press('Tab')
+        expect(verifier.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
+        verifier.reload(wait_until='domcontentloaded')
+        expect(verifier.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.')
+        expect(verifier.locator('#arr-start-1')).to_have_value('2000')
+        with verifier.expect_download() as repaired:
+            verifier.locator('#arr-export').click()
+        assert repaired.value.path().read_bytes() == quota_wav.value.path().read_bytes()
+        assert not errors, errors
+        print('Arranger native fault recovery: exact prior WAV and package, UI quota rollback, unchanged token and successful repair: passed', flush=True)
     finally:
         context.close()
 
