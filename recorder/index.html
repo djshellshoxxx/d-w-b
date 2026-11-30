@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Recorder · dæwæb</title><link rel="stylesheet" href="../src/styles.css"><link rel="stylesheet" href="../src/tools.css"><link rel="stylesheet" href="../src/audio-editor.css"></head>
+<body><div class="tool-shell editor-shell"><header class="tool-topbar"><a class="brand" href="../">dæwæb</a><nav aria-label="Tools"><a href="../bridge/">Bridge</a><a href="../mixer/?media=1">Mixer</a><a href="../audio-editor/">Audio editor</a></nav></header>
+<main class="tool-rack"><div class="tool-heading"><div><div class="rack-engraving">REC–01 / LOCAL PCM CAPTURE</div><h1>Recorder</h1><p>Record a local mono/stereo take, audition and download PCM16 WAV. Maximum 60 seconds per take. No live input monitoring or upload.</p></div></div>
+<section class="panel editor-panel"><h2>Input and capture</h2><label class="field">Input device<select id="rec-input"><option value="">System default</option></select></label>
+<div class="editor-row"><button id="rec-devices" type="button">Refresh input list</button><button id="rec-start" type="button" class="primary">Start recording</button><button id="rec-stop" type="button" disabled>Stop / cancel</button></div>
+<p id="rec-state" role="status">Ready. Microphone permission is requested only when starting.</p><label>Input peak <meter id="rec-level" min="0" max="1" value="0"></meter></label><p id="rec-progress">0 frames</p>
+<h2>Last take</h2><p id="rec-take">No take captured.</p><div class="editor-row"><button id="rec-play" type="button" disabled>Audition take</button><button id="rec-pause" type="button" disabled>Stop audition</button><button id="rec-save" type="button" disabled>Download WAV</button></div>
+<p>Save your take before replacing it or closing this page. Interrupted capture retains confirmed audio when available; crash recovery is not yet implemented.</p><p id="rec-feedback" role="status"></p>
+</section></main></div><noscript>This tool needs JavaScript.</noscript><script type="module" src="../src/recorder.js"></script></body></html>
