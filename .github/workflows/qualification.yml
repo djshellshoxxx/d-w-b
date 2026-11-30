@@ -4,6 +4,12 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      publish_pages:
+        description: 'Publish the qualified main commit to GitHub Pages'
+        type: boolean
+        required: false
+        default: false
 permissions:
   contents: read
 jobs:
@@ -51,3 +57,69 @@ jobs:
           pactl list short sinks
           echo 'PULSE_SINK=daewaeb_ci' >> "$GITHUB_ENV"
       - run: python scripts/browser-smoke.py ${{ matrix.browser }}
+  pages-package:
+    name: Pages package and project-path smoke
+    needs: [node, browser]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Stage tracked runtime files only
+        shell: bash
+        run: |
+          site="$RUNNER_TEMP/daw-pages/d-w-b"
+          mkdir -p "$site"
+          routes=(bridge studio piano-roll mixer audio-editor effects)
+          # Recorder is included only when its actual page reaches this commit.
+          if git cat-file -e HEAD:recorder/index.html 2>/dev/null; then
+            routes+=(recorder)
+          fi
+          # Fail rather than silently omit any new top-level tool route.
+          while IFS= read -r dir; do
+            if git cat-file -e "HEAD:$dir/index.html" 2>/dev/null; then
+              case "$dir" in
+                bridge|studio|piano-roll|mixer|audio-editor|effects|recorder) ;;
+                *) echo "Unreviewed tool route: $dir"; exit 1 ;;
+              esac
+            fi
+          done < <(git ls-tree -d --name-only HEAD)
+          git archive --format=tar HEAD -- .nojekyll LICENSE index.html src "${routes[@]}" | tar -xf - -C "$site"
+          test -f "$site/.nojekyll"
+          test -f "$site/LICENSE"
+          test -f "$site/index.html"
+          for route in "${routes[@]}"; do test -f "$site/$route/index.html"; done
+          test -z "$(find "$site" -type l -print -quit)"
+          test -z "$(find "$site" -type f -links +1 -print -quit)"
+          for excluded in .git .github docs scripts tests package.json; do test ! -e "$site/$excluded"; done
+      - run: python -m pip install playwright==1.57.0
+      - run: python -m playwright install --with-deps chromium
+      - name: Smoke test packaged site under its real project path
+        run: python scripts/pages-smoke.py "$RUNNER_TEMP/daw-pages"
+      - name: Upload the tested Pages artifact
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_pages
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/daw-pages/d-w-b
+          include-hidden-files: true
+  pages-deploy:
+    name: Publish qualified main to Pages
+    needs: pages-package
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_pages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: daw-web-pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy tested artifact
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -72,6 +72,7 @@ After GUI decisions, qualify the prototypes in real browsers. The standalone imp
 - [Roadmap and task ledger](docs/ROADMAP.md)
 - [Plugin strategy](docs/PLUGIN_STRATEGY.md)
 - [Contributing](CONTRIBUTING.md)
+- [Gated GitHub Pages deployment](docs/PAGES_DEPLOYMENT.md)
 
 ## Related work
 
@@ -79,4 +80,4 @@ WebSoundEdit remains separate. Reuse of its editor or DSP will follow a delibera
 
 ## Licensing
 
-A distribution license has not been selected. Review the licenses of any code, plugins, models, or assets before including them.
+The repository contains an [MIT license](LICENSE). Review the licenses of any third-party code, plugins, models, or assets before including them.
