@@ -898,19 +898,32 @@ def check_recorder(browser, origin):
     context=browser.new_context(accept_downloads=True)
     try:
         page=context.new_page()
-        page.add_init_script("""Object.defineProperty(navigator.mediaDevices,'getUserMedia',{
-          configurable:true,value:async()=>{
-            if(window.denyRecording)throw new DOMException('Fixture denied','NotAllowedError');
+        fixture = """() => {
+          window.fixtureRequests=0;
+          window.fixtureGetUserMedia=async()=>{
+            window.fixtureRequests++;
+            if(window.denyRecording){
+              window.fixtureDenied=true;
+              // A plain named Error avoids engine-specific DOMException message normalization.
+              throw Object.assign(new Error('Fixture denied'),{name:'NotAllowedError'});
+            }
             const c=new AudioContext();window.fixtureContext=c;
             const oscillator=c.createOscillator(),gain=c.createGain(),dest=c.createMediaStreamDestination();
             gain.gain.value=.2;oscillator.frequency.value=440;
             oscillator.connect(gain).connect(dest);oscillator.start();await c.resume();
-            window.fixtureTracks=dest.stream.getTracks();return dest.stream;
-          }
-        });""")
+            window.fixtureTracks=dest.stream.getTracks();
+            if(window.holdRecording)await new Promise(resolve=>{window.fixtureRelease=resolve;});
+            return dest.stream;
+          };
+          Object.defineProperty(navigator.mediaDevices,'getUserMedia',{
+            configurable:true,value:window.fixtureGetUserMedia
+          });
+        }"""
+        page.add_init_script('('+fixture+')()')
         page.goto(origin+'/recorder/',wait_until='domcontentloaded')
         expect(page.locator('#rec-state')).to_contain_text('Ready.')
-        assert page.evaluate('typeof window.fixtureTracks === "undefined"')
+        assert page.evaluate('typeof window.fixtureTracks === "undefined" && window.fixtureRequests===0')
+        assert page.evaluate('navigator.mediaDevices.getUserMedia===window.fixtureGetUserMedia')
         page.locator('#rec-start').click()
         expect(page.locator('#rec-state')).to_have_text('Recording',timeout=15000)
         expect(page.locator('#rec-progress')).not_to_have_text('0 frames',timeout=15000)
@@ -936,10 +949,29 @@ def check_recorder(browser, origin):
         with page.expect_download() as restored:
             page.locator('#rec-save').click()
         assert restored.value.path().read_bytes()==original, 'recovered WAV bytes must be identical'
+        # Install the synthetic permission boundary explicitly in the new document.
+        # Verify the intended fixture is reached instead of accepting an unrelated native error.
+        assert page.evaluate('typeof window.fixtureTracks === "undefined"')
+        page.evaluate(fixture)
+        assert page.evaluate('navigator.mediaDevices.getUserMedia===window.fixtureGetUserMedia')
         page.evaluate('window.denyRecording=true')
         page.locator('#rec-start').click()
         expect(page.locator('#rec-feedback')).to_contain_text('Fixture denied',timeout=10000)
+        assert page.evaluate('window.fixtureDenied===true && window.fixtureRequests===1')
         expect(page.locator('#rec-take')).to_have_text(prior)
+        page.evaluate('window.denyRecording=false; window.holdRecording=true')
+        page.locator('#rec-start').click()
+        page.wait_for_function('typeof window.fixtureRelease==="function"',timeout=15000)
+        page.locator('#rec-stop').click()
+        expect(page.locator('#rec-state')).to_have_text('Recording canceled.')
+        page.evaluate('window.fixtureRelease()')
+        page.wait_for_function('window.fixtureTracks.every(t=>t.readyState==="ended")',timeout=10000)
+        page.evaluate('window.fixtureContext.close()')
+        expect(page.locator('#rec-take')).to_have_text(prior)
+        with page.expect_download() as after_cancel:
+            page.locator('#rec-save').click()
+        assert after_cancel.value.path().read_bytes()==original, 'canceled permission must preserve prior WAV'
+        print('Recorder delayed permission cancellation, late track release and exact prior take: passed',flush=True)
         page.locator('#rec-play').click()
         expect(page.locator('#rec-feedback')).to_have_text('Auditioning last take.')
         print('Recorder native worklet synthetic input, non-silent WAV, track release, denial retention and audition: passed',flush=True)
