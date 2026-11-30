@@ -253,6 +253,36 @@ def check_piano_live_history(browser, origin):
         context.close()
 
 
+def check_standalone_recovery_conflict(browser, origin):
+    """Two same-scope pages cannot silently overwrite one another's recovery."""
+    context = browser.new_context(accept_downloads=True)
+    try:
+        first = context.new_page()
+        stale = context.new_page()
+        for page in (first, stale):
+            page.goto(origin + '/piano-roll/', wait_until='domcontentloaded')
+            expect(page.locator('#connection-state')).to_have_text('Standalone')
+            expect(page.locator('#tool-app')).not_to_have_attribute('aria-busy', 'true')
+        first.locator('#project-name').fill('First writer')
+        first.locator('#project-name').press('Tab')
+        expect(first.locator('#piano-save-state')).to_have_text(re.compile(r'^Saved '), timeout=15000)
+        stale.locator('#project-name').fill('Stale writer')
+        stale.locator('#project-name').press('Tab')
+        expect(stale.locator('#piano-save-state')).to_have_text('Save failed', timeout=15000)
+        expect(stale.locator('#feedback')).to_contain_text('Another page changed local recovery')
+        expect(stale.locator('#project-name')).to_have_value('Stale writer')
+        with stale.expect_download() as backup:
+            stale.locator('#save-project').click()
+        data = json.loads(Path(backup.value.path()).read_text(encoding='utf-8'))
+        assert data['name'] == 'Stale writer', 'Conflict must leave local edits exportable'
+        stale.reload(wait_until='domcontentloaded')
+        expect(stale.locator('#project-name')).to_have_value('First writer')
+        expect(stale.locator('#feedback')).to_contain_text('Recovered the last saved snapshot.')
+        print('Standalone recovery: stale writer rejected, local backup preserved, committed project reopened: passed', flush=True)
+    finally:
+        context.close()
+
+
 def check_media_mixer(browser, origin):
     """Import two actual synthetic WAV files, mix, preview, save/reopen, export."""
     import io
@@ -541,6 +571,7 @@ def run(browser_name):
                 check_piano_export(browser, origin)
                 check_tool_startup_gate(browser, origin)
                 check_piano_live_history(browser, origin)
+                check_standalone_recovery_conflict(browser, origin)
                 check_media_mixer(browser, origin)
                 check_media_preview_timeout(browser, origin)
                 check_media_recovery(browser, origin)

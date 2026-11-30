@@ -1,5 +1,5 @@
 import { createProject, validateProject, applyCommand } from './project.js';
-import { SnapshotStore, downloadProject, readProjectFile } from './persistence.js';
+import { PersistenceError, SnapshotStore, downloadProject, readProjectFile } from './persistence.js';
 import { AudioEngine, renderWav } from './engine.js';
 
 const emit = (target, type, detail) => target.dispatchEvent(new CustomEvent(type, { detail }));
@@ -22,6 +22,8 @@ export class ProjectController extends EventTarget {
     this.revision = 0;
     this.engine = new AudioEngine();
     this.store = new SnapshotStore(scope);
+    this.guardRecovery = scope.startsWith('tool:');
+    this.recoveryBaselineKnown = false;
     this.snapshots = { latest: null, previous: null };
     this.mode = 'standalone';
     this.statusText = 'Ready. Press Play to enable audio.';
@@ -44,6 +46,7 @@ export class ProjectController extends EventTarget {
   async init() {
     try {
       this.snapshots = await this.store.read();
+      this.recoveryBaselineKnown = true;
       const snapshot = this.snapshots.latest || this.snapshots.previous;
       if (snapshot) {
         this.project = validateProject(snapshot.project);
@@ -125,8 +128,15 @@ export class ProjectController extends EventTarget {
     const revision = this.revision;
     const operation = this._saveQueue.catch(() => {}).then(async () => {
       this.saveStatus = 'Saving…'; emit(this, 'status');
-      await this.store.save(snapshot);
-      this.snapshots = await this.store.read();
+      if (this.guardRecovery) {
+        if (!this.recoveryBaselineKnown) throw new PersistenceError('Local recovery was not read safely. Download your project before reloading.', 'unknown-baseline');
+        // The successful transaction returns our own committed pair, not a later
+        // read that could accidentally adopt a different writer's version.
+        this.snapshots = await this.store.saveIfCurrent(snapshot, this.snapshots);
+      } else {
+        await this.store.save(snapshot);
+        this.snapshots = await this.store.read();
+      }
       if (this.revision === revision) this.dirty = false;
       this.saveStatus = `${this.dirty ? 'New edits · ' : 'Saved '}${timeLabel(this.snapshots.latest.savedAt)}`;
       emit(this, 'status');
