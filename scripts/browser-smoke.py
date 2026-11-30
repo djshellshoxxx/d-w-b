@@ -1192,6 +1192,32 @@ def check_recorder(browser, origin):
         expect(recovered.locator('#rec-draft-status')).to_have_text('No active recovery pending.')
         expect(recovered.locator('#rec-start')).to_be_enabled()
         print('Recorder partial recovery after closing capture: exact previous finalized WAV, non-silent partial WAV, explicit discard and stale-token rejection: passed',flush=True)
+        # Hold partial cleanup after a successful finalized write. Its completion
+        # acknowledgement must not allow a reload into a stale partial checkpoint.
+        recovered.evaluate(fixture)
+        recovered.evaluate("""async () => {
+            const {RecorderDraftStore}=await import('/src/core/recorder-draft.js');
+            const discard=RecorderDraftStore.prototype.discard;
+            RecorderDraftStore.prototype.discard=async function(...args){
+                await new Promise(resolve=>{window.releaseDraftCleanup=resolve;});
+                return discard.apply(this,args);
+            };
+        }""")
+        recovered.locator('#rec-start').click()
+        expect(recovered.locator('#rec-state')).to_have_text('Recording',timeout=15000)
+        expect(recovered.locator('#rec-draft-status')).to_contain_text('Active recovery saved:',timeout=15000)
+        recovered.locator('#rec-stop').click()
+        recovered.wait_for_function("typeof window.releaseDraftCleanup==='function'",timeout=15000)
+        expect(recovered.locator('#rec-recovery')).to_have_text('Saving local recovery…')
+        expect(recovered.locator('#rec-start')).to_be_disabled()
+        recovered.evaluate('window.releaseDraftCleanup()')
+        expect(recovered.locator('#rec-recovery')).to_contain_text('Local recovery saved.',timeout=15000)
+        expect(recovered.locator('#rec-draft-status')).to_have_text('No active recovery pending.')
+        expect(recovered.locator('#rec-start')).to_be_enabled()
+        recovered.reload(wait_until='domcontentloaded')
+        expect(recovered.locator('#rec-draft-status')).to_have_text('No active recovery pending.')
+        expect(recovered.locator('#rec-start')).to_be_enabled()
+        print('Recorder finalized recovery acknowledgement waits for partial cleanup: passed',flush=True)
     finally:
         context.close()
 
