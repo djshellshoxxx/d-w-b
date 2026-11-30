@@ -62,7 +62,7 @@ function checkpointDraft(s){
   if(!draftAvailable||s.pendingDraft||!draftCheckpointDue(s.take.frames,s.take.sampleRate,s.draftFrames||0))return;
   s.pendingDraft=(async()=>{
     try{
-      const take=s.take.finish();
+      const take=s.take.checkpoint();
       const bytes=await take.wav.arrayBuffer();
       draftToken=await drafts.save(bytes,draftToken);
       s.savedDraft=take;s.draftFrames=take.frames;
