@@ -69,6 +69,14 @@ export class TrimEditor {
     if (start === 0 && end === this.frames) return false;
     return this.#commit({...this.#range,...next});
   }
+  // Independent project branch: keep original WAV and current undo ancestry.
+  // Trimming the fork discards its redo branch, not the parent editor's redo.
+  forkRange(start, end) {
+    this.#selection(start, end);
+    const fork = TrimEditor.restore(this.#original, this.snapshot());
+    fork.trim(start, end);
+    return fork;
+  }
   #commit(next) {
     this.#undo.push(this.#range);
     if (this.#undo.length > 64) this.#undo.shift();
@@ -145,8 +153,9 @@ export class TrimEditor {
   }
   // Original PCM16 is exactly representable as n/32768. Preserve sample codes
   // through trim/export, including positive full scale and mono channel count.
-  exportWav() {
-    const channels = this.channelCount, frames = this.frames;
+  exportWav(start = 0, end = this.frames) {
+    const range = this.#selection(start, end);
+    const channels = this.channelCount, frames = end - start;
     const size = frames * channels * 2;
     const bytes = new ArrayBuffer(44 + size), view = new DataView(bytes);
     const tag = (offset, value) => [...value].forEach((c, i) => view.setUint8(offset + i, c.charCodeAt(0)));
@@ -158,9 +167,9 @@ export class TrimEditor {
     tag(36, 'data'); view.setUint32(40, size, true);
     let offset = 44;
     const processed=effects(this.#range).length>0;
-    const data=processed?this.render():this.#audio.channels;
-    const start=processed?0:this.#range.start;
-    for (let i = start; i < start+frames; i++) {
+    const data=processed?this.render(start,end):this.#audio.channels;
+    const offsetFrame=processed?0:range.start;
+    for (let i = offsetFrame; i < offsetFrame+frames; i++) {
       for (const channel of data) {
         view.setInt16(offset, Math.round(channel[i] * 32768), true); offset += 2;
       }

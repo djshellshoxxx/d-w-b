@@ -691,9 +691,46 @@ def check_editor_effects(browser, origin):
         page.reload(wait_until='domcontentloaded')
         expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery restored.')
         assert_export([0, 2048, 4096, 4096])
+        expect(page.locator('#editor-split-left')).to_be_disabled()
+        expect(page.locator('#editor-split-right')).to_be_disabled()
+        page.locator('#editor-start').fill('2')
+        with page.expect_download() as selection:
+            page.locator('#editor-export-selection').click()
+        with wave.open(str(selection.value.path()), 'rb') as wav:
+            assert wav.getnframes() == 2
+            assert wav.readframes(2) == struct.pack('<hh', 4096, 4096)
+        for side, samples in [('left', [0,2048]), ('right', [4096,4096])]:
+            with page.expect_download() as split:
+                page.locator('#editor-split-'+side).click()
+            split_bytes = Path(split.value.path()).read_bytes()
+            assert split.value.suggested_filename.endswith('-'+side+'.daewaeb-edit')
+            assert split_bytes.startswith(b'DWAEDIT2') and split_bytes.endswith(output.getvalue())
+            fork_context = browser.new_context(accept_downloads=True)
+            try:
+                fork = fork_context.new_page()
+                fork.goto(origin + '/audio-editor/', wait_until='domcontentloaded')
+                expect(fork.locator('#editor-recovery-state')).to_have_text('Local editor recovery ready.')
+                fork.locator('#editor-file').set_input_files({'name':side+'.daewaeb-edit','mimeType':'application/octet-stream','buffer':split_bytes})
+                expect(fork.locator('#editor-info')).to_contain_text('2 frames')
+                with fork.expect_download() as exported:
+                    fork.locator('#editor-export').click()
+                with wave.open(str(exported.value.path()), 'rb') as wav:
+                    assert wav.getnframes() == 2
+                    assert wav.readframes(2) == struct.pack('<hh', *samples)
+                fork.locator('#editor-undo').click()
+                expect(fork.locator('#editor-info')).to_contain_text('4 frames')
+                with fork.expect_download() as restored:
+                    fork.locator('#editor-export').click()
+                with wave.open(str(restored.value.path()), 'rb') as wav:
+                    assert wav.readframes(4) == struct.pack('<hhhh', 0,2048,4096,4096)
+            finally:
+                fork_context.close()
+        expect(page.locator('#editor-start')).to_have_value('2')
+        assert_export([0, 2048, 4096, 4096])
         page.locator('#editor-undo').click()
         assert_export([4096]*4)
         print('Editor nondestructive gain/fade: exact PCM, history, V2 backup and native recovery: passed', flush=True)
+        print('Editor selection WAV and independent split projects: exact PCM, original bytes, reversible splits and unchanged parent: passed', flush=True)
     finally:
         context.close()
 
