@@ -1088,6 +1088,23 @@ def check_recorder(browser, origin):
         with wave.open(str(disconnected.value.path()),'rb') as audio:
             assert audio.getnframes()>=minimum and any(audio.readframes(audio.getnframes()))
         print('Recorder native context suspension and injected input-ended event retain confirmed PCM and release tracks: passed',flush=True)
+        # Explicit stop() does not require an ended event. Verify the state watchdog
+        # independently of event delivery, without weakening the injected-event case.
+        page.locator('#rec-start').click()
+        expect(page.locator('#rec-state')).to_have_text('Recording',timeout=15000)
+        expect(page.locator('#rec-progress')).not_to_have_text('0 frames',timeout=15000)
+        minimum=int(page.locator('#rec-progress').inner_text().split()[0])
+        page.evaluate('window.fixtureTracks.forEach(t=>t.stop())')
+        assert page.evaluate('window.fixtureTracks.every(t=>t.readyState==="ended")')
+        expect(page.locator('#rec-state')).to_have_text('Recording interrupted; captured portion retained.',timeout=2500)
+        expect(page.locator('#rec-feedback')).to_contain_text('Input disconnected')
+        page.evaluate('window.fixtureContext.close()')
+        expect(page.locator('#rec-recovery')).to_contain_text('Local recovery saved.',timeout=15000)
+        with page.expect_download() as stopped_track:
+            page.locator('#rec-save').click()
+        with wave.open(str(stopped_track.value.path()),'rb') as audio:
+            assert audio.getnframes()>=minimum and any(audio.readframes(audio.getnframes()))
+        print('Recorder stopped input without ended event retains confirmed PCM: passed',flush=True)
         # Deny only recorder database opens in a new document, then prove the
         # committed take survives while a new take remains independently downloadable.
         denied=context.new_page()
@@ -1125,7 +1142,7 @@ def check_recorder(browser, origin):
         expect(page.locator('#rec-recovery')).to_contain_text('Recovered last locally saved take.')
         with page.expect_download() as unchanged:
             page.locator('#rec-save').click()
-        assert unchanged.value.path().read_bytes()==disconnected.value.path().read_bytes()
+        assert unchanged.value.path().read_bytes()==stopped_track.value.path().read_bytes()
         print('Recorder UI under injected storage denial: new portable WAV and unchanged committed take: passed',flush=True)
     finally:
         context.close()
