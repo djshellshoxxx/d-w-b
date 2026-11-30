@@ -1,6 +1,6 @@
 import { appendMediaFiles } from './core/media-import.js';
 import { MEDIA_LIMITS } from './core/media.js';
-import { renderArrangement, encodeArrangement, readArrangement, clipBounds, trimArrangementClip } from './core/arrangement.js';
+import { renderArrangement, encodeArrangement, readArrangement, clipBounds, trimArrangementClip, splitArrangementClip, uniqueArrangementAssets } from './core/arrangement.js';
 import { encodeWav } from './core/synthesis.js';
 import { resumePreviewContext } from './core/media-preview.js';
 import { ArrangementRecoveryStore } from './core/arranger-recovery.js';
@@ -116,12 +116,29 @@ function render(){
         feedback('Clip trim applied. Original audio preserved; timeline start unchanged.');
       }catch(error){feedback(error.message+' Previous clip preserved.');}
     };
+    const splitField=document.createElement('label');splitField.className='field';splitField.textContent='Split at source frame';
+    const splitAt=document.createElement('input');splitAt.type='number';splitAt.step='1';
+    splitAt.min=String(from+1);splitAt.max=String(to-1);splitAt.value=String(Math.floor((from+to)/2));
+    splitAt.id='arr-split-frame-'+i;splitAt.setAttribute('aria-label','Split source frame for '+t.name);
+    const split=document.createElement('button');split.type='button';split.textContent='Split clip';
+    split.id='arr-split-'+i;split.setAttribute('aria-label','Split '+t.name);
+    split.disabled=to-from<2||mix.tracks.length>=MEDIA_LIMITS.maxTracks;
+    splitAt.disabled=split.disabled;splitField.append(splitAt);
+    split.onclick=()=>{
+      if(busy)return;
+      try{
+        const next=splitArrangementClip(mix,starts,i,splitAt.valueAsNumber);
+        history.record({mix,starts},next);({mix,starts}=next);changed();render();
+        $('arr-start-'+(i+1)).focus();
+        feedback('Clip split. Both clips retain the original audio.');
+      }catch(error){feedback(error.message+' Previous clip preserved.');}
+    };
     const remove=document.createElement('button');remove.type='button';remove.textContent='Remove clip';remove.setAttribute('aria-label','Remove '+t.name);
     remove.onclick=()=>{
       const next={mix:{...mix,tracks:mix.tracks.filter((_,j)=>j!==i)},starts:starts.filter((_,j)=>j!==i)};
       history.record({mix,starts},next);({mix,starts}=next);changed();render();$('arr-import').focus();
     };
-    group.append(label,first.field,end.field,apply,remove);row.append(title,track,group);$('arr-lanes').append(row);
+    group.append(label,first.field,end.field,apply,splitField,split,remove);row.append(title,track,group);$('arr-lanes').append(row);
   }
   geometry();controls();
 }
@@ -139,11 +156,19 @@ async function load(input,operation,replace){
   finally{busy=false;controls();}
 }
 $('arr-import').onchange=e=>load(e.target,async files=>{
-  const next=await appendMediaFiles(mix,files);
-  // appendMediaFiles validates the complete mix but the generic mixer envelope
-  // has no trim metadata. Retain existing immutable source/range references.
-  next.tracks=[...mix.tracks,...next.tracks.slice(mix.tracks.length)];
-  return {mix:next,starts:[...starts,...Array(files.length).fill(0)]};
+  if(mix.tracks.length+files.length>MEDIA_LIMITS.maxTracks)throw new TypeError('Maximum eight clips.');
+  const assets=uniqueArrangementAssets(mix.tracks);
+  const next=await appendMediaFiles({...mix,tracks:assets},files);
+  // Existing clip IDs/ranges and shared buffer identity survive import.
+  const ids=new Set(mix.tracks.map(t=>t.id));let n=1;
+  const added=next.tracks.slice(assets.length).map(t=>{
+    while(ids.has('part-'+n))n++;
+    const id='part-'+n++;ids.add(id);return {...t,id};
+  });
+  const result={mix:{...mix,tracks:[...mix.tracks,...added]},starts:[...starts,...Array(added.length).fill(0)]};
+  // Validate aggregate visible PCM as well as unique source limits.
+  encodeArrangement(result.mix,result.starts);
+  return result;
 },false);
 $('arr-open').onchange=e=>load(e.target,async files=>readArrangement(files[0]),true);
 function download(blob,name){
