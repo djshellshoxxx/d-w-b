@@ -62,7 +62,7 @@ def check_package(parent):
                         locator = page.locator(selector)
                         if label is not None:
                             expect(locator).to_have_text(label, timeout=15000)
-                        elif selector in ('#editor-file', '#media-import'):
+                        elif selector in ('#editor-file', '#media-import', '#arr-import'):
                             expect(locator).to_be_enabled(timeout=15000)
                         elif selector == '#rec-start':
                             expect(locator).to_be_enabled(timeout=15000)

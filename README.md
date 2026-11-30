@@ -83,3 +83,5 @@ WebSoundEdit remains separate. Reuse of its editor or DSP will follow a delibera
 ## Licensing
 
 The repository contains an [MIT license](LICENSE). Review the licenses of any third-party code, plugins, models, or assets before including them.
+
+The standalone Arranger (`/arranger/`) supports bounded PCM16 WAV clips, sample-frame timeline offsets, preview, portable `.daewaeb-arrangement` backup and stereo WAV export. The recovery candidate adds separate local current/previous snapshots and conflict detection. Storage denial or conflict leaves manual downloads available; keep an independent backup. Shared Bridge attachment, clip trimming and undo/redo remain future work.
