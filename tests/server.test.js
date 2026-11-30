@@ -21,7 +21,7 @@ test('local server exposes all standalone tools and isolated browser storage sui
   assert.ok(listening, 'local server did not announce its listening port');
   const port = Number(listening[1]);
   assert.ok(port > 0, 'server must report its actual ephemeral port');
-  for (const path of ['/bridge/', '/piano-roll/', '/mixer/', '/effects/', '/tests/persistence-runner.html', '/tests/persistence.browser.js']) {
+  for (const path of ['/bridge/', '/piano-roll/', '/mixer/', '/effects/', '/audio-editor/', '/recorder/', '/src/recorder-worklet.js', '/tests/persistence-runner.html', '/tests/persistence.browser.js']) {
     const response = await fetch(`http://127.0.0.1:${port}${path}`);
     assert.equal(response.status, 200, `${path} must be available`);
     assert.match(response.headers.get('content-type'), path.endsWith('.js') ? /text\/javascript/ : /text\/html/);

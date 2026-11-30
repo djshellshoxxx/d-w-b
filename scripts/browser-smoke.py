@@ -893,6 +893,52 @@ def check_editor_recovery(browser, origin):
         denied.close()
 
 
+def check_recorder(browser, origin):
+    """Native AudioWorklet graph using synthetic MediaStream input, not physical microphone."""
+    context=browser.new_context(accept_downloads=True)
+    try:
+        page=context.new_page()
+        page.add_init_script("""Object.defineProperty(navigator.mediaDevices,'getUserMedia',{
+          configurable:true,value:async()=>{
+            if(window.denyRecording)throw new DOMException('Fixture denied','NotAllowedError');
+            const c=new AudioContext();window.fixtureContext=c;
+            const oscillator=c.createOscillator(),gain=c.createGain(),dest=c.createMediaStreamDestination();
+            gain.gain.value=.2;oscillator.frequency.value=440;
+            oscillator.connect(gain).connect(dest);oscillator.start();await c.resume();
+            window.fixtureTracks=dest.stream.getTracks();return dest.stream;
+          }
+        });""")
+        page.goto(origin+'/recorder/',wait_until='domcontentloaded')
+        expect(page.locator('#rec-state')).to_contain_text('Ready.')
+        assert page.evaluate('typeof window.fixtureTracks === "undefined"')
+        page.locator('#rec-start').click()
+        expect(page.locator('#rec-state')).to_have_text('Recording',timeout=15000)
+        expect(page.locator('#rec-progress')).not_to_have_text('0 frames',timeout=15000)
+        page.locator('#rec-stop').click()
+        expect(page.locator('#rec-state')).to_have_text('Recording stopped.',timeout=10000)
+        assert page.evaluate('window.fixtureTracks.every(t=>t.readyState==="ended")')
+        page.evaluate('window.fixtureContext.close()')
+        with page.expect_download() as download:
+            page.locator('#rec-save').click()
+        with wave.open(str(download.value.path()),'rb') as wav:
+            assert wav.getnchannels() in (1,2)
+            assert 8000<=wav.getframerate()<=48000
+            assert wav.getsampwidth()==2 and wav.getnframes()>0
+            pcm=wav.readframes(wav.getnframes())
+            assert any(pcm), 'synthetic input must yield non-silent PCM'
+        prior=page.locator('#rec-take').inner_text()
+        page.on('dialog',lambda dialog:dialog.accept())
+        page.evaluate('window.denyRecording=true')
+        page.locator('#rec-start').click()
+        expect(page.locator('#rec-feedback')).to_contain_text('Fixture denied',timeout=10000)
+        expect(page.locator('#rec-take')).to_have_text(prior)
+        page.locator('#rec-play').click()
+        expect(page.locator('#rec-feedback')).to_have_text('Auditioning last take.')
+        print('Recorder native worklet synthetic input, non-silent WAV, track release, denial retention and audition: passed',flush=True)
+    finally:
+        context.close()
+
+
 def run(browser_name):
     child, lines = serve()
     try:
@@ -942,6 +988,7 @@ def run(browser_name):
                 check_editor_accessibility(browser, origin)
                 check_editor_recovery(browser, origin)
                 check_editor_effects(browser, origin)
+                check_recorder(browser, origin)
                 # Separate deliberate failure injection from genuine native IDB tests.
                 denied = browser.new_context()
                 try:
