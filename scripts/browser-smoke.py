@@ -1832,6 +1832,58 @@ def check_bridge_portable_bundle(browser, origin):
         context.close()
 
 
+def check_live_media_engine(browser, origin):
+    """Native engine only; this does not activate Bridge media adoption."""
+    context = browser.new_context()
+    try:
+        page = context.new_page()
+        page.goto(origin + '/instruments/', wait_until='domcontentloaded')
+        page.evaluate("""async () => {
+            const {AudioEngine} = await import('/src/core/engine.js');
+            const {createProject} = await import('/src/core/project.js');
+            const {encodeMediaMix} = await import('/src/core/media-mix.js');
+            const {encodeWav} = await import('/src/core/synthesis.js');
+            const pcm = new Float32Array(48000).fill(0.25);
+            const bytes = await encodeWav({numberOfChannels:1,sampleRate:8000,length:pcm.length,getChannelData:()=>pcm}).arrayBuffer();
+            const media = encodeMediaMix({name:'Live fixture',masterGain:1,tracks:[
+                {id:'a',name:'a.wav',gain:1,pan:-1,mute:false,solo:false,bytes},
+                {id:'b',name:'b.wav',gain:0.5,pan:1,mute:false,solo:false,bytes}
+            ]});
+            const p = createProject();
+            p.notes=[]; p.drums=[]; p.transport.loop=false; p.transport.metronome=false;
+            p.transport.bpm=240; p.master.gain=0.5;
+            const engine = new AudioEngine();
+            engine.setProject(p,media);
+            engine.seek(7.5);
+            window.testMediaEngine=engine;
+            const button=document.createElement('button');
+            button.id='native-media-start'; button.textContent='Start test audio';
+            button.onclick=()=>engine.start().catch(e=>window.testMediaError=e.message);
+            document.body.prepend(button);
+        }""")
+        page.locator('#native-media-start').click()
+        page.wait_for_function("""() => {
+            const s=window.testMediaEngine.getStats();
+            return window.testMediaError || (s.playing && s.beat>8.2 && s.peak>0.05);
+        }""", timeout=10000)
+        assert page.evaluate("() => !window.testMediaError"), page.evaluate("() => window.testMediaError")
+        assert page.evaluate("""async () => {
+            const e=window.testMediaEngine;
+            if (e._voices.size!==1) return false;
+            e.pause();
+            if (e._voices.size || e.getStats().playing) return false;
+            await e.start();
+            if (e._voices.size!==1) return false;
+            e.stop();
+            const ok=!e.getStats().playing && e.getStats().beat===0 && e._voices.size===0;
+            await e.close();
+            return ok;
+        }""")
+        print('Live media engine: native output after sequence EOF, pause/resume single source, stop: passed', flush=True)
+    finally:
+        context.close()
+
+
 def check_standalone_effects(browser, origin):
     import io
     context = browser.new_context(accept_downloads=True)
@@ -2417,6 +2469,7 @@ def run(browser_name):
                 check_standalone_export(browser, origin)
                 check_standalone_instruments(browser, origin)
                 check_standalone_effects(browser, origin)
+                check_live_media_engine(browser, origin)
                 check_attachment(browser, origin)
                 check_piano_export(browser, origin)
                 check_tool_startup_gate(browser, origin)

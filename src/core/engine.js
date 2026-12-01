@@ -3,26 +3,27 @@ import { createGraph, updateMix, scheduleSynth, scheduleDrum, scheduleClick, enc
 
 import { readBridgeBundle } from './bridge-bundle.js';
 import { mixPcmTracks } from './media.js';
+import { decodeMediaMix } from './media-mix.js';
 
 const SEQUENCE_BEATS = 8;
 const EPSILON = 1e-8;
 const DRUM_PITCH = { kick: 36, snare: 38, hat: 42 };
 
-export function positionAt(absoluteBeat, transport) {
-  if (!transport.loop) return Math.max(0, Math.min(SEQUENCE_BEATS, absoluteBeat));
+export function positionAt(absoluteBeat, transport, endBeat = SEQUENCE_BEATS) {
+  if (!transport.loop) return Math.max(0, Math.min(endBeat, absoluteBeat));
   const length = transport.loopEnd - transport.loopStart;
   return transport.loopStart + ((absoluteBeat - transport.loopStart) % length + length) % length;
 }
 
 /** Half-open scheduling windows prevent duplicate notes on adjacent ticks. */
-export function eventsInWindow(project, from, to, includeClick = true) {
+export function eventsInWindow(project, from, to, includeClick = true, endBeat = SEQUENCE_BEATS) {
   if (!(to > from)) return [];
   const entries = [
     ...project.notes.map(note => ({ type: 'note', beat: note.beat, value: note })),
     ...project.drums.map(hit => ({ type: 'drum', beat: hit.beat, value: hit })),
   ];
   if (includeClick && project.transport.metronome) {
-    for (let beat = 0; beat < SEQUENCE_BEATS; beat++) {
+    for (let beat = 0; beat < (project.transport.loop ? SEQUENCE_BEATS : endBeat); beat++) {
       entries.push({ type: 'click', beat, value: { accent: beat % project.transport.beatsPerBar === 0 } });
     }
   }
@@ -70,12 +71,41 @@ export class AudioEngine extends EventTarget {
     this._lateTicks = 0;
     this._timer = null;
     this._meterData = new Float32Array(1024);
+    this._media = null;
+    this._mediaBuffer = null;
   }
 
-  setProject(project) {
+  // Explicit bytes attach a validated, privately owned PCM mix; null detaches.
+  // Omitted media preserves the current mix during ordinary composition edits.
+  // The session controller must guard adoption, recovery and history before using
+  // this API. No existing UI/peer command attaches media yet.
+  setProject(project, mediaBytes = undefined) {
+    if (this._closed) throw new Error('This audio engine has been closed.');
     const next = validateProject(project);
     const prior = this.project;
     const position = this._currentPosition();
+    const replaceMedia = mediaBytes !== undefined && (mediaBytes !== null || this._media !== null);
+    let media = this._media;
+    let buffer = this._mediaBuffer;
+    if (replaceMedia) {
+      if (mediaBytes === null) media = null;
+      else {
+        const decoded = decodeMediaMix(mediaBytes);
+        media = mixPcmTracks(decoded.tracks, decoded.masterGain);
+      }
+      buffer = media && this.context ? this._makeMediaBuffer(this.context, media) : null;
+    }
+    if (media && next.transport.loop) throw new Error('Disable loop playback before attaching audio media.');
+    // Media replacement or tempo change invalidates pending audio starts as
+    // well as live sources. Stop at zero rather than silently stretching PCM.
+    if (replaceMedia || (media && prior && prior.transport.bpm !== next.transport.bpm)) {
+      this._operation++;
+      this.playing = false;
+      this._position = 0;
+      this._cancelVoices();
+    }
+    this._media = media;
+    this._mediaBuffer = buffer;
     const timingChanged = prior && JSON.stringify(prior.transport) !== JSON.stringify(next.transport);
     const notesChanged = prior && (JSON.stringify(prior.notes) !== JSON.stringify(next.notes) || JSON.stringify(prior.drums) !== JSON.stringify(next.drums));
     this.project = next;
@@ -131,9 +161,54 @@ export class AudioEngine extends EventTarget {
     return this._anchorBeat + Math.max(0, this.context.currentTime - this._anchorTime) * this.project.transport.bpm / 60;
   }
 
+  _endBeat() {
+    return this._media
+      ? Math.max(SEQUENCE_BEATS, this._media.length / this._media.sampleRate * this.project.transport.bpm / 60)
+      : SEQUENCE_BEATS;
+  }
+
   _currentPosition() {
     if (!this.project || !this.playing) return this._position;
-    return positionAt(this._absoluteBeat(), this.project.transport);
+    return positionAt(this._absoluteBeat(), this.project.transport, this._endBeat());
+  }
+
+  _makeMediaBuffer(context, mix) {
+    const buffer = context.createBuffer(2, mix.length, mix.sampleRate);
+    for (let channel = 0; channel < 2; channel++) buffer.getChannelData(channel).set(mix.getChannelData(channel));
+    return buffer;
+  }
+
+  _scheduleMedia() {
+    if (!this._media) return;
+    const offset = this._anchorBeat * 60 / this.project.transport.bpm;
+    const duration = this._media.length / this._media.sampleRate;
+    if (offset >= duration) return;
+    const context = this.context;
+    this._mediaBuffer ??= this._makeMediaBuffer(context, this._media);
+    const source = context.createBufferSource();
+    source.buffer = this._mediaBuffer;
+    source.connect(this.graph.master);
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      source.disconnect();
+      this._voices.delete(voice);
+    };
+    const voice = {
+      start: this._anchorTime,
+      end: this._anchorTime + duration - offset,
+      cancel(now) {
+        // Disconnect immediately, including if the audio clock is suspended.
+        // A canceled media source must never overlap its successor.
+        try { source.stop(now); } catch { /* Already ended. */ }
+        cleanup();
+      },
+    };
+    source.addEventListener('ended', cleanup, { once: true });
+    try { source.start(this._anchorTime, offset); }
+    catch (error) { cleanup(); throw error; }
+    this._voices.add(voice);
   }
 
   _reanchor(position) {
@@ -141,12 +216,19 @@ export class AudioEngine extends EventTarget {
     const transport = this.project.transport;
     let start = position;
     if (transport.loop && (start < transport.loopStart || start >= transport.loopEnd)) start = transport.loopStart;
-    if (!transport.loop && start >= SEQUENCE_BEATS) start = 0;
+    if (!transport.loop && start >= this._endBeat()) start = 0;
     this._position = start;
     this._anchorBeat = start;
     this._cursor = start;
     this._anchorTime = this.context.currentTime + 0.025;
-    this._tick();
+    try {
+      this._scheduleMedia();
+      this._tick();
+    } catch (error) {
+      this.playing = false;
+      this._cancelVoices();
+      throw error;
+    }
   }
 
   async start() {
@@ -174,7 +256,8 @@ export class AudioEngine extends EventTarget {
   }
 
   seek(beat) {
-    if (!Number.isFinite(beat) || beat < 0 || beat > SEQUENCE_BEATS) throw new Error('Position must be between 0 and 8 beats.');
+    const endBeat = this.project ? this._endBeat() : SEQUENCE_BEATS;
+    if (!Number.isFinite(beat) || beat < 0 || beat > endBeat) throw new Error(`Position must be between 0 and ${endBeat} beats.`);
     this._position = beat;
     if (this.playing) this._reanchor(beat);
     emit(this, 'statechange', this.getStats());
@@ -214,8 +297,9 @@ export class AudioEngine extends EventTarget {
     if (!this.playing) return;
     const bpm = this.project.transport.bpm;
     const absoluteNow = this._absoluteBeat();
-    if (!this.project.transport.loop && absoluteNow >= SEQUENCE_BEATS) {
-      this._position = SEQUENCE_BEATS;
+    const endBeat = this._endBeat();
+    if (!this.project.transport.loop && absoluteNow >= endBeat) {
+      this._position = endBeat;
       this.playing = false;
       emit(this, 'statechange', this.getStats());
       return;
@@ -226,8 +310,9 @@ export class AudioEngine extends EventTarget {
       this._lateTicks++;
       from = absoluteNow + 0.002;
     }
-    const to = this._anchorBeat + Math.max(0, now + this.project.settings.lookaheadMs / 1000 - this._anchorTime) * bpm / 60;
-    for (const event of eventsInWindow(this.project, from, to)) {
+    const horizon = this._anchorBeat + Math.max(0, now + this.project.settings.lookaheadMs / 1000 - this._anchorTime) * bpm / 60;
+    const to = this.project.transport.loop ? horizon : Math.min(horizon, endBeat);
+    for (const event of eventsInWindow(this.project, from, to, true, endBeat)) {
       const when = Math.max(now + 0.002, this._anchorTime + (event.at - this._anchorBeat) * 60 / bpm);
       let voice;
       if (event.type === 'note') {
@@ -292,6 +377,8 @@ export class AudioEngine extends EventTarget {
     this._closed = true;
     clearInterval(this._timer);
     if (this.context && this.context.state !== 'closed') await this.context.close();
+    this._media = null;
+    this._mediaBuffer = null;
     emit(this, 'statechange', this.getStats());
   }
 }
