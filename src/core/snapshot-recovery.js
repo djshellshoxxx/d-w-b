@@ -36,13 +36,14 @@ function transact(db, storeName, mode, key, action) {
   });
 }
 export class SnapshotRecoveryStore {
-  constructor({ dbName, storeName, inspect, snapshot, conflictMessage, keepPrevious = () => true }, key = 'standalone') {
+  constructor({ dbName, storeName, inspect, snapshot, conflictMessage, keepPrevious = () => true, sameSnapshot = () => false }, key = 'standalone') {
     this.dbName = dbName;
     this.storeName = storeName;
     this.inspect = inspect;
     this.snapshot = snapshot;
     this.conflictMessage = conflictMessage;
     this.keepPrevious = keepPrevious;
+    this.sameSnapshot = sameSnapshot;
     if (typeof key !== 'string' || !key.trim() || key.length > 160 || /[\u0000-\u001f\u007f]/u.test(key)) throw new TypeError('Invalid media recovery scope.');
     this.key = key;
     this.pending = null;
@@ -99,6 +100,9 @@ export class SnapshotRecoveryStore {
     return transact(db, this.storeName, 'readwrite', this.key, (value, store) => {
       const current = this.inspect(value);
       if (current.token !== expectedToken) throw new MediaRecoveryError(this.conflictMessage, 'conflict');
+      // An explicitly configured store may preserve both generations on an
+      // identical checkpoint. CAS still runs inside the write transaction.
+      if (!current.recoveredPrevious && current.snapshot && this.sameSnapshot(latest, current.snapshot)) return current.token;
       // Retain the last valid snapshot, even when the current latest is corrupt.
       store.put({ token, latest, previous: this.keepPrevious(latest) ? current.snapshot : null }, this.key);
       return token;

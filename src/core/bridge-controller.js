@@ -2,6 +2,7 @@ import { ProjectController, downloadBlob } from './project-controller.js';
 import { encodeBridgeBundle, readBridgeBundle } from './bridge-bundle.js';
 import { validateProject } from './project.js';
 import { SessionHost, safeSession } from './session.js';
+import { BridgeProjectRecoveryStore } from './bridge-project-recovery.js';
 
 const emit = (target, type) => target.dispatchEvent(new Event(type));
 
@@ -15,8 +16,15 @@ export class BridgeController extends ProjectController {
     this.bridgeClosed = false;
     // Recovery must not overwrite an unread or externally changed snapshot.
     this.guardRecovery = true;
+    this.legacyStore = this.store;
+    this.combinedStore = new BridgeProjectRecoveryStore(id);
   }
-  async init() { await super.init(); await this.claim(); return this; }
+  async init() {
+    // Do not display a legacy snapshot before the locked authority decision.
+    this.engine.setProject(this.project);
+    await this.claim();
+    return this;
+  }
   // A project-only bundle is an explicitly labelled portable backup. Do not
   // accept media-bearing bundles until the controller can preserve and render
   // the complete media state. The legacy JSON controls remain available.
@@ -72,9 +80,21 @@ export class BridgeController extends ProjectController {
     try {
       const started = await host.start(async () => {
         this.recoveryBaselineKnown = false;
+        // Combined read failure is not evidence of absence. Fail closed before
+        // advertising a session, and do not consult or write legacy storage.
+        const combined = await this.combinedStore.read();
+        if (this.bridgeClosed || host.closed || this.host !== host) return;
         let stored;
-        try { stored = await this.store.read(); }
-        catch (error) { recoveryError = error; return; }
+        if (combined.token !== null) {
+          this.store = this.combinedStore;
+          this.requireRecoveryBackup = true;
+          stored = combined;
+        } else {
+          this.store = this.legacyStore;
+          this.requireRecoveryBackup = false;
+          try { stored = await this.store.read(); }
+          catch (error) { recoveryError = error; return; }
+        }
         if (this.bridgeClosed || host.closed || this.host !== host) return;
         const snapshot = stored.latest || stored.previous;
         if (snapshot) {
@@ -82,6 +102,7 @@ export class BridgeController extends ProjectController {
           this.engine.setProject(this.project);
         }
         this.snapshots = stored;
+        this.saveStatus = snapshot ? (stored.token ? 'Recovered combined checkpoint · time unavailable' : 'Recovered browser checkpoint') : 'Not yet saved';
         this.recoveryBaselineKnown = true;
       });
       if (this.bridgeClosed || host.closed || this.host !== host) return false;
@@ -92,7 +113,7 @@ export class BridgeController extends ProjectController {
     } catch (error) {
       this.writable = false;
       host.close();
-      if (!this.bridgeClosed) this.report(error.message);
+      if (!this.bridgeClosed) this.report(`Bridge recovery unavailable: ${error.message}`);
     }
     if (!this.bridgeClosed) emit(this, 'change');
     return this.writable;
@@ -104,5 +125,8 @@ export class BridgeController extends ProjectController {
     // Queued writes recheck writable and reject instead of starting after close.
     this.host?.close(this._saveQueue);
     super.close();
+    // Close the read connections only after the claim and queued writes settle.
+    if (!this._recoveryClose) this._recoveryClose = Promise.allSettled([this._claimPromise, this._saveQueue])
+      .then(() => Promise.allSettled([this.legacyStore.close(), this.combinedStore.close()]));
   }
 }

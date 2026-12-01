@@ -80,6 +80,7 @@ test('Bridge claim withholds peer handshake and writes until locked recovery com
     locks: { request: async (_name, _options, callback) => { locks++; return callback({ name: 'test lock' }); } },
   } });
   const bridge = new BridgeController(`test-${crypto.randomUUID()}`);
+  bridge.combinedStore.read = async () => ({token:null,latest:null,previous:null});
   const recovered = { ...createProject(), name: 'Authoritative recovered project' };
   let releaseRead, enteredRead;
   const entered = new Promise(resolve => { enteredRead = resolve; });
@@ -120,6 +121,7 @@ test('closing Bridge during locked recovery cannot publish or adopt the delayed 
     locks: { request: async (_name, _options, callback) => { await callback({name:'test lock'}); released = true; } },
   } });
   const bridge = new BridgeController(`test-${crypto.randomUUID()}`);
+  bridge.combinedStore.read = async () => ({token:null,latest:null,previous:null});
   const original = structuredClone(bridge.project);
   let releaseRead, enteredRead;
   const entered = new Promise(resolve => { enteredRead = resolve; });
@@ -159,6 +161,7 @@ for (const fail of [false, true]) {
       }},
     }});
     const bridge = new BridgeController('checkpoint-' + crypto.randomUUID());
+    bridge.combinedStore.read = async () => ({token:null,latest:null,previous:null});
     bridge.store.read = async () => ({latest:null,previous:null});
     let finishWrite, enterWrite, writes = 0;
     const entered = new Promise(resolve => { enterWrite = resolve; });
