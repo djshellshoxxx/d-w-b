@@ -151,11 +151,25 @@ export class ProjectController extends EventTarget {
 
   async save() { downloadProject(this.project); this.report('Project file downloaded. Keep it for portable backup.'); }
 
-  async replaceProject(project, message) {
+  // Capture the replacement context before the first asynchronous read.
+  // Comparing identity as well as revision prevents a connect/detach cycle
+  // with a coincidentally equal revision from accepting a stale operation.
+  captureReplacementGuard() {
     this.assertWritable();
+    const { project, revision, mode, host, engine, client } = this;
+    const epoch = host?.epoch;
+    return () => {
+      this.assertWritable();
+      if (this.project !== project || this.revision !== revision || this.mode !== mode ||
+          this.host !== host || this.host?.epoch !== epoch || this.engine !== engine || this.client !== client) {
+        throw new Error('The project or connection changed while saving. Please try again.');
+      }
+    };
+  }
+
+  async replaceProject(project, message) {
+    const assertCurrent = this.captureReplacementGuard();
     const validated = validateProject(project);
-    const revision = this.revision;
-    const mode = this.mode;
     const wasDirty = this.dirty;
     let backupError = null;
     try {
@@ -167,8 +181,7 @@ export class ProjectController extends EventTarget {
     }
     // Saving is asynchronous: a new local edit or lost ownership invalidates
     // the operation rather than allowing it to overwrite newer work.
-    this.assertWritable();
-    if (this.revision !== revision || this.mode !== mode) throw new Error('The project or connection changed while saving. Please try again.');
+    assertCurrent();
     this.engine.stop();
     this.rememberProject();
     this.future = [];
@@ -186,10 +199,17 @@ export class ProjectController extends EventTarget {
     } else this.report(message);
   }
 
-  async load(file) { await this.replaceProject(await readProjectFile(file), 'Project loaded. Playback is stopped.'); }
+  async load(file) {
+    const assertCurrent = this.captureReplacementGuard();
+    const project = await readProjectFile(file);
+    assertCurrent();
+    await this.replaceProject(project, 'Project loaded. Playback is stopped.');
+  }
   async newProject() { await this.replaceProject(createProject(), 'New project opened. Playback is stopped.'); }
   async restore(which = 'previous') {
+    const assertCurrent = this.captureReplacementGuard();
     const stored = await this.store.read();
+    assertCurrent();
     const target = stored[which];
     if (!target) throw new Error('No recovery snapshot is available.');
     await this.replaceProject(target.project, `Restored ${which} checkpoint. Playback is stopped.`);
@@ -209,6 +229,7 @@ export class ProjectController extends EventTarget {
   }
 
   close() {
+    this.writable = false;
     clearTimeout(this.saveTimer);
     document.removeEventListener('visibilitychange', this.onVisibility);
     this.engine.close();

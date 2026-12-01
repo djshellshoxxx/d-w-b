@@ -233,3 +233,85 @@ test('unknown standalone recovery baseline does not permit a blind overwrite', a
     assert.equal(controller.project.name, 'Local edit');
   } finally { h.close(); }
 });
+
+
+// Delay the input boundary itself rather than the later backup checkpoint.
+for (const operation of ['load', 'restore']) {
+  test('stale ' + operation + ' read cannot replace a newer edit', async () => {
+    const h = controllerForTest();
+    const {controller} = h;
+    try {
+      const incoming = {...structuredClone(controller.project), name:'Older input'};
+      let release, writes = 0;
+      const delayed = new Promise(resolve => { release = resolve; });
+      controller.checkpoint = async () => { writes++; };
+      controller.store.read = () => delayed;
+      const pending = operation === 'load'
+        ? controller.load({size:JSON.stringify(incoming).length,text:() => delayed})
+        : controller.restore();
+      const rejected = assert.rejects(pending, /changed.*try again/i);
+      await controller.dispatch({type:'project.rename',name:'Newer edit'});
+      const before = structuredClone(controller.project);
+      const revision = controller.revision;
+      const history = structuredClone(controller.history);
+      release(operation === 'load' ? JSON.stringify(incoming) : {previous:{project:incoming}});
+      await rejected;
+      assert.deepEqual(controller.project,before);
+      assert.equal(controller.revision,revision);
+      assert.deepEqual(controller.history,history);
+      assert.equal(controller.dirty,true);
+      assert.equal(writes,0);
+    } finally { h.close(); }
+  });
+}
+
+test('closed controller cannot adopt a pending project file', async () => {
+  const h = controllerForTest();
+  const {controller} = h;
+  try {
+    const original = structuredClone(controller.project);
+    let release;
+    const delayed = new Promise(resolve => { release = resolve; });
+    controller.checkpoint = async () => assert.fail('Closed controller must not write');
+    const pending = controller.load({size:100,text:() => delayed});
+    const rejected = assert.rejects(pending,/viewer/);
+    controller.close();
+    release(JSON.stringify({...original,name:'Late project'}));
+    await rejected;
+    assert.deepEqual(controller.project,original);
+    assert.equal(controller.revision,0);
+  } finally { h.close(); }
+});
+
+test('unchanged project context permits file load and recovery restore', async () => {
+  const h = controllerForTest();
+  const {controller} = h;
+  try {
+    let writes = 0;
+    controller.checkpoint = async () => { writes++; };
+    const original = structuredClone(controller.project);
+    const file = new Blob([JSON.stringify({...original,name:'Portable project'})]);
+    await controller.load(file);
+    assert.equal(controller.project.name,'Portable project');
+    controller.store.read = async () => ({previous:{project:original}});
+    await controller.restore();
+    assert.deepEqual(controller.project,original);
+    assert.equal(controller.history.length,2);
+    assert.equal(writes,4);
+  } finally { h.close(); }
+});
+
+test('replacement guard rejects same revision after owner or engine identity changes', async () => {
+  const h = controllerForTest();
+  const {controller} = h;
+  try {
+    const assertCurrent = controller.captureReplacementGuard();
+    controller.host = {publish() {}};
+    assert.throws(assertCurrent,/connection changed/);
+    const second = controller.captureReplacementGuard();
+    const engine = controller.engine;
+    controller.engine = {};
+    try { assert.throws(second,/connection changed/); }
+    finally { controller.engine = engine; }
+  } finally { h.close(); }
+});

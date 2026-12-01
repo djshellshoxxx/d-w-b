@@ -122,3 +122,8 @@ SessionHost holds the Web Lock during an optional asynchronous preparation callb
 ## DW-031 checkpoint ownership drain (candidate)
 
 A closed Bridge must not start queued recovery writes. Recheck writability at the checkpoint's actual write boundary. Immediately disconnect peers and stop audio on close, but retain the Web Lock until any already-started checkpoint and its queue settle, whether successful or rejected. Repeated close is idempotent with respect to lock release. A successor reads recovery only after the old owner releases the lock. Browser tab destruction can terminate asynchronous work; the existing IndexedDB transaction/CAS remains the persistent safety boundary. This is not a guarantee that pending autosave completes on tab exit. Apply equivalent lifecycle guards to future attachment writes before enabling shared media.
+
+
+## DW-031/DW-013 stale replacement reads (candidate)
+
+Capture the current project identity, revision, mode, host/epoch, client and engine before asynchronous file or recovery reads. Revalidate ownership and identity before replacement and again after the preceding checkpoint. Reject stale reads without new history entries or checkpoint writes; a later explicit retry is permitted. Closing the controller invalidates pending replacement operations. This guard is a prerequisite for future media file reads, not an implementation of combined persistence or audio routing.

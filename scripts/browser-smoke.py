@@ -1854,6 +1854,42 @@ def run(browser_name):
                     }
                 }"""), 'Bridge must drain an active checkpoint before a successor can recover'
                 print('Bridge checkpoint ownership drain and queued write rejection: passed', flush=True)
+                assert page.evaluate("""async () => {
+                    const {BridgeController} = await import('/src/core/bridge-controller.js');
+                    const {SessionClient} = await import('/src/core/session.js');
+                    const bridge = new BridgeController('stale-read-' + crypto.randomUUID());
+                    const client = new SessionClient('mixer', bridge.session);
+                    let release, entered;
+                    const delayed = new Promise(resolve => { release = resolve; });
+                    const boundary = new Promise(resolve => { entered = resolve; });
+                    try {
+                        if (!await bridge.claim()) return false;
+                        await client.connect();
+                        const incoming = JSON.stringify({...bridge.project,name:'Portable input'});
+                        const pending = bridge.load({
+                            size:new TextEncoder().encode(incoming).byteLength,
+                            text:() => { entered(); return delayed; }
+                        }).then(() => false, error => /changed.*try again/i.test(error.message));
+                        await boundary;
+                        await client.request('command',{type:'project.rename',name:'New peer edit'});
+                        const revision = bridge.revision;
+                        const history = JSON.stringify(bridge.history);
+                        release(incoming);
+                        if (!await pending || bridge.project.name !== 'New peer edit' ||
+                            bridge.revision !== revision || JSON.stringify(bridge.history) !== history) return false;
+                        await bridge.checkpoint();
+                        const stored = await bridge.store.read();
+                        if (stored.latest?.project.name !== 'New peer edit') return false;
+                        await bridge.load(new Blob([incoming]));
+                        return bridge.project.name === 'Portable input' && !bridge.getStats().playing &&
+                            (await bridge.store.read()).latest?.project.name === 'Portable input';
+                    } finally {
+                        release?.('');
+                        client.close();
+                        bridge.close();
+                    }
+                }"""), 'Delayed file read must not replace a newer connected edit'
+                print('Bridge stale project read rejection and portable load: passed', flush=True)
                 check_attachment(browser, origin)
                 check_piano_export(browser, origin)
                 check_tool_startup_gate(browser, origin)
