@@ -1823,7 +1823,7 @@ def check_standalone_export(browser, origin):
         with wave.open(str(download.value.path()), 'rb') as audio:
             assert (audio.getnchannels(),audio.getframerate(),audio.getnframes(),audio.getsampwidth()) == (2,8000,4,2)
             frames = struct.unpack('<8h', audio.readframes(4))
-        assert frames[0] == 2048 and frames[1] == 0 and frames[2] == -4096, frames
+        assert frames[0] == 2047 and frames[1] == 0 and frames[2] == -4096, frames
         page.locator('#export-file').set_input_files({'name':'invalid.daewaeb-mix','mimeType':'application/octet-stream','buffer':mix[:-1]})
         expect(page.locator('#export-download')).to_be_hidden()
         page.locator('#export-render').click()

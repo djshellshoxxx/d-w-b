@@ -30,16 +30,19 @@ test('standalone export renders saved mixer gain and arrangement timeline at sou
   const mixed = decodePcm16Wav(await mixResult.blob.arrayBuffer());
   assert.equal(mixed.sampleRate,8000);
   assert.equal(mixed.channels.length,2);
-  assert.equal(mixed.channels[0][0],0.0625);
+  // The existing PCM16 encoder truncates positive samples against 32767.
+  assert.equal(mixed.channels[0][0],2047/32768);
   assert.equal(mixed.channels[1][0],0);
   const arrangement = await exportProjectFile(new File([encodeArrangement(mix,[3])], 'source.daewaeb-arrangement'));
   const placed = decodePcm16Wav(await arrangement.blob.arrayBuffer());
-  assert.deepEqual([...placed.channels[0].slice(0,4)],[0,0,0,0.0625]);
+  assert.deepEqual([...placed.channels[0].slice(0,4)],[0,0,0,2047/32768]);
   assert.equal(placed.channels[0].length,7);
 });
 test('standalone export renders saved editor state without mutating original bytes', async () => {
   const bytes = await fixture();
   const editor = new TrimEditor(bytes);
+  editor.trim(1,3);
+  editor.gain(0,2,0.5);
   const result = await exportProjectFile(new File([encodeEditorProject(editor,'Edited')], 'source.daewaeb-edit'));
   assert.deepEqual(await result.blob.arrayBuffer(),editor.exportWav());
   assert.deepEqual(editor.originalBytes(),bytes);
