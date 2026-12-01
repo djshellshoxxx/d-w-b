@@ -1778,6 +1778,19 @@ def check_bridge_portable_bundle(browser, origin):
         expect(page.locator('#project-name')).to_have_value('Later project edit')
         assert not errors, errors
         print('Bridge project-only bundle UI: exact portable roundtrip, media/corruption rejection, preserved undo: passed', flush=True)
+        page.locator('#checkpoint').click()
+        expect(page.locator('#migrate-recovery')).to_be_enabled()
+        page.once('dialog', lambda dialog: dialog.dismiss())
+        page.locator('#migrate-recovery').click()
+        expect(page.locator('#migrate-recovery')).to_be_enabled()
+        page.once('dialog', lambda dialog: dialog.accept())
+        page.locator('#migrate-recovery').click()
+        expect(page.locator('#notice')).to_contain_text('Recovery migrated.')
+        expect(page.locator('#migrate-recovery')).to_be_hidden()
+        expect(page.locator('#project-name')).to_have_value('Later project edit')
+        expect(page.locator('#latest-time')).to_contain_text('time unavailable')
+        assert not errors, errors
+        print('Bridge migration UI: cancel, confirm and combined authority indicator: passed', flush=True)
     finally:
         context.close()
 
@@ -1952,6 +1965,74 @@ def run(browser_name):
                     }
                 }"""), 'Explicit reviewed migration preserves both legacy generations, blocks edits and switches live authority'
                 print('Bridge explicit reviewed migration and successor recovery: passed', flush=True)
+                assert page.evaluate("""async () => {
+                    const {BridgeController} = await import('/src/core/bridge-controller.js');
+                    const {BridgeRecoveryAuthority} = await import('/src/core/bridge-recovery-authority.js');
+                    const {BridgeCombinedStore} = await import('/src/core/bridge-combined-store.js');
+                    const {SnapshotStore} = await import('/src/core/persistence.js');
+                    const {createProject} = await import('/src/core/project.js');
+                    const {encodeBridgeBundle} = await import('/src/core/bridge-bundle.js');
+                    const session = 'migration-close-' + crypto.randomUUID();
+                    const lockName = 'daewaeb:bridge:' + session;
+                    const legacy = new SnapshotStore('bridge:' + session);
+                    const combined = new BridgeCombinedStore(session);
+                    const owner = new BridgeController(session);
+                    const successor = new BridgeController(session);
+                    const original = BridgeRecoveryAuthority.prototype.migrate;
+                    let release, entered;
+                    const boundary = new Promise(resolve => { entered = resolve; });
+                    let pending;
+                    try {
+                        const a = {...createProject(),name:'Pre-migration'};
+                        await legacy.save(a);
+                        const reviewed = await legacy.read();
+                        if (!await owner.claim()) return false;
+                        BridgeRecoveryAuthority.prototype.migrate = async function(...args) {
+                            const result = await original.apply(this,args);
+                            await new Promise(resolve => { release = resolve; entered(); });
+                            return result;
+                        };
+                        pending = owner.migrateRecovery(reviewed).then(() => false, () => true);
+                        await Promise.race([boundary, pending]);
+                        if (!release) return false;
+                        owner.close();
+                        const held = !await navigator.locks.request(lockName,{ifAvailable:true},lock => Boolean(lock));
+                        release();
+                        if (!held || !await pending || owner.store !== owner.legacyStore) return false;
+                        await navigator.locks.request(lockName, () => {});
+                        if (!await successor.claim() || successor.store !== successor.combinedStore ||
+                            successor.project.name !== a.name || JSON.stringify(await legacy.read()) !== JSON.stringify(reviewed)) return false;
+                        successor.close();
+                        await navigator.locks.request(lockName, () => {});
+                        const conflictSession = 'migration-conflict-' + crypto.randomUUID();
+                        const oldStore = new SnapshotStore('bridge:' + conflictSession);
+                        const newStore = new BridgeCombinedStore(conflictSession);
+                        const conflicted = new BridgeController(conflictSession);
+                        const recovered = new BridgeController(conflictSession);
+                        try {
+                            await oldStore.save(a);
+                            const old = await oldStore.read();
+                            if (!await conflicted.claim()) return false;
+                            const remote = {...a,name:'Competing combined authority'};
+                            const token = await newStore.initializePair(encodeBridgeBundle(remote,null));
+                            const rejected = await conflicted.migrateRecovery(old).then(() => false, () => true);
+                            await navigator.locks.request('daewaeb:bridge:' + conflictSession, () => {});
+                            return rejected && !conflicted.writable && await recovered.claim() &&
+                                recovered.project.name === remote.name && (await newStore.read()).token === token &&
+                                JSON.stringify(await oldStore.read()) === JSON.stringify(old);
+                        } finally {
+                            conflicted.close(); recovered.close();
+                            await Promise.allSettled([oldStore.close(),newStore.close()]);
+                        }
+                    } finally {
+                        release?.();
+                        if (pending) await pending;
+                        BridgeRecoveryAuthority.prototype.migrate = original;
+                        owner.close(); successor.close();
+                        await Promise.allSettled([legacy.close(),combined.close()]);
+                    }
+                }"""), 'Committed migration must survive owner close without stale adoption; competing authority must block legacy writes'
+                print('Bridge migration close-drain and competing authority refusal: passed', flush=True)
                 assert page.evaluate("""async () => {
                     const {BridgeController} = await import('/src/core/bridge-controller.js');
                     const session = 'checkpoint-' + crypto.randomUUID();
