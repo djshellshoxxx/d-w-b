@@ -5,7 +5,7 @@ import { encodeWav } from './core/synthesis.js';
 import { resumePreviewContext } from './core/media-preview.js';
 import { ArrangementRecoveryStore } from './core/arranger-recovery.js';
 import { ArrangementHistory } from './core/arrangement-history.js';
-import { timelineViewport, pcmRangePeaks } from './core/arrangement-view.js';
+import { timelineViewport, pcmRangePeaks, dragStartFrame } from './core/arrangement-view.js';
 const history=new ArrangementHistory();
 
 const $=id=>document.getElementById(id);
@@ -13,6 +13,7 @@ let mix={name:'Arrangement',masterGain:1,tracks:[]},starts=[],busy=true,dirty=fa
 const recovery=new ArrangementRecoveryStore();
 let recoveryToken=null,knownBaseline=false,saving=false,revision=0;
 let context=null,source=null,generation=0;
+let drag=null,currentView=null;
 function feedback(message){$('arr-feedback').textContent=message;}
 function controls(){
   $('arr-controls').disabled=busy;
@@ -47,6 +48,7 @@ async function checkpoint(){
   }finally{saving=false;}
 }
 function changed(){
+  cancelDrag();
   dirty=true;revision++;stop();
   feedback('Arrangement updated. Keep a portable backup.');
   void checkpoint();
@@ -64,11 +66,12 @@ async function restore(){
   finally{busy=false;render();}
 }
 function geometry(){
+  cancelDrag();
   const rate=mix.tracks[0]?.audio.sampleRate;
   const end=mix.tracks.reduce((n,t,i)=>{const [from,to]=clipBounds(t);return Math.max(n,starts[i]+to-from);},0);
   $('arr-info').textContent=rate?mix.tracks.length+' clip(s) · '+rate+' Hz · '+end+' frames · '+(end/rate).toFixed(3)+' s':'Import audio to begin.';
   const mode=$('arr-view').value,pan=$('arr-view-start');
-  const view=timelineViewport(rate||8000,end,mode,Number(pan.value));
+  const view=currentView=timelineViewport(rate||8000,end,mode,Number(pan.value));
   pan.max=String(view.maxOffsetSeconds);pan.disabled=mode==='fit'||view.maxOffsetSeconds===0;
   pan.value=String(view.start/(rate||8000));
   $('arr-view-status').textContent='Visible timeline: '+(view.start/(rate||8000)).toFixed(3)+'–'+(view.end/(rate||8000)).toFixed(3)+' s';
@@ -92,7 +95,58 @@ function waveform(track){
 }
 $('arr-view').addEventListener('change',geometry);
 $('arr-view-start').addEventListener('input',geometry);
+// A pointer gesture previews geometry only. One successful release is one edit.
+function cancelDrag(){
+  const d=drag;if(!d)return;
+  drag=null;
+  d.clip.style.left=d.left;d.clip.classList.remove('arr-dragging');
+  if(d.clip.hasPointerCapture(d.pointer))d.clip.releasePointerCapture(d.pointer);
+}
+function setClipStart(i,value){
+  if(busy||value===starts[i])return;
+  const next=starts.map((start,j)=>i===j?value:start);
+  history.record({mix,starts},{mix,starts:next});starts=next;changed();geometry();
+}
+function bindClipDrag(clip,track,input,i){
+  clip.addEventListener('pointerdown',e=>{
+    if(busy||drag||!e.isPrimary||e.button!==0||!currentView||track.clientWidth<=0)return;
+    // Preserve typed drafts: the numeric field remains the accessible alternative.
+    if(input.valueAsNumber!==starts[i])return;
+    try{clip.setPointerCapture(e.pointerId);}catch{return;}
+    e.preventDefault();
+    drag={clip,track,pointer:e.pointerId,x:e.clientX,width:track.clientWidth,view:currentView,
+      start:starts[i],max:Number(input.max),left:clip.style.left,revision};
+    clip.classList.add('arr-dragging');
+  });
+  function position(e){
+    const d=drag;
+    if(!d||d.clip!==clip||d.pointer!==e.pointerId)return null;
+    if(busy||d.revision!==revision||d.view!==currentView||d.width!==track.clientWidth){
+      cancelDrag();return null;
+    }
+    const delta=e.clientX-d.x;
+    return Math.abs(delta)<3?d.start:dragStartFrame(d.start,delta,d.width,d.view.span,d.max);
+  }
+  clip.addEventListener('pointermove',e=>{
+    const value=position(e);if(value===null)return;
+    clip.style.left=((value-drag.view.start)/drag.view.span*100)+'%';
+  });
+  clip.addEventListener('pointerup',e=>{
+    const value=position(e);if(value===null)return;
+    cancelDrag();input.value=String(value);setClipStart(i,value);
+    input.focus({preventScroll:true});
+  });
+  for(const type of ['pointercancel','lostpointercapture'])clip.addEventListener(type,e=>{
+    if(drag?.clip===clip&&drag.pointer===e.pointerId)cancelDrag();
+  });
+}
+window.addEventListener('blur',cancelDrag);
+window.addEventListener('resize',cancelDrag);
+window.addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&drag){e.preventDefault();cancelDrag();}
+});
 function render(){
+  cancelDrag();
   $('arr-lanes').replaceChildren();
   for(const [i,t] of mix.tracks.entries()){
     const row=document.createElement('section');row.className='arr-lane';
@@ -110,12 +164,10 @@ function render(){
       if(!Number.isSafeInteger(value)||value<0||value>Number(input.max)){
         input.value=String(starts[i]);feedback('Invalid start frame; previous position preserved.');return;
       }
-      if(value!==starts[i]){
-        const next=starts.map((start,j)=>i===j?value:start);
-        history.record({mix,starts},{mix,starts:next});starts=next;changed();geometry();
-      }
+      setClipStart(i,value);
     });
     label.append(input);
+    bindClipDrag(clip,track,input,i);
     const rangeField=(kind,value)=>{
       const field=document.createElement('label');field.className='field';
       field.textContent=kind==='from'?'Source first frame':'Source end frame (exclusive)';
@@ -166,7 +218,7 @@ function render(){
 async function load(input,operation,replace){
   const files=[...input.files];input.value='';if(!files.length||busy)return;
   if(replace&&dirty&&!confirm('Replace current arrangement? Save a portable backup first.'))return;
-  stop();busy=true;controls();
+  cancelDrag();stop();busy=true;controls();
   try{
     const next=await operation(files);
     history.record({mix,starts},next);
@@ -238,5 +290,5 @@ function hasDraft(){
   });
 }
 window.addEventListener('beforeunload',e=>{if(dirty||busy||hasDraft()){e.preventDefault();e.returnValue='';}});
-window.addEventListener('pagehide',stop);
+window.addEventListener('pagehide',()=>{cancelDrag();stop();});
 void restore();
