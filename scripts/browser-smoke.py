@@ -1764,10 +1764,10 @@ def run(browser_name):
                 print('Effects layout and connections: passed', flush=True)
                 page.goto(origin + '/tests/persistence-runner.html', wait_until='domcontentloaded')
                 expect(page.locator('html')).to_have_attribute('data-test-status', 'passed', timeout=30000)
-                expect(page.locator('#results li[data-result="pass"]')).to_have_count(14)
+                expect(page.locator('#results li[data-result="pass"]')).to_have_count(15)
                 if errors:
                     raise AssertionError('Unexpected uncaught page errors: ' + '; '.join(errors))
-                print(f'{browser_name} {browser.version}: 14 native IndexedDB checks passed', flush=True)
+                print(f'{browser_name} {browser.version}: 15 native IndexedDB checks passed', flush=True)
                 assert page.evaluate("""async () => {
                     const {createProject} = await import('/src/core/project.js');
                     const {encodeBridgeBundle, readBridgeBundle} = await import('/src/core/bridge-bundle.js');

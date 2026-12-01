@@ -104,6 +104,20 @@ export class SnapshotRecoveryStore {
       return token;
     });
   }
+  // Initialize both generations atomically. Never replace an existing record,
+  // even if it is corrupt. Used when adopting an explicitly reviewed legacy pair.
+  async initializePair(value, previousValue = undefined) {
+    const latest = this.snapshot(value);
+    const previous = previousValue === undefined ? null : this.snapshot(previousValue);
+    if (previous !== null && !this.keepPrevious(latest)) throw new TypeError('Previous snapshot is not permitted.');
+    const token = newToken();
+    const db = await this.database();
+    return transact(db, this.storeName, 'readwrite', this.key, (current, store) => {
+      if (current !== undefined) throw new MediaRecoveryError(this.conflictMessage, 'conflict');
+      store.put({ token, latest, previous }, this.key);
+      return token;
+    });
+  }
   async close() {
     const pending = this.pending;
     if (!pending) return;
