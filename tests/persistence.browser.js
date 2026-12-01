@@ -1,6 +1,8 @@
 import { applyCommand, createProject } from '../src/core/project.js';
 import { SnapshotStore, SNAPSHOT_DATABASE_NAME, SNAPSHOT_OBJECT_STORE } from '../src/core/persistence.js';
 
+import { BridgeCombinedStore } from '../src/core/bridge-combined-store.js';
+import { encodeBridgeBundle } from '../src/core/bridge-bundle.js';
 import { BridgeMediaStore } from '../src/core/bridge-media-store.js';
 import { bridgeMediaFixture } from './bridge-media-fixture.js';
 
@@ -40,6 +42,9 @@ export async function runPersistenceBrowserTests() {
   const attachment = new BridgeMediaStore(scope.slice(5), 'project-a');
   const attachmentPeer = new BridgeMediaStore(scope.slice(5), 'project-a');
   const isolatedAttachment = new BridgeMediaStore(scope.slice(5), 'project-b');
+  const combined = new BridgeCombinedStore(scope.slice(5));
+  const combinedPeer = new BridgeCombinedStore(scope.slice(5));
+  const isolatedCombined = new BridgeCombinedStore(scope.slice(5) + '-other');
   let attachmentToken;
   const results = [];
   const check = async (name, fn) => {
@@ -158,10 +163,63 @@ export async function runPersistenceBrowserTests() {
       equal(reopened, { token: detachedToken, bytes: null, mix: null, recoveredPrevious: false }, 'Detached snapshot must remain detached after reopen.');
       await rejects(() => attachmentPeer.save(null, attachmentToken), 'conflict');
     });
+    await check('combined Bridge snapshot atomically replaces project and media', async () => {
+      const media = await bridgeMediaFixture();
+      const bytes = encodeBridgeBundle(first, media);
+      const expected = bytes.slice(0);
+      const pending = combined.save(bytes, null);
+      new Uint8Array(bytes).fill(0);
+      const token = await pending;
+      const loaded = await combinedPeer.read();
+      assert(loaded.token === token, 'Peer must see the committed token.');
+      equal(loaded.bundle.project, first, 'Project and media must be committed together.');
+      equal(Array.from(new Uint8Array(loaded.bytes)), Array.from(new Uint8Array(expected)), 'Bundle must be byte-exact.');
+      assert((await isolatedCombined.read()).token === null, 'Other session must remain isolated.');
+      const replacement = encodeBridgeBundle(second, null);
+      await rejects(() => combinedPeer.save(replacement, null), 'conflict');
+      const next = await combined.save(replacement, token);
+      await combined.close();
+      const reopened = await combined.read();
+      assert(reopened.token === next && reopened.bundle.mediaBytes === null, 'Detached replacement must survive reopen.');
+      equal(reopened.bundle.project, second, 'Replacement project must survive reopen with no old media.');
+    });
+    await check('combined Bridge rollback and whole-snapshot fallback', async () => {
+      const before = await combined.read();
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function(value, key) {
+        const request = put.call(this, value, key);
+        if (this.name === combined.storeName && key === combined.key) this.transaction.abort();
+        return request;
+      };
+      try { await rejects(() => combined.save(encodeBridgeBundle(first, null), before.token), 'storage-failed'); }
+      finally { IDBObjectStore.prototype.put = put; }
+      const after = await combined.read();
+      assert(after.token === before.token, 'Abort must preserve token.');
+      equal(Array.from(new Uint8Array(after.bytes)), Array.from(new Uint8Array(before.bytes)), 'Abort must preserve entire bundle.');
+      const db = await combined.database();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(combined.storeName, 'readwrite');
+        tx.oncomplete = resolve; tx.onabort = () => reject(tx.error);
+        const store = tx.objectStore(combined.storeName);
+        const request = store.get(combined.key);
+        request.onsuccess = () => {
+          const record = request.result;
+          record.latest.bytes = new ArrayBuffer(1);
+          store.put(record, combined.key);
+        };
+      });
+      const fallback = await combinedPeer.read();
+      assert(fallback.recoveredPrevious && fallback.token === before.token, 'Fallback must be explicit and retain CAS token.');
+      equal(fallback.bundle.project, first, 'Fallback must recover the previous whole project.');
+      assert(fallback.bundle.mix.tracks.length === 2, 'Fallback must recover matching previous media.');
+      const repaired = await combined.save(encodeBridgeBundle(second, null), fallback.token);
+      const latest = await combined.read();
+      assert(latest.token === repaired && !latest.recoveredPrevious && latest.bundle.mediaBytes === null, 'Explicit repair must clear fallback.');
+    });
     return results;
   } finally {
     // Remove only our randomized attachment test scopes, not the database.
-    await Promise.allSettled([attachment, isolatedAttachment].map(async item => {
+    await Promise.allSettled([attachment, isolatedAttachment, combined, isolatedCombined].map(async item => {
       const db = await item.database();
       await new Promise((resolve, reject) => {
         const tx = db.transaction(item.storeName, 'readwrite');
@@ -169,7 +227,7 @@ export async function runPersistenceBrowserTests() {
         tx.objectStore(item.storeName).delete(item.key);
       });
     }));
-    await Promise.allSettled([attachment.close(), attachmentPeer.close(), isolatedAttachment.close()]);
+    await Promise.allSettled([attachment.close(), attachmentPeer.close(), isolatedAttachment.close(), combined.close(), combinedPeer.close(), isolatedCombined.close()]);
     await Promise.allSettled([store.clear(), other.clear()]);
     await Promise.allSettled([store.close(), peer.close(), other.close()]);
   }
