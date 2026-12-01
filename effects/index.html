@@ -7,37 +7,48 @@
   <header class="topbar">
     <a class="brand" id="bridge-link" href="../bridge/" target="_blank" rel="noopener"><span class="brand-mark" aria-hidden="true">dæ</span><span>dæwæb<small>DAW WEB</small></span></a>
     <nav aria-label="Workspace"><a id="bridge-nav" href="../bridge/" target="_blank" rel="noopener">Bridge ↗</a><a id="mixer-link" href="../mixer/" target="_blank" rel="noopener">Mixer ↗</a><a id="effects-link" class="nav-active" href="./">Effects rack</a></nav>
-    <span class="mode-label"><span class="status-dot" aria-hidden="true"></span> Standalone · layout preview</span>
+    <span class="mode-label"><span class="status-dot" aria-hidden="true"></span> Standalone · offline effects</span>
   </header>
   <main id="effects-main">
-    <section class="effects-title"><div><p class="eyebrow">dæwæb modular studio</p><h1>Effects rack<span>.</span></h1><p class="muted">Arrange the equipment. Follow the connections.</p></div><p class="preview-disclosure">Interface layout preview.<br><strong>Audio processing and plugin hosting are planned.</strong></p></section>
+    <section class="effects-title"><div><p class="eyebrow">dæwæb modular studio</p><h1>Effects rack<span>.</span></h1><p class="muted">Arrange the equipment. Follow the connections.</p></div><p class="preview-disclosure">Local WAV processing.<br><strong>Plugin hosting remains planned.</strong></p></section>
     <section class="rack-controller" aria-label="Rack layout controls">
       <div class="controller-name"><span class="device-number">FX / 01</span><strong>RACK CONTROL</strong><span class="controller-led" aria-hidden="true"></span></div>
       <div class="view-switch" role="group" aria-label="Rack view"><button id="front-view" aria-pressed="true">Front panels</button><button id="connections-view" aria-pressed="false">Connections</button></div>
       <div class="add-device"><label class="sr-only" for="device-type">Device type</label><select id="device-type"><option value="eq">Contour · Equalizer</option><option value="compressor">Press · Compressor</option><option value="delay">Drift · Delay</option><option value="webclap">WebCLAP · CRT host</option><option value="wam">WAM 2 · CRT host</option></select><button id="add-device" class="primary">+ Add device</button><button id="undo" disabled>↶ Undo</button></div>
     </section>
     <p id="layout-status" class="layout-status" role="status">Preparing the rack…</p>
+    <section class="panel fx-audio-panel" aria-label="Local audio processing">
+      <h2>Process local audio</h2>
+      <p>Mono/stereo PCM16 WAV, up to 60 seconds and 16 MiB. Render at the source rate and duration; effect tails beyond the input are truncated. Plugin displays do not process audio.</p>
+      <div class="fx-audio-controls"><label>Input WAV <input id="fx-file" type="file" accept=".wav,audio/wav"></label>
+      <button id="fx-render" class="button primary" disabled>Render rack</button>
+      <button id="fx-original" class="button" disabled>Original audio</button>
+      <button id="fx-processed" class="button" disabled>Processed audio</button>
+      <audio id="fx-audio" controls preload="none" aria-label="Rack audio audition"></audio>
+      <a id="fx-download" class="button" download="daewaeb-effects.wav" hidden>Download processed WAV</a></div>
+      <p id="fx-status" role="status" aria-live="polite">Select a PCM16 WAV.</p>
+    </section>
     <div class="effects-workspace">
       <section class="rack-cabinet" aria-label="Effects equipment">
         <div class="rack-rail rail-left" aria-hidden="true"></div>
         <div id="device-rack" class="device-rack"></div>
         <section id="connection-panel" class="connection-panel" hidden aria-labelledby="connections-title">
-          <header><div><p class="device-number">PATCH / 01</p><h2 id="connections-title">Rear connections</h2></div><span class="panel-caption">Layout routing preview</span></header>
+          <header><div><p class="device-number">PATCH / 01</p><h2 id="connections-title">Rear connections</h2></div><span class="panel-caption">Serial render routing</span></header>
           <p class="routing-instruction">Choose where each device sits in the serial chain. Rack position stays independent of this order.</p>
           <div class="route-terminal"><span class="jack" aria-hidden="true"></span><strong>INPUT</strong><span>Source</span></div>
           <ol id="connection-list" class="connection-list"></ol>
           <div class="route-terminal"><span class="jack" aria-hidden="true"></span><strong>OUTPUT</strong><span>Destination</span></div>
-          <p class="route-note">These connections describe the layout design. They do not process audio.</p>
+          <p class="route-note">Built-in processors run in this serial order. Unloaded plugin slots pass through.</p>
         </section>
         <div class="rack-rail rail-right" aria-hidden="true"></div>
       </section>
       <aside class="rack-notes" aria-label="Rack controls guide">
         <section class="side-unit"><span class="device-number">WORKSPACE</span><h2>Placement &amp; signal</h2><p>Drag a device header to move it, or use its up/down buttons. Its routes stay attached.</p><p>Use <strong>Connections</strong> to change the signal order. Removing a device closes the gap in this simple chain.</p><p>Undo restores the last layout or control change.</p></section>
-        <section class="side-unit connection-status"><span class="device-number">BRIDGE LINK</span><div class="mini-screen"><span class="screen-heading">CONNECTION</span><strong>NOT ATTACHED</strong><span>Standalone layout preview</span></div><p>This page has its own saved layout. Bridge audio and project state are unchanged.</p></section>
+        <section class="side-unit connection-status"><span class="device-number">BRIDGE LINK</span><div class="mini-screen"><span class="screen-heading">CONNECTION</span><strong>NOT ATTACHED</strong><span>Standalone offline effects</span></div><p>This page has its own saved layout. Bridge audio and project state are unchanged.</p></section>
         <section class="side-unit"><span class="device-number">PLUGIN DISPLAYS</span><h2>Rack-mounted CRTs</h2><p>WebCLAP and WAM 2 slots reserve a live display area for the plugin's interface.</p><p>The bezel surrounds the controls; the plugin display stays flat, readable and expandable.</p></section>
       </aside>
     </div>
-    <footer class="effects-footer"><span>dæwæb · Effects interface study</span><span id="save-indicator">Local layout</span></footer>
+    <footer class="effects-footer"><span>dæwæb · Effects rack</span><span id="save-indicator">Local layout</span></footer>
   </main>
 </div>
 <script type="module" src="../src/effects.js"></script>
