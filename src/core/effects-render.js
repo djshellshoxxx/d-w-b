@@ -45,10 +45,12 @@ function appendEffect(context, input, device, channels) {
     const wet = gain(context, p.mix);
     const delay = context.createDelay(1.2);
     delay.delayTime.value = p.time / 1000;
-    const feedback = gain(context, p.feedback);
     input.connect(dry).connect(output);
     input.connect(delay);
-    delay.connect(feedback).connect(delay);
+    if (p.feedback > 0) {
+      const feedback = gain(context, p.feedback);
+      delay.connect(feedback).connect(delay);
+    }
     // Width zero sums the wet stereo channels equally; width one retains
     // their original separation. Mono has no stereo width to change.
     if (channels === 2 && p.width !== 1) {

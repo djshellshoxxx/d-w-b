@@ -17,15 +17,15 @@
       <div class="add-device"><label class="sr-only" for="device-type">Device type</label><select id="device-type"><option value="eq">Contour · Equalizer</option><option value="compressor">Press · Compressor</option><option value="delay">Drift · Delay</option><option value="webclap">WebCLAP · CRT host</option><option value="wam">WAM 2 · CRT host</option></select><button id="add-device" class="primary">+ Add device</button><button id="undo" disabled>↶ Undo</button></div>
     </section>
     <p id="layout-status" class="layout-status" role="status">Preparing the rack…</p>
-    <section class="panel" aria-label="Local audio processing" style="padding:1rem;margin-block:1rem">
+    <section class="panel fx-audio-panel" aria-label="Local audio processing">
       <h2>Process local audio</h2>
       <p>Mono/stereo PCM16 WAV, up to 60 seconds and 16 MiB. Render at the source rate and duration; effect tails beyond the input are truncated. Plugin displays do not process audio.</p>
-      <label>Input WAV <input id="fx-file" type="file" accept=".wav,audio/wav"></label>
+      <div class="fx-audio-controls"><label>Input WAV <input id="fx-file" type="file" accept=".wav,audio/wav"></label>
       <button id="fx-render" class="button primary" disabled>Render rack</button>
       <button id="fx-original" class="button" disabled>Original audio</button>
       <button id="fx-processed" class="button" disabled>Processed audio</button>
       <audio id="fx-audio" controls preload="none" aria-label="Rack audio audition"></audio>
-      <a id="fx-download" class="button" download="daewaeb-effects.wav" hidden>Download processed WAV</a>
+      <a id="fx-download" class="button" download="daewaeb-effects.wav" hidden>Download processed WAV</a></div>
       <p id="fx-status" role="status" aria-live="polite">Select a PCM16 WAV.</p>
     </section>
     <div class="effects-workspace">
