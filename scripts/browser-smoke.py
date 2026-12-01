@@ -1912,6 +1912,48 @@ def run(browser_name):
                 print('Bridge live combined project-only recovery and media refusal: passed', flush=True)
                 assert page.evaluate("""async () => {
                     const {BridgeController} = await import('/src/core/bridge-controller.js');
+                    const {BridgeCombinedStore} = await import('/src/core/bridge-combined-store.js');
+                    const {SnapshotStore} = await import('/src/core/persistence.js');
+                    const {createProject} = await import('/src/core/project.js');
+                    const session = 'migration-' + crypto.randomUUID();
+                    const legacy = new SnapshotStore('bridge:' + session);
+                    const combined = new BridgeCombinedStore(session);
+                    const owner = new BridgeController(session);
+                    const successor = new BridgeController(session);
+                    try {
+                        const a = {...createProject(), name:'Migration previous'};
+                        const b = {...a, name:'Migration latest'};
+                        await legacy.save(a);
+                        await legacy.save(b);
+                        const reviewed = await legacy.read();
+                        if (!await owner.claim() || !owner.canMigrateRecovery()) return false;
+                        const stale = structuredClone(reviewed);
+                        stale.latest.project.name = 'Wrong review';
+                        if (!await owner.migrateRecovery(stale).then(() => false, () => true) ||
+                            (await combined.read()).token !== null) return false;
+                        const operation = owner.migrateRecovery(reviewed);
+                        const blocked = await owner.dispatch({type:'project.rename',name:'Must not edit during migration'})
+                            .then(() => false, () => true);
+                        await operation;
+                        const migrated = await combined.readPair();
+                        if (!blocked || owner.store !== owner.combinedStore || owner.canMigrateRecovery() ||
+                            migrated.latest.bundle.project.name !== b.name || migrated.previous.bundle.project.name !== a.name ||
+                            JSON.stringify(await legacy.read()) !== JSON.stringify(reviewed)) return false;
+                        await owner.dispatch({type:'project.rename',name:'After migration'});
+                        await owner.checkpoint();
+                        owner.close();
+                        await navigator.locks.request('daewaeb:bridge:' + session, () => {});
+                        return await successor.claim() && successor.project.name === 'After migration' &&
+                            successor.snapshots.previous.project.name === b.name &&
+                            JSON.stringify(await legacy.read()) === JSON.stringify(reviewed);
+                    } finally {
+                        owner.close(); successor.close();
+                        await Promise.allSettled([legacy.close(),combined.close()]);
+                    }
+                }"""), 'Explicit reviewed migration preserves both legacy generations, blocks edits and switches live authority'
+                print('Bridge explicit reviewed migration and successor recovery: passed', flush=True)
+                assert page.evaluate("""async () => {
+                    const {BridgeController} = await import('/src/core/bridge-controller.js');
                     const session = 'checkpoint-' + crypto.randomUUID();
                     const owner = new BridgeController(session);
                     const successor = new BridgeController(session);

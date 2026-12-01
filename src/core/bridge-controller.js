@@ -3,6 +3,7 @@ import { encodeBridgeBundle, readBridgeBundle } from './bridge-bundle.js';
 import { validateProject } from './project.js';
 import { SessionHost, safeSession } from './session.js';
 import { BridgeProjectRecoveryStore } from './bridge-project-recovery.js';
+import { BridgeRecoveryAuthority } from './bridge-recovery-authority.js';
 
 const emit = (target, type) => target.dispatchEvent(new Event(type));
 
@@ -14,6 +15,7 @@ export class BridgeController extends ProjectController {
     this.mode = 'bridge';
     this.writable = false;
     this.bridgeClosed = false;
+    this.migrating = false;
     // Recovery must not overwrite an unread or externally changed snapshot.
     this.guardRecovery = true;
     this.legacyStore = this.store;
@@ -45,6 +47,77 @@ export class BridgeController extends ProjectController {
     await this.replaceProject(bundle.project, 'Project-only bundle loaded. Playback is stopped.');
   }
 
+  assertWritable() {
+    super.assertWritable();
+    if (this.migrating) throw new Error('Recovery migration is in progress. Retry after it finishes.');
+  }
+
+  canMigrateRecovery() {
+    return Boolean(this.writable && this.host?.active && !this.bridgeClosed && !this.migrating &&
+      this.recoveryBaselineKnown && this.store === this.legacyStore && !this.dirty &&
+      this.snapshots.latest && JSON.stringify(this.project) === JSON.stringify(this.snapshots.latest.project));
+  }
+
+  // Review the exact saved pair, not unsaved edits. Reserve the transition
+  // synchronously and include it in the ownership-drained checkpoint queue.
+  async migrateRecovery(reviewed) {
+    this.assertWritable();
+    if (!this.canMigrateRecovery() || JSON.stringify(reviewed) !== JSON.stringify(this.snapshots))
+      throw new Error('Save a checkpoint and review the current legacy recovery pair before migration.');
+    const expected = structuredClone(reviewed);
+    const { host, revision, project } = this;
+    const epoch = host.epoch;
+    const preceding = this._saveQueue;
+    const assertOwner = () => {
+      if (!this.writable || this.bridgeClosed || this.host !== host || !host.active || host.epoch !== epoch ||
+          this.revision !== revision || this.project !== project || this.dirty ||
+          this.store !== this.legacyStore || JSON.stringify(this.snapshots) !== JSON.stringify(expected))
+        throw new Error('Bridge ownership or recovery changed during migration. Review the current checkpoints.');
+    };
+    this.migrating = true;
+    const operation = Promise.resolve().then(async () => {
+      const authority = new BridgeRecoveryAuthority(this.session);
+      try {
+        await preceding;
+        assertOwner();
+        clearTimeout(this.saveTimer);
+        this.saveTimer = null;
+        this.engine.stop();
+        host.publish();
+        const committed = await authority.migrate({ kind: 'legacy', snapshots: expected, requiresReview: false }, assertOwner);
+        assertOwner();
+        this.store = this.combinedStore;
+        this.requireRecoveryBackup = true;
+        this.snapshots = {
+          token: committed.token,
+          latest: { project: committed.bundle.project, savedAt: null },
+          previous: expected.previous ? { project: expected.previous.project, savedAt: null } : null,
+        };
+        // Invalidate reads and peer edits started against the old authority.
+        this.revision++;
+        this.saveStatus = 'Migrated combined checkpoint · time unavailable';
+        this.report('Recovery migrated. Legacy checkpoints preserved; playback stopped.');
+        host.publish();
+      } catch (error) {
+        // A failed initialization may mean a competing combined record now
+        // exists. Do not resume legacy writes without a new locked inspection.
+        if (!this.bridgeClosed && this.host === host) {
+          this.writable = false;
+          host.close(this._saveQueue);
+          this.report('Migration not adopted. Claim control to inspect recovery again.');
+        }
+        throw error;
+      } finally {
+        await authority.close().catch(() => {});
+        this.migrating = false;
+        if (!this.bridgeClosed) emit(this, 'change');
+      }
+    });
+    this._saveQueue = operation;
+    emit(this, 'change');
+    return operation;
+  }
+
   async handleAction(action, payload) {
     if (action === 'play') {
       if (this.getStats().state !== 'running') throw new Error('Press Play in the Bridge once to enable its audio output.');
@@ -59,7 +132,7 @@ export class BridgeController extends ProjectController {
     } else throw new Error('Unknown session action.');
   }
   async claim() {
-    if (this.bridgeClosed) return false;
+    if (this.bridgeClosed || this.migrating) return false;
     if (this._claimPromise) return this._claimPromise;
     if (this.host?.active && this.writable) return true;
     this.writable = false;
