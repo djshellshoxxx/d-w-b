@@ -1,0 +1,46 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { exportProjectFile, exportFilename } from '../src/core/export-project.js';
+import { encodeWav } from '../src/core/synthesis.js';
+import { encodeMediaMix } from '../src/core/media-mix.js';
+import { encodeArrangement } from '../src/core/arrangement.js';
+import { encodeEditorProject } from '../src/core/editor-project.js';
+import { TrimEditor } from '../src/core/trim-editor.js';
+import { decodePcm16Wav } from '../src/core/media.js';
+
+async function fixture() {
+  const channel = new Float32Array([0.25, -0.5, 0.125, 0]);
+  const bytes = await encodeWav({numberOfChannels:1,sampleRate:8000,length:4,getChannelData:()=>channel}).arrayBuffer();
+  return bytes;
+}
+test('standalone export validates and preserves exact WAV bytes; invalid formats do not read data', async () => {
+  const bytes = await fixture();
+  const result = await exportProjectFile(new File([bytes], 'source.WAV'));
+  assert.equal(result.kind, 'PCM16 WAV copy');
+  assert.deepEqual(await result.blob.arrayBuffer(), bytes);
+  await assert.rejects(exportProjectFile(new File(['bad'], 'source.wav')), /WAV|size/);
+  await assert.rejects(exportProjectFile({name:'huge.wav',size:99e6,arrayBuffer(){assert.fail('read oversized file');}}), /size/);
+  await assert.rejects(exportProjectFile({name:'foreign.flp',arrayBuffer(){assert.fail('read unsupported file');}}), /Unsupported/);
+  assert.equal(exportFilename('../'), 'daewaeb-export.wav');
+});
+test('standalone export renders saved mixer gain and arrangement timeline at source rate', async () => {
+  const bytes = await fixture();
+  const mix = { name:'Fixture', masterGain:0.5, tracks:[{id:'one',name:'one',gain:0.5,pan:-1,mute:false,solo:false,bytes,audio:decodePcm16Wav(bytes)}] };
+  const mixResult = await exportProjectFile(new File([encodeMediaMix(mix)], 'source.daewaeb-mix'));
+  const mixed = decodePcm16Wav(await mixResult.blob.arrayBuffer());
+  assert.equal(mixed.sampleRate,8000);
+  assert.equal(mixed.channels.length,2);
+  assert.equal(mixed.channels[0][0],0.0625);
+  assert.equal(mixed.channels[1][0],0);
+  const arrangement = await exportProjectFile(new File([encodeArrangement(mix,[3])], 'source.daewaeb-arrangement'));
+  const placed = decodePcm16Wav(await arrangement.blob.arrayBuffer());
+  assert.deepEqual([...placed.channels[0].slice(0,4)],[0,0,0,0.0625]);
+  assert.equal(placed.channels[0].length,7);
+});
+test('standalone export renders saved editor state without mutating original bytes', async () => {
+  const bytes = await fixture();
+  const editor = new TrimEditor(bytes);
+  const result = await exportProjectFile(new File([encodeEditorProject(editor,'Edited')], 'source.daewaeb-edit'));
+  assert.deepEqual(await result.blob.arrayBuffer(),editor.exportWav());
+  assert.deepEqual(editor.originalBytes(),bytes);
+});
