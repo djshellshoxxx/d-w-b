@@ -72,7 +72,9 @@ export class BridgeCombinedStore extends SnapshotRecoveryStore {
         return snapshot;
       },
       sameSnapshot: (a, b) => {
-        if (!projectOnly || a.bytes.byteLength !== b.bytes.byteLength) return false;
+        // An identical whole bundle must not replace the previous distinct
+        // recovery generation, whether or not it contains audio media.
+        if (a.bytes.byteLength !== b.bytes.byteLength) return false;
         const right = new Uint8Array(b.bytes);
         return new Uint8Array(a.bytes).every((byte, i) => byte === right[i]);
       },
