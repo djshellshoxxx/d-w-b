@@ -251,6 +251,7 @@ bindButton('undo', () => controller.undo());
 bindButton('redo', () => controller.redo());
 bindButton('new', () => controller.newProject(), true);
 bindButton('save', () => controller.save());
+bindButton('save-bundle', () => controller.saveBundle());
 bindButton('checkpoint', () => controller.checkpoint());
 bindButton('restore', () => controller.restore('previous'), true);
 bindButton('export-wav', () => controller.exportWav());
@@ -274,6 +275,12 @@ $('project-file').addEventListener('change', () => {
   const file = $('project-file').files?.[0];
   $('project-file').value = '';
   if (file) perform(() => controller.load(file), $('open'), true);
+});
+$('open-bundle').addEventListener('click', () => $('bundle-file').click());
+$('bundle-file').addEventListener('change', () => {
+  const file = $('bundle-file').files?.[0];
+  $('bundle-file').value = '';
+  if (file) perform(() => controller.loadBundle(file), $('open-bundle'), true);
 });
 $('clear-midi').addEventListener('click', () => {
   midiEntries = []; midiTimes = []; midiTotal = 0;

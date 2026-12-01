@@ -1733,6 +1733,55 @@ def check_arranger(browser, origin):
     finally:
         context.close()
 
+def check_bridge_portable_bundle(browser, origin):
+    """Exercise actual Bridge project-only download/open and fail-closed media handling."""
+    context = browser.new_context(accept_downloads=True)
+    try:
+        errors = []
+        page = context.new_page()
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        page.goto(origin + '/bridge/?session=portable-bundle', wait_until='domcontentloaded')
+        expect(page.locator('#owner-label')).to_have_text('Session owner', timeout=15000)
+        page.locator('#project-name').fill('Portable bundle fixture')
+        page.locator('#project-name').press('Tab')
+        with page.expect_download() as saved:
+            page.locator('#save-bundle').click()
+        assert saved.value.suggested_filename.endswith('.daewaeb-bridge')
+        original = saved.value.path().read_bytes()
+        assert original.startswith(b'DWBRG001')
+        assert struct.unpack_from('<I', original, 12)[0] == 0
+        page.locator('#project-name').fill('Later project edit')
+        page.locator('#project-name').press('Tab')
+        page.locator('#bundle-file').set_input_files({
+            'name':'backup.daewaeb-bridge', 'mimeType':'application/octet-stream', 'buffer':original})
+        expect(page.locator('#notice')).to_contain_text('Project-only bundle loaded.')
+        expect(page.locator('#project-name')).to_have_value('Portable bundle fixture')
+        with page.expect_download() as reopened:
+            page.locator('#save-bundle').click()
+        assert reopened.value.path().read_bytes() == original
+        # Real nested media fixture, not an invalid empty media section.
+        media = bytes(page.evaluate("""async () => {
+            const {createProject} = await import('/src/core/project.js');
+            const {encodeBridgeBundle} = await import('/src/core/bridge-bundle.js');
+            const {bridgeMediaFixture} = await import('/tests/bridge-media-fixture.js');
+            return Array.from(new Uint8Array(encodeBridgeBundle(createProject(), await bridgeMediaFixture())));
+        }"""))
+        for invalid, message in [(media, 'contains audio media'), (original[:-1], 'Invalid Bridge bundle')]:
+            page.locator('#bundle-file').set_input_files({
+                'name':'unsupported.daewaeb-bridge', 'mimeType':'application/octet-stream', 'buffer':invalid})
+            expect(page.locator('#notice')).to_contain_text(message)
+            expect(page.locator('#project-name')).to_have_value('Portable bundle fixture')
+        with page.expect_download() as preserved:
+            page.locator('#save-bundle').click()
+        assert preserved.value.path().read_bytes() == original
+        page.locator('#undo').click()
+        expect(page.locator('#project-name')).to_have_value('Later project edit')
+        assert not errors, errors
+        print('Bridge project-only bundle UI: exact portable roundtrip, media/corruption rejection, preserved undo: passed', flush=True)
+    finally:
+        context.close()
+
+
 def run(browser_name):
     child, lines = serve()
     try:
@@ -1890,6 +1939,7 @@ def run(browser_name):
                     }
                 }"""), 'Delayed file read must not replace a newer connected edit'
                 print('Bridge stale project read rejection and portable load: passed', flush=True)
+                check_bridge_portable_bundle(browser, origin)
                 check_attachment(browser, origin)
                 check_piano_export(browser, origin)
                 check_tool_startup_gate(browser, origin)
