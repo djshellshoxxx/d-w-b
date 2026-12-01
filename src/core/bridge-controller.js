@@ -5,6 +5,7 @@ import { SessionHost, safeSession } from './session.js';
 import { BridgeProjectRecoveryStore } from './bridge-project-recovery.js';
 import { BridgeRecoveryAuthority } from './bridge-recovery-authority.js';
 import { BridgeCombinedStore } from './bridge-combined-store.js';
+import { renderBridgeBundleWav } from './engine.js';
 
 const emit = (target, type) => target.dispatchEvent(new Event(type));
 
@@ -47,6 +48,17 @@ export class BridgeController extends ProjectController {
     if (bundle.mediaBytes !== null)
       throw new Error('This bundle contains audio media. Media-bearing Bridge projects are not supported yet; the current project and original file are unchanged.');
     await this.replaceProject(bundle.project, 'Project-only bundle loaded. Playback is stopped.');
+  }
+
+  // Rendering a selected local file needs no session ownership: it never
+  // touches live transport, peer messages, recovery, or current project state.
+  async exportBundleWav(file) {
+    if (this.bridgeClosed) throw new Error('Bridge is closed.');
+    const { name, blob } = await renderBridgeBundleWav(file);
+    if (this.bridgeClosed) throw new Error('Bridge closed before bundle export completed.');
+    const safe = name.replace(/[^\p{L}\p{N}_-]+/gu, '-').slice(0, 60) || 'daewaeb';
+    downloadBlob(blob, safe + '-bundle-mix.wav');
+    this.report('Bundle WAV exported. Current project and recovery are unchanged.');
   }
 
   assertWritable() {

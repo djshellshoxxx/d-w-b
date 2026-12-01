@@ -28,6 +28,7 @@ function availability() {
   document.querySelectorAll('[data-edit]').forEach(element => { element.disabled = !editable || pending.has(element); });
   for (const id of ['save', 'export-wav']) $(id).disabled = !ready || !controller?.writable || pending.has($(id));
   $('claim').disabled = !ready || controller?.migrating || pending.has($('claim'));
+  $('render-bundle').disabled = !ready || pending.has($('render-bundle'));
   for (const which of ['latest', 'previous']) {
     const button = $(`rescue-${which}`);
     button.hidden = !ready || !controller?.hasRecoveryBackup(which);
@@ -304,6 +305,12 @@ $('bundle-file').addEventListener('change', () => {
   const file = $('bundle-file').files?.[0];
   $('bundle-file').value = '';
   if (file) perform(() => controller.loadBundle(file), $('open-bundle'), true);
+});
+$('render-bundle').addEventListener('click', () => $('render-bundle-file').click());
+$('render-bundle-file').addEventListener('change', () => {
+  const file = $('render-bundle-file').files?.[0];
+  $('render-bundle-file').value = '';
+  if (file) perform(() => controller.exportBundleWav(file), $('render-bundle'));
 });
 $('clear-midi').addEventListener('click', () => {
   midiEntries = []; midiTimes = []; midiTotal = 0;

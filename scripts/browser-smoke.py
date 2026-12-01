@@ -1837,6 +1837,58 @@ def check_bridge_recovery_rescue(browser, origin):
             try { return (await store.read()).token === token; }
             finally { await store.close(); }
         }""", fixture['token'])
+
+        # Explicit offline render of a different portable file while ownership
+        # remains blocked. A five-second 8kHz fixture outlasts the composition;
+        # assert real resampled samples, master/track gain, pan, mute/solo and
+        # a built-in note in the same output (not a mocked audio graph).
+        bundle = bytes(page.evaluate("""async () => {
+            const {createProject} = await import('/src/core/project.js');
+            const {encodeBridgeBundle} = await import('/src/core/bridge-bundle.js');
+            const {encodeMediaMix} = await import('/src/core/media-mix.js');
+            const {encodeWav} = await import('/src/core/synthesis.js');
+            const p = createProject();
+            p.name = 'Combined render fixture';
+            p.transport.bpm = 120; p.transport.metronome = true;
+            p.master.gain = 0.5; p.drums = [];
+            p.notes = [{id:'fixture-note',beat:4,pitch:69,duration:0.5,velocity:0.8}];
+            p.tracks.forEach(t => {t.mute=false;t.solo=false;t.pan=0;});
+            const pcm = new Float32Array(40000).fill(0.5);
+            const bytes = await encodeWav({numberOfChannels:1,sampleRate:8000,
+                length:pcm.length,getChannelData:()=>pcm}).arrayBuffer();
+            const track = (id,pan,mute,solo) => ({id,name:id,gain:0.5,pan,mute,solo,bytes});
+            const mix = encodeMediaMix({name:'Combined',masterGain:0.5,tracks:[
+                track('left',-1,false,true),track('muted',1,true,true),track('not-solo',1,false,false)]});
+            return Array.from(new Uint8Array(encodeBridgeBundle(p,mix)));
+        }"""))
+        expect(page.locator('#render-bundle')).to_be_enabled()
+        with page.expect_download(timeout=20000) as wav:
+            page.locator('#render-bundle-file').set_input_files({
+                'name':'render.daewaeb-bridge','mimeType':'application/octet-stream','buffer':bundle})
+        assert wav.value.suggested_filename.endswith('-bundle-mix.wav')
+        with wave.open(str(wav.value.path()), 'rb') as audio:
+            assert audio.getnchannels() == 2 and audio.getsampwidth() == 2
+            assert audio.getframerate() == 44100 and audio.getnframes() == 220500
+            frames = audio.readframes(audio.getnframes())
+        def sample(second, channel):
+            return struct.unpack_from('<h', frames, (int(second * 44100) * 2 + channel) * 2)[0] / 32768
+        for second in (0.2, 4.8):
+            assert 0.060 < sample(second,0) < 0.065, sample(second,0)
+            assert abs(sample(second,1)) < 0.001, sample(second,1)
+        assert max(abs(sample(2.05 + n / 44100,1)) for n in range(4000)) > 0.01
+        expect(page.locator('#notice')).to_contain_text('Current project and recovery are unchanged')
+        expect(page.locator('#owner-label')).to_have_text('Session unavailable')
+        expect(page.locator('#save-bundle')).to_be_disabled()
+        page.locator('#render-bundle-file').set_input_files({
+            'name':'invalid.daewaeb-bridge','mimeType':'application/octet-stream','buffer':bundle[:-1]})
+        expect(page.locator('#notice')).to_contain_text('Invalid Bridge bundle')
+        print('Bridge bundle offline render: real mixed WAV, resampling, gains, pan, solo/mute, full duration, no adoption: passed', flush=True)
+        assert page.evaluate("""async token => {
+            const {BridgeCombinedStore} = await import('/src/core/bridge-combined-store.js');
+            const store = new BridgeCombinedStore('rescue-media');
+            try { return (await store.read()).token === token; }
+            finally { await store.close(); }
+        }""", fixture['token'])
         # Holding the same lock means a new claim cannot inspect the record;
         # it must clear the older rescue controls instead of presenting them.
         page.evaluate("""() => new Promise(resolve => {
