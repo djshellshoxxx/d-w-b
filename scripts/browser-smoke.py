@@ -1802,7 +1802,11 @@ def check_bridge_recovery_rescue(browser, origin):
         page = context.new_page()
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))
-        page.goto(origin + '/', wait_until='domcontentloaded')
+        # The site root meta-refreshes into Bridge, which can interrupt the
+        # asynchronous fixture import/IndexedDB transaction. Seed from a stable
+        # same-origin standalone page before opening the target Bridge session.
+        page.goto(origin + '/effects/', wait_until='domcontentloaded')
+        expect(page.locator('#effects-main')).to_be_visible()
         fixture = page.evaluate("""async () => {
             const {BridgeCombinedStore} = await import('/src/core/bridge-combined-store.js');
             const {encodeBridgeBundle} = await import('/src/core/bridge-bundle.js');
