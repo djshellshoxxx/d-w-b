@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Instruments · dæwæb</title><link rel="stylesheet" href="../src/styles.css"><link rel="stylesheet" href="../src/tools.css"></head>
+<body data-tool="instruments"><div class="tool-shell"><header class="tool-topbar"><a class="brand" href="../bridge/">dæwæb</a><nav aria-label="Tools"><a href="../bridge/">Bridge</a><a href="../piano-roll/">Piano roll</a><a href="../export/">Export</a></nav></header>
+<main class="tool-rack"><div class="tool-heading"><div><div class="rack-engraving">IN–01 / BUILT-IN SYNTH</div><h1>Instrument rack</h1><p>Audition and shape the built-in synthesizer independently of any Bridge session.</p></div></div>
+<section class="panel transport-panel"><fieldset id="instrument-controls" disabled class="tool-projectbar"><legend>Sound controls</legend>
+<label class="field">Waveform<select id="instrument-waveform"><option>sine</option><option>triangle</option><option>sawtooth</option><option>square</option></select></label>
+<label class="field">Attack (s)<input id="instrument-attack" type="number" min="0.005" max="1" step="0.001"></label>
+<label class="field">Release (s)<input id="instrument-release" type="number" min="0.05" max="2" step="0.01"></label>
+<label class="field">Cutoff (Hz)<input id="instrument-cutoff" type="number" min="200" max="18000" step="1"></label>
+<button type="button" class="button" id="instrument-reset">Reset sound</button>
+</fieldset></section>
+<section class="panel transport-panel"><fieldset id="instrument-audition" disabled class="tool-projectbar"><legend>Audition keyboard · C4–C5</legend>
+<div id="instrument-keys" role="group" aria-label="Audition notes" class="tool-projectbar"></div>
+<button type="button" class="button" id="instrument-stop">Stop sound</button>
+<label class="field">Output peak <meter id="instrument-peak" min="0" max="1" value="0"></meter></label>
+</fieldset></section>
+<section class="panel transport-panel"><fieldset id="instrument-presets" disabled class="tool-projectbar"><legend>Local preset files</legend>
+<button type="button" class="button primary" id="instrument-save">Save preset</button>
+<label class="field">Open preset<input type="file" id="instrument-file" accept=".daewaeb-instrument,application/json"></label>
+<p id="instrument-status" role="status" aria-live="polite">Preparing instrument…</p>
+</fieldset></section>
+<p>Notes play for one second with the selected release. A new note stops the previous audition. Files contain sound settings only; no uploads, plugin hosting, MIDI hardware, or automatic playback.</p>
+</main></div><noscript>JavaScript is required to audition the instrument.</noscript><script type="module" src="../src/instruments.js"></script></body></html>

@@ -1795,6 +1795,42 @@ def check_bridge_portable_bundle(browser, origin):
         context.close()
 
 
+def check_standalone_instruments(browser, origin):
+    context = browser.new_context(accept_downloads=True)
+    try:
+        context.add_init_script("""Object.defineProperty(globalThis, 'indexedDB', {
+            configurable: true, get() { throw new Error('Instrument must not use recovery storage'); }
+        });""")
+        page = context.new_page()
+        page.goto(origin + '/instruments/')
+        expect(page.locator('#instrument-file')).to_be_enabled()
+        page.locator('#instrument-waveform').select_option('square')
+        page.locator('#instrument-cutoff').fill('3200')
+        page.locator('#instrument-cutoff').press('Tab')
+        with page.expect_download() as download:
+            page.locator('#instrument-save').click()
+        saved = download.value.path().read_bytes()
+        preset = json.loads(saved)
+        assert preset['instrument']['waveform'] == 'square' and preset['instrument']['cutoff'] == 3200
+        page.locator('#instrument-reset').click()
+        expect(page.locator('#instrument-waveform')).to_have_value('triangle')
+        page.locator('#instrument-file').set_input_files({'name':'sound.daewaeb-instrument','mimeType':'application/json','buffer':saved})
+        expect(page.locator('#instrument-waveform')).to_have_value('square')
+        expect(page.locator('#instrument-cutoff')).to_have_value('3200')
+        page.locator('#instrument-file').set_input_files({'name':'bad.daewaeb-instrument','mimeType':'application/json','buffer':b'{}'})
+        expect(page.locator('#instrument-status')).to_contain_text('Preset rejected')
+        expect(page.locator('#instrument-waveform')).to_have_value('square')
+        page.get_by_role('button', name='C4', exact=True).click()
+        expect(page.locator('#instrument-status')).to_have_text('Audition: C4')
+        page.wait_for_function("document.querySelector('#instrument-peak').value > 0", timeout=10000)
+        page.locator('#instrument-stop').click()
+        expect(page.locator('#instrument-status')).to_have_text('Sound stopped.')
+        page.wait_for_function("document.querySelector('#instrument-peak').value === 0", timeout=10000)
+        print('Standalone instruments: preset roundtrip, invalid preset rejection, native audio peak and stop: passed', flush=True)
+    finally:
+        context.close()
+
+
 def check_standalone_export(browser, origin):
     """Render actual source files with no Bridge owner or storage requirement."""
     context = browser.new_context(accept_downloads=True)
@@ -2265,6 +2301,7 @@ def run(browser_name):
                 check_bridge_portable_bundle(browser, origin)
                 check_bridge_recovery_rescue(browser, origin)
                 check_standalone_export(browser, origin)
+                check_standalone_instruments(browser, origin)
                 check_attachment(browser, origin)
                 check_piano_export(browser, origin)
                 check_tool_startup_gate(browser, origin)

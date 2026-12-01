@@ -31,6 +31,7 @@ def check_package(parent):
         ('effects/', 'effects/', '#layout-status', None),
         ('arranger/', 'arranger/', '#arr-import', None),
         ('export/', 'export/', '#export-file', None),
+        ('instruments/', 'instruments/', '#instrument-file', None),
     ]
     if (site / 'recorder/index.html').is_file():
         routes.append(('recorder/', 'recorder/', '#rec-start', None))
@@ -63,7 +64,7 @@ def check_package(parent):
                         locator = page.locator(selector)
                         if label is not None:
                             expect(locator).to_have_text(label, timeout=15000)
-                        elif selector in ('#editor-file', '#media-import', '#arr-import', '#export-file'):
+                        elif selector in ('#editor-file', '#media-import', '#arr-import', '#export-file', '#instrument-file'):
                             expect(locator).to_be_enabled(timeout=15000)
                         elif selector == '#rec-start':
                             expect(locator).to_be_enabled(timeout=15000)
