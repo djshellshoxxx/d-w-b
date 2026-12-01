@@ -108,3 +108,7 @@ validate the live session lock, epoch and project revision, block transport
 during replacement, and acknowledge only the committed state. Portable backup
 and combined-project save/open must be specified before enabling actual playback.
 Keep binary packages out of v1 snapshots and messages.
+
+## DW-013 portable Bridge bundle (codec candidate)
+
+`DWBRG001` is a local binary envelope, not a session message. Eight ASCII magic bytes, then two little-endian uint32 lengths (project UTF-8 JSON and media package), then exactly those payloads. Project length 1–512 KiB; media length zero (explicit absence) or a validated DWMIX001 within its existing limit. No trailing bytes, external references, session IDs, owner epochs or storage tokens. Original media bytes are copied and preserved without re-encoding. Unknown format/version, malformed UTF-8, invalid project, invalid nested mix and out-of-bounds lengths reject before adoption. `encodeBridgeBundle(project, mediaBytesOrNull)`, `decodeBridgeBundle(bytes)` and `readBridgeBundle(file)` are pure/local helpers; decoding returns {project, mediaBytes, mix}. Existing JSON project files and standalone mixes remain unchanged. No live adoption, combined recovery, UI, playback, or routing is enabled by this codec. Future combined save/open must use explicit owner-controlled atomic replacement with transport stopped; no implicit playback or fallback attachment activation.
