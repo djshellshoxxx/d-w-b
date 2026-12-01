@@ -159,6 +159,7 @@ function render(){
     const [from,to]=clipBounds(t);
     input.max=String(t.audio.sampleRate*MEDIA_LIMITS.maxSeconds-(to-from));input.value=String(starts[i]);input.id='arr-start-'+i;
     input.setAttribute('aria-label','Start frame for '+t.name);
+    input.setAttribute('aria-describedby','arr-position-help');
     input.addEventListener('change',()=>{
       const value=input.valueAsNumber;
       if(!Number.isSafeInteger(value)||value<0||value>Number(input.max)){
