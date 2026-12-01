@@ -88,3 +88,23 @@ No native/WAM plugins, external media, hardware MIDI, multiuser sync or worklet
 clock in this slice. Save covers notes, drum patterns, mix, transport and settings.
 An interrupted owner requires explicit user playback resume; recovery cannot
 reconstruct unsaved media or restore audio which was never persisted.
+
+## DW-031 media attachment storage (first implementation candidate)
+
+`BridgeMediaStore(session, projectId)` is a separate IndexedDB store using the
+existing snapshot compare-and-swap transaction. It stores a validated, byte-exact
+DWMIX001 package or explicit null detach marker, with scope and version in every
+snapshot. Invalid session IDs reject rather than defaulting to main. Reads return
+`{token, bytes, mix, recoveredPrevious}`; the absent record has null token.
+`save(bytesOrNull, expectedToken)` resolves only on transaction completion.
+Stale tokens reject, abort leaves the prior checkpoint intact, and previous
+valid snapshots are retained. A fallback flagged recoveredPrevious is not
+permission to route automatically: the owner must explicitly inspect/restore.
+Standalone media storage is untouched.
+
+This is storage only. No UI attachment, ownership handshake, project envelope,
+audio routing, or BroadcastChannel extension is enabled. The next owner must
+validate the live session lock, epoch and project revision, block transport
+during replacement, and acknowledge only the committed state. Portable backup
+and combined-project save/open must be specified before enabling actual playback.
+Keep binary packages out of v1 snapshots and messages.

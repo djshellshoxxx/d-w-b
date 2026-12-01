@@ -1764,10 +1764,10 @@ def run(browser_name):
                 print('Effects layout and connections: passed', flush=True)
                 page.goto(origin + '/tests/persistence-runner.html', wait_until='domcontentloaded')
                 expect(page.locator('html')).to_have_attribute('data-test-status', 'passed', timeout=30000)
-                expect(page.locator('#results li[data-result="pass"]')).to_have_count(9)
+                expect(page.locator('#results li[data-result="pass"]')).to_have_count(12)
                 if errors:
                     raise AssertionError('Unexpected uncaught page errors: ' + '; '.join(errors))
-                print(f'{browser_name} {browser.version}: 9 native IndexedDB checks passed', flush=True)
+                print(f'{browser_name} {browser.version}: 12 native IndexedDB checks passed', flush=True)
                 check_attachment(browser, origin)
                 check_piano_export(browser, origin)
                 check_tool_startup_gate(browser, origin)
