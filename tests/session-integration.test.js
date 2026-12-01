@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SessionHost } from '../src/core/session.js';
+import { SessionHost, SessionClient } from '../src/core/session.js';
+import { BridgeController } from '../src/core/bridge-controller.js';
 import { ToolController } from '../src/core/tool-controller.js';
 import { createProject, applyCommand } from '../src/core/project.js';
 
@@ -65,5 +66,79 @@ test('standalone checkpoint, Bridge edit, disconnect, and stopped detach over Br
     if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator); else delete globalThis.navigator;
     if (oldDocument === undefined) delete globalThis.document; else globalThis.document = oldDocument;
     if (oldLocation === undefined) delete globalThis.location; else globalThis.location = oldLocation;
+  }
+});
+
+
+// Control the recovery boundary explicitly: no sleeps or fake success signals.
+test('Bridge claim withholds peer handshake and writes until locked recovery completes', async () => {
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const oldDocument = globalThis.document;
+  globalThis.document = new EventTarget();
+  let locks = 0;
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
+    locks: { request: async (_name, _options, callback) => { locks++; return callback({ name: 'test lock' }); } },
+  } });
+  const bridge = new BridgeController(`test-${crypto.randomUUID()}`);
+  const recovered = { ...createProject(), name: 'Authoritative recovered project' };
+  let releaseRead, enteredRead;
+  const entered = new Promise(resolve => { enteredRead = resolve; });
+  bridge.store.read = () => new Promise(resolve => { releaseRead = resolve; enteredRead(); });
+  const client = new SessionClient('mixer', bridge.session);
+  try {
+    const first = bridge.claim();
+    await entered;
+    const second = bridge.claim();
+    assert.equal(bridge.writable, false);
+    assert.equal(bridge.host.active, false);
+    assert.equal(bridge.host.channel, undefined);
+    assert.equal(locks, 1);
+    await assert.rejects(bridge.dispatch({type:'project.rename', name:'Premature edit'}), /viewer/);
+    releaseRead({latest:{project:recovered,savedAt:'2026-11-29T00:00:00.000Z'},previous:null});
+    assert.equal(await first, true);
+    assert.equal(await second, true);
+    assert.equal(locks, 1);
+    const received = new Promise(resolve => client.addEventListener('snapshot', e => resolve(e.detail), {once:true}));
+    await client.connect();
+    assert.deepEqual((await received).project, recovered);
+    assert.equal(bridge.getStats().playing, false);
+  } finally {
+    releaseRead?.({latest:null,previous:null});
+    client.close();
+    bridge.close();
+    if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator); else delete globalThis.navigator;
+    if (oldDocument === undefined) delete globalThis.document; else globalThis.document = oldDocument;
+  }
+});
+
+test('closing Bridge during locked recovery cannot publish or adopt the delayed snapshot', async () => {
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const oldDocument = globalThis.document;
+  globalThis.document = new EventTarget();
+  let released = false;
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
+    locks: { request: async (_name, _options, callback) => { await callback({name:'test lock'}); released = true; } },
+  } });
+  const bridge = new BridgeController(`test-${crypto.randomUUID()}`);
+  const original = structuredClone(bridge.project);
+  let releaseRead, enteredRead;
+  const entered = new Promise(resolve => { enteredRead = resolve; });
+  bridge.store.read = () => new Promise(resolve => { releaseRead = resolve; enteredRead(); });
+  try {
+    const pending = bridge.claim();
+    await entered;
+    bridge.close();
+    releaseRead({latest:{project:{...original,name:'Late recovery'},savedAt:'2026-11-29T00:00:00.000Z'},previous:null});
+    assert.equal(await pending, false);
+    assert.equal(bridge.writable, false);
+    assert.equal(bridge.host.active, false);
+    assert.equal(bridge.host.channel, null);
+    assert.equal(released, true);
+    assert.deepEqual(bridge.project, original);
+  } finally {
+    releaseRead?.({latest:null,previous:null});
+    bridge.close();
+    if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator); else delete globalThis.navigator;
+    if (oldDocument === undefined) delete globalThis.document; else globalThis.document = oldDocument;
   }
 });

@@ -10,6 +10,10 @@ export class BridgeController extends ProjectController {
     super(`bridge:${id}`);
     this.session = id;
     this.mode = 'bridge';
+    this.writable = false;
+    this.bridgeClosed = false;
+    // Recovery must not overwrite an unread or externally changed snapshot.
+    this.guardRecovery = true;
   }
   async init() { await super.init(); await this.claim(); return this; }
   async handleAction(action, payload) {
@@ -26,7 +30,14 @@ export class BridgeController extends ProjectController {
     } else throw new Error('Unknown session action.');
   }
   async claim() {
-    if (this.host?.active) return true;
+    if (this.bridgeClosed) return false;
+    if (this._claimPromise) return this._claimPromise;
+    if (this.host?.active && this.writable) return true;
+    this.writable = false;
+    this._claimPromise = this.claimOwner().finally(() => { this._claimPromise = null; });
+    return this._claimPromise;
+  }
+  async claimOwner() {
     const host = new SessionHost({
       session: this.session,
       getSnapshot: () => ({ project: this.project, revision: this.revision, stats: this.getStats() }),
@@ -36,25 +47,39 @@ export class BridgeController extends ProjectController {
     this.host = host;
     host.addEventListener('peers', () => emit(this, 'peers'));
     host.addEventListener('error', event => this.report(event.detail));
+    let recoveryError = null;
     try {
-      this.writable = await host.start();
-      if (!this.writable) this.report('Another Bridge controls this session. Close it, then choose Claim control here.');
-      else {
-        const stored = await this.store.read();
-        if (stored.latest) {
-          this.project = validateProject(stored.latest.project);
+      const started = await host.start(async () => {
+        this.recoveryBaselineKnown = false;
+        let stored;
+        try { stored = await this.store.read(); }
+        catch (error) { recoveryError = error; return; }
+        if (this.bridgeClosed || host.closed || this.host !== host) return;
+        const snapshot = stored.latest || stored.previous;
+        if (snapshot) {
+          this.project = validateProject(snapshot.project);
           this.engine.setProject(this.project);
-          this.snapshots = stored;
         }
-        this.report(this.snapshots.latest ? 'Bridge ready. Recovered project is stopped; press Play to resume.' : 'Bridge ready. Open a tool and choose Connect to Bridge.');
-        host.publish();
-      }
+        this.snapshots = stored;
+        this.recoveryBaselineKnown = true;
+      });
+      if (this.bridgeClosed || host.closed || this.host !== host) return false;
+      this.writable = started && host.active;
+      if (!this.writable) this.report('Another Bridge controls this session. Close it, then choose Claim control here.');
+      else if (recoveryError) this.report(`Bridge ready; browser recovery is unavailable: ${recoveryError.message}`);
+      else this.report(this.snapshots.latest || this.snapshots.previous ? 'Bridge ready. Recovered project is stopped; press Play to resume.' : 'Bridge ready. Open a tool and choose Connect to Bridge.');
     } catch (error) {
-      if (host.active) this.report(`Bridge ready; browser recovery is unavailable: ${error.message}`);
-      else { this.writable = false; this.report(error.message); }
+      this.writable = false;
+      host.close();
+      if (!this.bridgeClosed) this.report(error.message);
     }
-    emit(this, 'change');
+    if (!this.bridgeClosed) emit(this, 'change');
     return this.writable;
   }
-  close() { this.host?.close(); super.close(); }
+  close() {
+    this.bridgeClosed = true;
+    this.writable = false;
+    this.host?.close();
+    super.close();
+  }
 }

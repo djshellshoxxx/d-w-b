@@ -26,26 +26,37 @@ export class SessionHost extends EventTarget {
     this.responses = new Map();
     this.queue = Promise.resolve();
     this.active = false;
+    this.closed = false;
   }
 
-  async start() {
+  async start(prepare = async () => {}) {
+    if (this.closed) return false;
     if (this.active) return true;
     if (!navigator.locks || !globalThis.BroadcastChannel) {
       throw new Error('Connected sessions need Web Locks and BroadcastChannel on HTTPS or localhost. Standalone tools remain available.');
     }
     const acquired = await new Promise((resolve, reject) => {
       navigator.locks.request(`daewaeb:bridge:${this.session}`, { ifAvailable: true }, async lock => {
-        if (!lock) { resolve(false); return; }
-        this.active = true;
+        if (!lock || this.closed) { resolve(false); return; }
         await new Promise(release => { this.release = release; resolve(true); });
       }).catch(reject);
     });
-    if (!acquired) return false;
-    this.channel = new BroadcastChannel(`daewaeb:session:${this.session}`);
-    this.channel.onmessage = ({ data }) => this.receive(data);
-    this.timer = setInterval(() => this.tick(), 500);
-    this.tick();
-    return true;
+    if (!acquired || this.closed) return false;
+    // Hold the lock while restoring the authoritative project. A peer must
+    // never receive a welcome or pulse from an incompletely recovered owner.
+    try {
+      await prepare();
+      if (this.closed) return false;
+      this.channel = new BroadcastChannel(`daewaeb:session:${this.session}`);
+      this.channel.onmessage = ({ data }) => this.receive(data);
+      this.active = true;
+      this.timer = setInterval(() => this.tick(), 500);
+      this.tick();
+      return true;
+    } catch (error) {
+      this.close();
+      throw error;
+    }
   }
 
   send(type, values = {}, to) {
@@ -127,12 +138,14 @@ export class SessionHost extends EventTarget {
   }
 
   close() {
-    if (!this.active) return;
-    this.send('closed');
+    this.closed = true;
+    if (this.active) this.send('closed');
     this.active = false;
     clearInterval(this.timer);
     this.channel?.close();
+    this.channel = null;
     this.release?.();
+    this.release = null;
     for (const peer of this.peers.values()) peer.state = 'disconnected';
   }
 }

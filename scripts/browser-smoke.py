@@ -1783,6 +1783,37 @@ def run(browser_name):
                         expected.every((byte, i) => byte === actual[i]);
                 }"""), 'Portable Bridge bundle must preserve project and exact media bytes'
                 print('Portable Bridge bundle native Blob roundtrip: passed', flush=True)
+                assert page.evaluate("""async () => {
+                    const {BridgeController} = await import('/src/core/bridge-controller.js');
+                    const {SessionClient} = await import('/src/core/session.js');
+                    const {createProject} = await import('/src/core/project.js');
+                    const session = 'claim-' + crypto.randomUUID();
+                    const bridge = new BridgeController(session);
+                    const client = new SessionClient('mixer', session);
+                    let release, entered;
+                    const boundary = new Promise(resolve => { entered = resolve; });
+                    bridge.store.read = () => new Promise(resolve => { release = resolve; entered(); });
+                    const recovered = {...createProject(), name:'Locked recovery fixture'};
+                    try {
+                        const claim = bridge.claim();
+                        await boundary;
+                        const competing = await navigator.locks.request('daewaeb:bridge:' + session,
+                            {ifAvailable:true}, lock => Boolean(lock));
+                        const gated = !competing && !bridge.writable && !bridge.host.active && !bridge.host.channel;
+                        release({latest:{project:recovered,savedAt:new Date().toISOString()},previous:null});
+                        const started = await claim;
+                        const received = new Promise(resolve => client.addEventListener('snapshot',
+                            e => resolve(e.detail.project), {once:true}));
+                        await client.connect();
+                        return gated && started && (await received).name === recovered.name &&
+                            !bridge.getStats().playing;
+                    } finally {
+                        release?.({latest:null,previous:null});
+                        client.close();
+                        bridge.close();
+                    }
+                }"""), 'Bridge must not advertise an owner before locked recovery completes'
+                print('Bridge locked recovery before peer handshake: passed', flush=True)
                 check_attachment(browser, origin)
                 check_piano_export(browser, origin)
                 check_tool_startup_gate(browser, origin)
