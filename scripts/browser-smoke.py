@@ -1832,6 +1832,51 @@ def check_bridge_portable_bundle(browser, origin):
         context.close()
 
 
+def check_standalone_effects(browser, origin):
+    context = browser.new_context(accept_downloads=True)
+    try:
+        layout = {'version':1,'view':'front','devices':[{'id':'delay-fixture','kind':'delay','bypassed':False,
+                   'params':{'time':50,'feedback':0,'width':1,'mix':1}}],'chain':['delay-fixture']}
+        context.add_init_script("localStorage.setItem('daewaeb:effects-layout:v1', " + json.dumps(json.dumps(layout)) + ");")
+        page = context.new_page()
+        page.goto(origin + '/effects/')
+        output = io.BytesIO()
+        with wave.open(output, 'wb') as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(8000)
+            wav.writeframes(struct.pack('<1600h', -8192, *([0]*1599)))
+        original = output.getvalue()
+        page.locator('#fx-file').set_input_files({'name':'impulse.wav','mimeType':'audio/wav','buffer':original})
+        page.locator('#fx-render').click()
+        expect(page.locator('#fx-download')).to_be_visible(timeout=15000)
+        with page.expect_download() as rendered:
+            page.locator('#fx-download').click()
+        with wave.open(str(rendered.value.path()), 'rb') as wav:
+            assert (wav.getnchannels(),wav.getframerate(),wav.getnframes()) == (1,8000,1600)
+            samples = struct.unpack('<1600h',wav.readframes(1600))
+        assert abs(samples[0]) <= 1 and max(abs(x) for x in samples[398:403]) >= 8000, 'wet delay must shift the impulse by 50 ms'
+        page.locator('#fx-original').click()
+        expect(page.locator('#fx-status')).to_have_text('Original audio selected.')
+        page.locator('#fx-processed').click()
+        expect(page.locator('#fx-status')).to_have_text('Processed audio selected.')
+        page.locator('[data-id="delay-fixture"] [data-action="bypass"]').click()
+        expect(page.locator('#fx-download')).to_be_hidden()
+        page.locator('#fx-render').click()
+        expect(page.locator('#fx-download')).to_be_visible(timeout=15000)
+        with page.expect_download() as bypass:
+            page.locator('#fx-download').click()
+        assert bypass.value.path().read_bytes() == original
+        page.locator('#fx-file').set_input_files({'name':'bad.wav','mimeType':'audio/wav','buffer':b'bad'})
+        expect(page.locator('#fx-download')).to_be_hidden()
+        page.locator('#fx-render').click()
+        expect(page.locator('#fx-status')).to_contain_text('Render failed')
+        expect(page.locator('#fx-download')).to_be_hidden()
+        print('Standalone effects: native delay impulse, original/processed selection, exact bypass and stale output rejection: passed', flush=True)
+    finally:
+        context.close()
+
+
 def check_standalone_instruments(browser, origin):
     context = browser.new_context(accept_downloads=True)
     try:
@@ -2339,6 +2384,7 @@ def run(browser_name):
                 check_bridge_recovery_rescue(browser, origin)
                 check_standalone_export(browser, origin)
                 check_standalone_instruments(browser, origin)
+                check_standalone_effects(browser, origin)
                 check_attachment(browser, origin)
                 check_piano_export(browser, origin)
                 check_tool_startup_gate(browser, origin)
