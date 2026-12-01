@@ -133,6 +133,8 @@
           <div class="section-heading"><div><h2 id="recovery-heading">Project &amp; recovery</h2><p class="muted small">Two local checkpoints, plus your portable project file.</p></div><span id="autosave-label" class="tag">Autosave on</span></div>
           <div class="checkpoint-grid"><div><span class="eyebrow">Latest checkpoint</span><strong id="latest-time">No checkpoint yet</strong><span id="latest-name" class="muted small">Make an edit or save a checkpoint.</span></div><div><span class="eyebrow">Previous checkpoint</span><strong id="previous-time">No earlier version</strong><span id="previous-name" class="muted small">Kept when a new version saves.</span></div></div>
           <div class="toolbar"><button id="checkpoint" data-edit>Save checkpoint</button><button id="restore" data-edit>Restore previous</button><button id="migrate-recovery" data-edit hidden title="Save and review legacy checkpoints first; migration preserves the original recovery records">Migrate recovery</button><button id="export-wav">Export mix WAV ↓</button></div>
+          <div class="toolbar"><button id="rescue-latest" hidden disabled>Download inspected latest bundle</button><button id="rescue-previous" hidden disabled>Download inspected previous bundle</button></div>
+          <p id="rescue-note" class="muted small" hidden>Recovery could not be opened. These are read-only copies inspected during the last claim; they may not reflect later changes. Keep them as backups. Nothing is opened or restored by downloading.</p>
           <p class="muted small recovery-note">Recovery restores saved notes, sounds, mix and settings. Playback resumes only when you press Play. Keep project files as backups.</p>
         </section>
       </div>

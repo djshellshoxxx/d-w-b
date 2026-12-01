@@ -4,6 +4,7 @@ import { validateProject } from './project.js';
 import { SessionHost, safeSession } from './session.js';
 import { BridgeProjectRecoveryStore } from './bridge-project-recovery.js';
 import { BridgeRecoveryAuthority } from './bridge-recovery-authority.js';
+import { BridgeCombinedStore } from './bridge-combined-store.js';
 
 const emit = (target, type) => target.dispatchEvent(new Event(type));
 
@@ -16,6 +17,7 @@ export class BridgeController extends ProjectController {
     this.writable = false;
     this.bridgeClosed = false;
     this.migrating = false;
+    this.recoveryBackups = null;
     // Recovery must not overwrite an unread or externally changed snapshot.
     this.guardRecovery = true;
     this.legacyStore = this.store;
@@ -134,12 +136,39 @@ export class BridgeController extends ProjectController {
       await this.preview(payload.pitch, payload.velocity, payload.duration);
     } else throw new Error('Unknown session action.');
   }
+  // A blocked claim may expose exact inspected bundles as read-only backups.
+  // Never advertise ownership, adopt project data, or write recovery here.
+  async inspectBlockedRecovery(host) {
+    const source = new BridgeCombinedStore(this.session);
+    try {
+      const pair = await source.readPair();
+      if (this.bridgeClosed || host.closed || this.host !== host) return;
+      this.recoveryBackups = {
+        latest: pair.latest?.snapshot.bytes.slice(0) ?? null,
+        previous: pair.previous?.snapshot.bytes.slice(0) ?? null,
+      };
+    } finally { await source.close(); }
+  }
+  hasRecoveryBackup(which) {
+    return !this.bridgeClosed && !this.writable && !this._claimPromise &&
+      (which === 'latest' || which === 'previous') && this.recoveryBackups?.[which] instanceof ArrayBuffer;
+  }
+  async downloadRecoveryBackup(which) {
+    if (!this.hasRecoveryBackup(which)) throw new Error('No inspected recovery bundle is available. Claim control to inspect again.');
+    const bytes = this.recoveryBackups[which];
+    downloadBlob(new Blob([bytes], { type: 'application/octet-stream' }), `daewaeb-recovery-${which}.daewaeb-bridge`);
+    this.report(`Inspected ${which} recovery bundle downloaded. No project was opened or modified.`);
+  }
   async claim() {
     if (this.bridgeClosed || this.migrating) return false;
     if (this._claimPromise) return this._claimPromise;
     if (this.host?.active && this.writable) return true;
     this.writable = false;
-    this._claimPromise = this.claimOwner().finally(() => { this._claimPromise = null; });
+    this.recoveryBackups = null;
+    this._claimPromise = this.claimOwner().finally(() => {
+      this._claimPromise = null;
+      if (!this.bridgeClosed) emit(this, 'change');
+    });
     return this._claimPromise;
   }
   async claimOwner() {
@@ -158,7 +187,18 @@ export class BridgeController extends ProjectController {
         this.recoveryBaselineKnown = false;
         // Combined read failure is not evidence of absence. Fail closed before
         // advertising a session, and do not consult or write legacy storage.
-        const combined = await this.combinedStore.read();
+        let combined;
+        try { combined = await this.combinedStore.read(); }
+        catch (error) {
+          // Only an explicitly unsupported/fallback record permits a rescue
+          // read. Storage denial and invalid records are not absent records.
+          if (['media-unsupported', 'review-required'].includes(error?.code) &&
+              !this.bridgeClosed && !host.closed && this.host === host) {
+            try { await this.inspectBlockedRecovery(host); }
+            catch { this.recoveryBackups = null; }
+          }
+          throw error;
+        }
         if (this.bridgeClosed || host.closed || this.host !== host) return;
         let stored;
         if (combined.token !== null) {
@@ -196,6 +236,7 @@ export class BridgeController extends ProjectController {
   }
   close() {
     this.bridgeClosed = true;
+    this.recoveryBackups = null;
     this.writable = false;
     // An in-flight checkpoint must finish before another Bridge can recover.
     // Queued writes recheck writable and reject instead of starting after close.

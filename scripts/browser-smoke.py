@@ -1795,6 +1795,68 @@ def check_bridge_portable_bundle(browser, origin):
         context.close()
 
 
+def check_bridge_recovery_rescue(browser, origin):
+    """A blocked owner can download exact inspected media bundles, not edit or play."""
+    context = browser.new_context(accept_downloads=True)
+    try:
+        page = context.new_page()
+        errors = []
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        # The site root meta-refreshes into Bridge, which can interrupt the
+        # asynchronous fixture import/IndexedDB transaction. Seed from a stable
+        # same-origin standalone page before opening the target Bridge session.
+        page.goto(origin + '/effects/', wait_until='domcontentloaded')
+        expect(page.locator('#effects-main')).to_be_visible()
+        fixture = page.evaluate("""async () => {
+            const {BridgeCombinedStore} = await import('/src/core/bridge-combined-store.js');
+            const {encodeBridgeBundle} = await import('/src/core/bridge-bundle.js');
+            const {createProject} = await import('/src/core/project.js');
+            const {bridgeMediaFixture} = await import('/tests/bridge-media-fixture.js');
+            const store = new BridgeCombinedStore('rescue-media');
+            const a = {...createProject(),name:'Recovery latest'};
+            const b = {...a,name:'Recovery previous'};
+            const latest = encodeBridgeBundle(a, await bridgeMediaFixture());
+            const previous = encodeBridgeBundle(b,null);
+            try {
+                const token = await store.initializePair(latest,previous);
+                return {token,latest:Array.from(new Uint8Array(latest)),previous:Array.from(new Uint8Array(previous))};
+            } finally { await store.close(); }
+        }""")
+        page.goto(origin + '/bridge/?session=rescue-media', wait_until='domcontentloaded')
+        expect(page.locator('#notice')).to_contain_text('contains audio media', timeout=15000)
+        expect(page.locator('#owner-label')).to_have_text('Session unavailable')
+        expect(page.locator('#save-bundle')).to_be_disabled()
+        for which in ['latest','previous']:
+            with page.expect_download() as downloaded:
+                page.locator('#rescue-' + which).click()
+            assert downloaded.value.path().read_bytes() == bytes(fixture[which])
+            assert downloaded.value.suggested_filename.endswith('.daewaeb-bridge')
+        assert page.evaluate("""async token => {
+            const {BridgeCombinedStore} = await import('/src/core/bridge-combined-store.js');
+            const store = new BridgeCombinedStore('rescue-media');
+            try { return (await store.read()).token === token; }
+            finally { await store.close(); }
+        }""", fixture['token'])
+        # Holding the same lock means a new claim cannot inspect the record;
+        # it must clear the older rescue controls instead of presenting them.
+        page.evaluate("""() => new Promise(resolve => {
+            navigator.locks.request('daewaeb:bridge:rescue-media', async () => {
+                await new Promise(release => { window.releaseRescueLock = release; resolve(); });
+            });
+        })""")
+        try:
+            page.locator('#claim').click()
+            expect(page.locator('#notice')).to_contain_text('Another Bridge controls')
+            expect(page.locator('#rescue-latest')).to_be_hidden()
+            expect(page.locator('#rescue-previous')).to_be_hidden()
+        finally:
+            page.evaluate("() => window.releaseRescueLock()")
+        assert not errors, errors
+        print('Bridge blocked recovery UI: exact media-inclusive backups, no writes, stale controls cleared: passed', flush=True)
+    finally:
+        context.close()
+
+
 def run(browser_name):
     child, lines = serve()
     try:
@@ -2110,6 +2172,7 @@ def run(browser_name):
                 }"""), 'Delayed file read must not replace a newer connected edit'
                 print('Bridge stale project read rejection and portable load: passed', flush=True)
                 check_bridge_portable_bundle(browser, origin)
+                check_bridge_recovery_rescue(browser, origin)
                 check_attachment(browser, origin)
                 check_piano_export(browser, origin)
                 check_tool_startup_gate(browser, origin)

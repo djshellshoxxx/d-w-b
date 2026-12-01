@@ -28,6 +28,12 @@ function availability() {
   document.querySelectorAll('[data-edit]').forEach(element => { element.disabled = !editable || pending.has(element); });
   for (const id of ['save', 'export-wav']) $(id).disabled = !ready || !controller?.writable || pending.has($(id));
   $('claim').disabled = !ready || controller?.migrating || pending.has($('claim'));
+  for (const which of ['latest', 'previous']) {
+    const button = $(`rescue-${which}`);
+    button.hidden = !ready || !controller?.hasRecoveryBackup(which);
+    button.disabled = button.hidden || pending.has(button);
+  }
+  $('rescue-note').hidden = $('rescue-latest').hidden && $('rescue-previous').hidden;
   $('migrate-recovery').disabled = !editable || !controller?.canMigrateRecovery() || pending.has($('migrate-recovery'));
   $('undo').disabled = !editable || !controller?.history.length;
   $('redo').disabled = !editable || !controller?.future.length;
@@ -270,6 +276,7 @@ bindButton('migrate-recovery', async () => {
   await controller.migrateRecovery(reviewed);
 }, true);
 bindButton('restore', () => controller.restore('previous'), true);
+for (const which of ['latest', 'previous']) bindButton(`rescue-${which}`, () => controller.downloadRecoveryBackup(which));
 bindButton('export-wav', () => controller.exportWav());
 bindButton('claim', () => controller.claim(), true);
 bindButton('loop', () => controller.dispatch({ type: 'transport.set', values: { loop: !controller.project.transport.loop } }));
