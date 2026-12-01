@@ -72,7 +72,7 @@ jobs:
         run: |
           site="$RUNNER_TEMP/daw-pages/d-w-b"
           mkdir -p "$site"
-          routes=(bridge studio piano-roll mixer audio-editor effects arranger export)
+          routes=(bridge studio piano-roll mixer audio-editor effects arranger export instruments)
           # Recorder is included only when its actual page reaches this commit.
           if git cat-file -e HEAD:recorder/index.html 2>/dev/null; then
             routes+=(recorder)
@@ -81,7 +81,7 @@ jobs:
           while IFS= read -r dir; do
             if git cat-file -e "HEAD:$dir/index.html" 2>/dev/null; then
               case "$dir" in
-                bridge|studio|piano-roll|mixer|audio-editor|effects|recorder|arranger|export) ;;
+                bridge|studio|piano-roll|mixer|audio-editor|effects|recorder|arranger|export|instruments) ;;
                 *) echo "Unreviewed tool route: $dir"; exit 1 ;;
               esac
             fi

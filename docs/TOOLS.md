@@ -31,3 +31,7 @@ A plugin catalog without auditioning, an export page containing only links, or a
 
 ### DW-027 local Export candidate
 Standalone /export/ accepts .daewaeb.json, .daewaeb-bridge, .daewaeb-mix, .daewaeb-arrangement, .daewaeb-edit and bounded mono/stereo PCM16 WAV. Existing validators enforce source bounds. Render through each format's existing export path (composition/Bridge stereo 44.1 kHz, mix/arrangement stereo at original rate, editor original rate/layout, WAV exact copy). One render at a time, explicit result download; old result revoked on new selection, rerender or page hide. No recovery writes, uploads, live session, external format support or plugin processing. Candidate acceptance: exact fixture PCM, malformed file refusal and no stale download; all three native browser engines and packaged Pages path must pass.
+
+
+### DW-025 standalone instrument candidate
+The built-in instrument uses the existing AudioEngine synth voice, four canonical parameters, explicit timed note audition (C4–C5), stop and output peak. One audition at a time; settings changes and page hide cancel outstanding sound. Local .daewaeb-instrument JSON v1 stores only validated sound parameters, bounded to 4096 bytes. No shared session, MIDI hardware, plugins, recording or automatic playback. Candidate acceptance: file roundtrip, malformed input leaves settings unchanged, native output peak and stop in three browser engines and packaged project path. Tests pending.

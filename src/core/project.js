@@ -146,7 +146,7 @@ function tracks(value) {
   });
 }
 
-function instrument(value) {
+export function validateInstrument(value) {
   object(value, INSTRUMENT_FIELDS, 'Instrument');
   if (!WAVEFORMS.has(value.waveform)) fail('Instrument waveform is not supported.');
   return {
@@ -216,7 +216,7 @@ export function validateProject(value) {
     transport: transport(value.transport),
     master: { gain: bounded(value.master.gain, PROJECT_LIMITS.gain, 'Master gain') },
     tracks: tracks(value.tracks),
-    instrument: instrument(value.instrument),
+    instrument: validateInstrument(value.instrument),
     notes: notes(value.notes),
     drums: drums(value.drums),
     settings: settings(value.settings),

@@ -997,6 +997,9 @@ def check_recorder(browser, origin):
         page.locator('#rec-start').click()
         expect(page.locator('#rec-state')).to_have_text('Recording',timeout=15000)
         expect(page.locator('#rec-progress')).not_to_have_text('0 frames',timeout=15000)
+        # Explicitly exercise a retained partial checkpoint, not a race against
+        # the first-second threshold when finalized recovery rejects this writer.
+        expect(page.locator('#rec-draft-status')).to_contain_text('Active recovery saved:',timeout=15000)
         page.locator('#rec-stop').click()
         expect(page.locator('#rec-state')).to_have_text('Recording stopped.',timeout=10000)
         expect(page.locator('#rec-recovery')).to_contain_text('Another page changed recorder recovery',timeout=15000)
@@ -1007,11 +1010,26 @@ def check_recorder(browser, origin):
         with wave.open(str(conflict_backup.value.path()),'rb') as audio:
             assert audio.getnframes()>0 and any(audio.readframes(audio.getnframes()))
         assert conflict_backup.value.path().read_bytes()!=committed
+        expect(page.locator('#rec-draft-status')).to_contain_text('Recovered active recording:',timeout=15000)
+        expect(page.locator('#rec-start')).to_be_disabled()
+        with page.expect_download() as conflict_partial:
+            page.locator('#rec-draft-download').click()
+        conflict_partial_bytes=conflict_partial.value.path().read_bytes()
+        with wave.open(str(conflict_partial.value.path()),'rb') as audio:
+            assert audio.getnframes()>=audio.getframerate() and any(audio.readframes(audio.getnframes()))
         page.reload(wait_until='domcontentloaded')
         expect(page.locator('#rec-recovery')).to_contain_text('Recovered last locally saved take.')
         with page.expect_download() as winner:
             page.locator('#rec-save').click()
         assert winner.value.path().read_bytes()==committed, 'stale capture must not overwrite winning take'
+        expect(page.locator('#rec-draft-status')).to_contain_text('Recovered active recording:',timeout=15000)
+        expect(page.locator('#rec-start')).to_be_disabled()
+        with page.expect_download() as reopened_conflict_partial:
+            page.locator('#rec-draft-download').click()
+        assert reopened_conflict_partial.value.path().read_bytes()==conflict_partial_bytes
+        page.locator('#rec-draft-discard').click()
+        expect(page.locator('#rec-draft-status')).to_have_text('No active recovery pending.')
+        expect(page.locator('#rec-start')).to_be_enabled()
         # Corrupt only the newest snapshot using a native transaction; the previous original must survive.
         page.evaluate("""async () => {
             const {RecorderRecoveryStore,RECORDER_RECOVERY_STORE}=await import('/src/core/recorder-recovery.js');
@@ -1127,6 +1145,9 @@ def check_recorder(browser, origin):
         denied.locator('#rec-start').click()
         expect(denied.locator('#rec-state')).to_have_text('Recording',timeout=15000)
         expect(denied.locator('#rec-progress')).not_to_have_text('0 frames',timeout=15000)
+        # Finalized storage denial does not deny the separate active draft store.
+        # Require the draft to exist instead of depending on a sub-second capture.
+        expect(denied.locator('#rec-draft-status')).to_contain_text('Active recovery saved:',timeout=15000)
         denied.locator('#rec-stop').click()
         expect(denied.locator('#rec-state')).to_have_text('Recording stopped.',timeout=10000)
         expect(denied.locator('#rec-recovery')).to_contain_text('stored audio has not been overwritten')
@@ -1136,6 +1157,13 @@ def check_recorder(browser, origin):
             denied.locator('#rec-save').click()
         with wave.open(str(portable.value.path()),'rb') as audio:
             assert audio.getnframes()>0 and any(audio.readframes(audio.getnframes()))
+        expect(denied.locator('#rec-draft-status')).to_contain_text('Recovered active recording:',timeout=15000)
+        expect(denied.locator('#rec-start')).to_be_disabled()
+        with denied.expect_download() as denied_partial:
+            denied.locator('#rec-draft-download').click()
+        denied_partial_bytes=denied_partial.value.path().read_bytes()
+        with wave.open(str(denied_partial.value.path()),'rb') as audio:
+            assert audio.getnframes()>=audio.getframerate() and any(audio.readframes(audio.getnframes()))
         denied.close()
         page.bring_to_front()
         page.reload(wait_until='domcontentloaded')
@@ -1143,7 +1171,16 @@ def check_recorder(browser, origin):
         with page.expect_download() as unchanged:
             page.locator('#rec-save').click()
         assert unchanged.value.path().read_bytes()==stopped_track.value.path().read_bytes()
+        expect(page.locator('#rec-draft-status')).to_contain_text('Recovered active recording:',timeout=15000)
+        expect(page.locator('#rec-start')).to_be_disabled()
+        with page.expect_download() as reopened_denied_partial:
+            page.locator('#rec-draft-download').click()
+        assert reopened_denied_partial.value.path().read_bytes()==denied_partial_bytes
+        page.locator('#rec-draft-discard').click()
+        expect(page.locator('#rec-draft-status')).to_have_text('No active recovery pending.')
+        expect(page.locator('#rec-start')).to_be_enabled()
         print('Recorder UI under injected storage denial: new portable WAV and unchanged committed take: passed',flush=True)
+        print('Recorder failed finalized writes: retained partial WAV across reload, explicit discard and start gate: passed',flush=True)
         # Close the recorder without Stop after an acknowledged partial checkpoint.
         # A separate local checkpoint must not overwrite the previous finalized take.
         page.evaluate(fixture)
@@ -1795,6 +1832,42 @@ def check_bridge_portable_bundle(browser, origin):
         context.close()
 
 
+def check_standalone_instruments(browser, origin):
+    context = browser.new_context(accept_downloads=True)
+    try:
+        context.add_init_script("""Object.defineProperty(globalThis, 'indexedDB', {
+            configurable: true, get() { throw new Error('Instrument must not use recovery storage'); }
+        });""")
+        page = context.new_page()
+        page.goto(origin + '/instruments/')
+        expect(page.locator('#instrument-file')).to_be_enabled()
+        page.locator('#instrument-waveform').select_option('square')
+        page.locator('#instrument-cutoff').fill('3200')
+        page.locator('#instrument-cutoff').press('Tab')
+        with page.expect_download() as download:
+            page.locator('#instrument-save').click()
+        saved = download.value.path().read_bytes()
+        preset = json.loads(saved)
+        assert preset['instrument']['waveform'] == 'square' and preset['instrument']['cutoff'] == 3200
+        page.locator('#instrument-reset').click()
+        expect(page.locator('#instrument-waveform')).to_have_value('triangle')
+        page.locator('#instrument-file').set_input_files({'name':'sound.daewaeb-instrument','mimeType':'application/json','buffer':saved})
+        expect(page.locator('#instrument-waveform')).to_have_value('square')
+        expect(page.locator('#instrument-cutoff')).to_have_value('3200')
+        page.locator('#instrument-file').set_input_files({'name':'bad.daewaeb-instrument','mimeType':'application/json','buffer':b'{}'})
+        expect(page.locator('#instrument-status')).to_contain_text('Preset rejected')
+        expect(page.locator('#instrument-waveform')).to_have_value('square')
+        page.get_by_role('button', name='C4', exact=True).click()
+        expect(page.locator('#instrument-status')).to_have_text('Audition: C4')
+        page.wait_for_function("document.querySelector('#instrument-peak').value > 0", timeout=10000)
+        page.locator('#instrument-stop').click()
+        expect(page.locator('#instrument-status')).to_have_text('Sound stopped.')
+        page.wait_for_function("document.querySelector('#instrument-peak').value === 0", timeout=10000)
+        print('Standalone instruments: preset roundtrip, invalid preset rejection, native audio peak and stop: passed', flush=True)
+    finally:
+        context.close()
+
+
 def check_standalone_export(browser, origin):
     """Render actual source files with no Bridge owner or storage requirement."""
     context = browser.new_context(accept_downloads=True)
@@ -2265,6 +2338,7 @@ def run(browser_name):
                 check_bridge_portable_bundle(browser, origin)
                 check_bridge_recovery_rescue(browser, origin)
                 check_standalone_export(browser, origin)
+                check_standalone_instruments(browser, origin)
                 check_attachment(browser, origin)
                 check_piano_export(browser, origin)
                 check_tool_startup_gate(browser, origin)
