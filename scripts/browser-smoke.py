@@ -1768,6 +1768,21 @@ def run(browser_name):
                 if errors:
                     raise AssertionError('Unexpected uncaught page errors: ' + '; '.join(errors))
                 print(f'{browser_name} {browser.version}: 12 native IndexedDB checks passed', flush=True)
+                assert page.evaluate("""async () => {
+                    const {createProject} = await import('/src/core/project.js');
+                    const {encodeBridgeBundle, readBridgeBundle} = await import('/src/core/bridge-bundle.js');
+                    const {bridgeMediaFixture} = await import('/tests/bridge-media-fixture.js');
+                    const project = createProject();
+                    const media = await bridgeMediaFixture();
+                    const encoded = encodeBridgeBundle(project, media);
+                    const restored = await readBridgeBundle(new Blob([encoded]));
+                    const expected = new Uint8Array(media);
+                    const actual = new Uint8Array(restored.mediaBytes);
+                    return JSON.stringify(restored.project) === JSON.stringify(project) &&
+                        restored.mix.tracks.length === 2 && actual.length === expected.length &&
+                        expected.every((byte, i) => byte === actual[i]);
+                }"""), 'Portable Bridge bundle must preserve project and exact media bytes'
+                print('Portable Bridge bundle native Blob roundtrip: passed', flush=True)
                 check_attachment(browser, origin)
                 check_piano_export(browser, origin)
                 check_tool_startup_gate(browser, origin)
