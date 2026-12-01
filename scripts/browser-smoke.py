@@ -1468,6 +1468,110 @@ def check_arranger(browser, origin):
         expect(page.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
         page.locator('#arr-view').select_option('fit')
         print('Arranger drag: preview, Escape/pointercancel rollback, one-step undo/redo and exact WAV parity: passed', flush=True)
+        # Resize during an actual captured gesture; neither history nor audio may change.
+        desktop = page.viewport_size
+        page.locator('#arr-view').select_option('5')
+        drag_clip.scroll_into_view_if_needed()
+        box = drag_clip.bounding_box()
+        x, y = int(box['x']+box['width']/2), int(box['y']+box['height']/2)
+        undo_before = page.locator('#arr-undo').is_enabled()
+        redo_before = page.locator('#arr-redo').is_enabled()
+        page.mouse.move(x,y)
+        page.mouse.down()
+        page.mouse.move(x+30,y,steps=3)
+        expect(drag_clip).to_have_class('arr-clip arr-dragging')
+        page.set_viewport_size({'width':390,'height':800})
+        expect(drag_clip).to_have_class('arr-clip')
+        page.mouse.up()
+        expect(page.locator('#arr-start-1')).to_have_value('4000')
+        assert page.locator('#arr-undo').is_enabled() == undo_before
+        assert page.locator('#arr-redo').is_enabled() == redo_before
+        with page.expect_download() as resize_cancelled:
+            page.locator('#arr-export').click()
+        assert resize_cancelled.value.path().read_bytes() == original
+        # Narrow rack: visible controls fit the viewport and retain 44px hit targets.
+        for width in (320,390,768,1280):
+            page.set_viewport_size({'width':width,'height':800})
+            assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth + 1'), width
+            for selector in ('#arr-start-1','#arr-trim-from-1','#arr-trim-to-1',
+                             '#arr-split-frame-1','#arr-trim-apply-1','#arr-view',
+                             '#arr-view-start','#arr-export','#arr-save'):
+                box=page.locator(selector).bounding_box()
+                assert box and box['width'] >= 44 and box['height'] >= 44, (width,selector,box)
+                assert box['x'] >= -1 and box['x']+box['width'] <= width+1, (width,selector,box)
+        page.set_viewport_size({'width':390,'height':800})
+        start = page.get_by_role('spinbutton',name='Start frame for b.wav',exact=True)
+        expect(start).to_have_attribute('aria-describedby','arr-position-help')
+        start.focus()
+        start.press('ArrowUp')
+        expect(start).to_have_value('4001')
+        expect(start).to_be_focused()
+        start.press('Tab')
+        expect(page.locator('#arr-info')).to_contain_text('12001 frames')
+        with page.expect_download() as keyboard_move:
+            page.locator('#arr-export').click()
+        assert keyboard_move.value.path().read_bytes() != original
+        page.get_by_role('button',name='Undo',exact=True).press('Enter')
+        expect(page.locator('#arr-start-1')).to_have_value('4000')
+        with page.expect_download() as keyboard_undo:
+            page.locator('#arr-export').click()
+        assert keyboard_undo.value.path().read_bytes() == original
+        expect(page.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
+        page.set_viewport_size(desktop)
+        page.locator('#arr-view').select_option('fit')
+        print('Arranger 320/390/768/1280 px, resize cancellation, hit targets, keyboard move and exact undo: passed', flush=True)
+        # Chromium CDP touch emulation exercises trusted browser pointer events,
+        # not physical touchscreen hardware. Separate storage from desktop fixture.
+        if browser.browser_type.name == 'chromium':
+            touch = browser.new_context(viewport={'width':390,'height':800},has_touch=True,accept_downloads=True)
+            try:
+                tp=touch.new_page()
+                tp.on('pageerror', lambda error: errors.append(str(error)))
+                tp.goto(origin+'/arranger/',wait_until='domcontentloaded')
+                expect(tp.locator('#arr-import')).to_be_enabled(timeout=15000)
+                tp.locator('#arr-import').set_input_files([clip(8192,'touch-a.wav'),clip(8192,'touch-b.wav')])
+                expect(tp.locator('#arr-info')).to_contain_text('2 clip(s)')
+                tp.locator('#arr-start-1').fill('4000')
+                tp.locator('#arr-start-1').press('Tab')
+                expect(tp.locator('#arr-info')).to_contain_text('12000 frames')
+                with tp.expect_download() as touch_baseline:
+                    tp.locator('#arr-export').click()
+                assert touch_baseline.value.path().read_bytes() == original
+                tp.locator('#arr-view').select_option('5')
+                target=tp.locator('#arr-clip-1')
+                target.scroll_into_view_if_needed()
+                box=target.bounding_box()
+                tx,ty=int(box['x']+box['width']/2),int(box['y']+box['height']/2)
+                track_width=target.evaluate('(el) => el.parentElement.clientWidth')
+                touch_expected=4000+int(30*40000/track_width+.5)
+                target.evaluate("""el => el.addEventListener('pointerdown', e => {
+                    el.dataset.testTouchType=e.pointerType;el.dataset.testTouchTrusted=String(e.isTrusted);
+                })""")
+                cdp=touch.new_cdp_session(tp)
+                def gesture(kind,dx=0):
+                    points=[] if kind in ('touchEnd','touchCancel') else [{'x':tx+dx,'y':ty,'id':1}]
+                    cdp.send('Input.dispatchTouchEvent',{'type':kind,'touchPoints':points})
+                gesture('touchStart')
+                expect(target).to_have_attribute('data-test-touch-type','touch')
+                expect(target).to_have_attribute('data-test-touch-trusted','true')
+                gesture('touchMove',30)
+                expect(target).to_have_class('arr-clip arr-dragging')
+                expect(tp.locator('#arr-start-1')).to_have_value('4000')
+                gesture('touchCancel')
+                expect(target).to_have_class('arr-clip')
+                expect(tp.locator('#arr-start-1')).to_have_value('4000')
+                gesture('touchStart')
+                gesture('touchMove',30)
+                gesture('touchEnd')
+                expect(tp.locator('#arr-start-1')).to_have_value(str(touch_expected))
+                tp.locator('#arr-undo').click()
+                expect(tp.locator('#arr-start-1')).to_have_value('4000')
+                with tp.expect_download() as touch_undo:
+                    tp.locator('#arr-export').click()
+                assert touch_undo.value.path().read_bytes() == original
+                print('Arranger Chromium emulated trusted touch: drag/cancel/commit/undo WAV parity: passed',flush=True)
+            finally:
+                touch.close()
         page.locator('#arr-play').click()
         expect(page.locator('#arr-state')).to_have_text('Playing', timeout=5000)
         page.locator('#arr-stop').click()

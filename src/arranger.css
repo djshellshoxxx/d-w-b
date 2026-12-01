@@ -16,3 +16,7 @@
 .arr-clip { cursor:grab; touch-action:none; user-select:none; }
 .arr-clip.arr-dragging { cursor:grabbing; outline:2px solid #e6c573; outline-offset:-2px; }
 .arr-wave { pointer-events:none; }
+
+/* Prevent long labels and status text from widening the narrow rack. */
+#arr-controls .field { min-width:0; max-width:100%; overflow-wrap:anywhere; }
+#arr-info,#arr-recovery,#arr-position-help { overflow-wrap:anywhere; }
