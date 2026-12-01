@@ -127,3 +127,7 @@ A closed Bridge must not start queued recovery writes. Recheck writability at th
 ## DW-031/DW-013 stale replacement reads (candidate)
 
 Capture the current project identity, revision, mode, host/epoch, client and engine before asynchronous file or recovery reads. Revalidate ownership and identity before replacement and again after the preceding checkpoint. Reject stale reads without new history entries or checkpoint writes; a later explicit retry is permitted. Closing the controller invalidates pending replacement operations. This guard is a prerequisite for future media file reads, not an implementation of combined persistence or audio routing.
+
+## DW-031 atomic combined recovery (candidate)
+
+BridgeCombinedStore(session) holds one complete validated DWBRG001 bundle per session in a single IndexedDB record, with CAS token and previous valid bundle. Project replacement and explicit no-media state rotate together; recovery fallback is always the previous entire bundle, never a mix of generations. No automatic migration, adoption, or writes by the current BridgeController. Existing legacy project and staging stores remain untouched. Before activation, the controller must perform one authoritative recovery decision under the session lock, explicitly handle fallback/legacy migration, serialize combined checkpoints and attachment operations, and drain all writes on close. No audio routing or UI is enabled by this storage candidate.
