@@ -6,7 +6,7 @@ const emit = (target, type, detail) => target.dispatchEvent(new CustomEvent(type
 const copy = value => structuredClone(value);
 const timeLabel = value => new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
-function downloadBlob(blob, filename) {
+export function downloadBlob(blob, filename) {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;

@@ -1,4 +1,5 @@
-import { ProjectController } from './project-controller.js';
+import { ProjectController, downloadBlob } from './project-controller.js';
+import { encodeBridgeBundle, readBridgeBundle } from './bridge-bundle.js';
 import { validateProject } from './project.js';
 import { SessionHost, safeSession } from './session.js';
 
@@ -16,6 +17,26 @@ export class BridgeController extends ProjectController {
     this.guardRecovery = true;
   }
   async init() { await super.init(); await this.claim(); return this; }
+  // A project-only bundle is an explicitly labelled portable backup. Do not
+  // accept media-bearing bundles until the controller can preserve and render
+  // the complete media state. The legacy JSON controls remain available.
+  async saveBundle() {
+    this.assertWritable();
+    const bytes = encodeBridgeBundle(this.project, null);
+    const name = this.project.name.replace(/[^\p{L}\p{N}._-]+/gu, '-').replace(/^-+|-+$/gu, '').slice(0, 80) || 'daewaeb-project';
+    downloadBlob(new Blob([bytes], { type: 'application/octet-stream' }), name + '.daewaeb-bridge');
+    this.report('Project-only bundle downloaded. Keep it as a portable backup.');
+  }
+
+  async loadBundle(file) {
+    const assertCurrent = this.captureReplacementGuard();
+    const bundle = await readBridgeBundle(file);
+    assertCurrent();
+    if (bundle.mediaBytes !== null)
+      throw new Error('This bundle contains audio media. Media-bearing Bridge projects are not supported yet; the current project and original file are unchanged.');
+    await this.replaceProject(bundle.project, 'Project-only bundle loaded. Playback is stopped.');
+  }
+
   async handleAction(action, payload) {
     if (action === 'play') {
       if (this.getStats().state !== 'running') throw new Error('Press Play in the Bridge once to enable its audio output.');
