@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AudioEngine, eventsInWindow, positionAt, renderBridgeBundleWav } from '../src/core/engine.js';
 import { encodeBridgeBundle } from '../src/core/bridge-bundle.js';
+import { encodeMediaMix } from '../src/core/media-mix.js';
 import { bridgeMediaFixture } from './bridge-media-fixture.js';
 import { encodeWav } from '../src/core/synthesis.js';
 import { createProject } from '../src/core/project.js';
@@ -46,7 +47,8 @@ class Node extends EventTarget {
   stops = [];
   connect() {}
   disconnect() {}
-  start(time) { this.starts.push(time); }
+  offsets = [];
+  start(time, offset) { this.starts.push(time); this.offsets.push(offset); }
   stop(time) { this.stops.push(time); }
   getFloatTimeDomainData(data) { data.fill(0.125); }
 }
@@ -264,4 +266,79 @@ test('bundle rendering validates before allocating audio and uses one unquantize
     if (previous === undefined) delete globalThis.OfflineAudioContext;
     else globalThis.OfflineAudioContext = previous;
   }
+});
+
+async function longMediaFixture() {
+  const pcm = new Float32Array(8000 * 6).fill(0.25);
+  const bytes = await encodeWav({numberOfChannels:1,sampleRate:8000,length:pcm.length,getChannelData:()=>pcm}).arrayBuffer();
+  return encodeMediaMix({name:'Long audio',masterGain:1,tracks:[
+    {id:'a',name:'a.wav',gain:1,pan:-1,mute:false,solo:false,bytes},
+    {id:'b',name:'b.wav',gain:0.5,pan:1,mute:false,solo:false,bytes}
+  ]});
+}
+
+test('one-pass media extends live transport, resumes at original PCM seconds and cancels the old source', async () => {
+  const previous = globalThis.AudioContext;
+  globalThis.AudioContext = FakeContext;
+  const engine = new AudioEngine();
+  try {
+    const project = createProject();
+    project.notes = []; project.drums = [];
+    project.transport.loop = false; project.transport.metronome = false;
+    project.transport.bpm = 120;
+    engine.setProject(project, await longMediaFixture());
+    await engine.start();
+    const ctx = engine.context;
+    assert.equal(ctx.sources.length, 1);
+    assert.equal(ctx.sources[0].offsets[0], 0);
+    ctx.currentTime = 4.525; engine._tick();
+    assert.equal(engine.getStats().playing, true);
+    assert.equal(engine.getStats().beat, 9);
+    engine.pause();
+    assert.equal(ctx.sources[0].stops.at(-1), 4.525);
+    assert.equal(engine._voices.size, 0);
+    await engine.start();
+    assert.equal(ctx.sources.length, 2);
+    assert.equal(ctx.sources[1].offsets[0], 4.5);
+    engine.seek(10);
+    assert.equal(ctx.sources[1].stops.at(-1), 4.525);
+    assert.equal(ctx.sources[2].offsets[0], 5);
+    assert.equal(engine._voices.size, 1);
+    ctx.currentTime = 5.6; engine._tick();
+    assert.equal(engine.getStats().beat, 12);
+    assert.equal(engine.getStats().playing, false);
+    engine.setProject(project, null);
+    assert.throws(() => engine.seek(9), /between 0 and 8/);
+  } finally { await engine.close(); globalThis.AudioContext = previous; }
+});
+
+test('live media rejects loop and malformed replacements atomically and stops on tempo changes', async () => {
+  const previous = globalThis.AudioContext;
+  globalThis.AudioContext = FakeContext;
+  const engine = new AudioEngine();
+  try {
+    const project = createProject();
+    project.notes = []; project.drums = [];
+    project.transport.loop = false; project.transport.metronome = false;
+    const bytes = await longMediaFixture();
+    engine.setProject(project, bytes);
+    new Uint8Array(bytes).fill(0);
+    await engine.start();
+    const prior = engine.project;
+    assert.throws(() => engine.setProject({...project,transport:{...project.transport,loop:true}}), /Disable loop/);
+    assert.throws(() => engine.setProject(project, bytes), /media mix/);
+    assert.equal(engine.project, prior);
+    assert.equal(engine.getStats().playing, true);
+    assert.equal(engine.context.sources.length, 1);
+    engine.context.currentTime = 0.5;
+    engine.setProject({...project,transport:{...project.transport,bpm:60}});
+    assert.equal(engine.getStats().playing, false);
+    assert.equal(engine.getStats().beat, 0);
+    assert.equal(engine.context.sources[0].stops.at(-1), 0.5);
+    await engine.start();
+    engine.context.state = 'suspended';
+    engine.context.dispatchEvent(new Event('statechange'));
+    assert.equal(engine._voices.size, 0);
+    assert.equal(engine.context.sources[1].stops.at(-1), 0.5);
+  } finally { await engine.close(); globalThis.AudioContext = previous; }
 });
