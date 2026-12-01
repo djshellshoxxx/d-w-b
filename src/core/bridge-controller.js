@@ -79,7 +79,9 @@ export class BridgeController extends ProjectController {
   close() {
     this.bridgeClosed = true;
     this.writable = false;
-    this.host?.close();
+    // An in-flight checkpoint must finish before another Bridge can recover.
+    // Queued writes recheck writable and reject instead of starting after close.
+    this.host?.close(this._saveQueue);
     super.close();
   }
 }

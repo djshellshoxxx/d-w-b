@@ -1814,6 +1814,46 @@ def run(browser_name):
                     }
                 }"""), 'Bridge must not advertise an owner before locked recovery completes'
                 print('Bridge locked recovery before peer handshake: passed', flush=True)
+                assert page.evaluate("""async () => {
+                    const {BridgeController} = await import('/src/core/bridge-controller.js');
+                    const session = 'checkpoint-' + crypto.randomUUID();
+                    const owner = new BridgeController(session);
+                    const successor = new BridgeController(session);
+                    const lockName = 'daewaeb:bridge:' + session;
+                    let finish, entered;
+                    const boundary = new Promise(resolve => { entered = resolve; });
+                    const original = owner.store.saveIfCurrent.bind(owner.store);
+                    let writes = 0;
+                    owner.store.saveIfCurrent = async (...args) => {
+                        writes++;
+                        await new Promise(resolve => { finish = resolve; entered(); });
+                        return original(...args);
+                    };
+                    try {
+                        if (!await owner.claim()) return false;
+                        await owner.dispatch({type:'project.rename',name:'Drained owner checkpoint'});
+                        const active = owner.checkpoint();
+                        await boundary;
+                        const queued = owner.checkpoint().then(() => false, error => /viewer/.test(error.message));
+                        owner.close();
+                        owner.close();
+                        const gated = !owner.host.active && !owner.writable &&
+                            !await navigator.locks.request(lockName,{ifAvailable:true},lock => Boolean(lock));
+                        finish();
+                        await active;
+                        const rejected = await queued;
+                        // Wait for the actual lock release, not an arbitrary sleep.
+                        await navigator.locks.request(lockName, () => {});
+                        const claimed = await successor.claim();
+                        return gated && rejected && writes === 1 && claimed &&
+                            successor.project.name === 'Drained owner checkpoint' && !successor.getStats().playing;
+                    } finally {
+                        finish?.();
+                        owner.close();
+                        successor.close();
+                    }
+                }"""), 'Bridge must drain an active checkpoint before a successor can recover'
+                print('Bridge checkpoint ownership drain and queued write rejection: passed', flush=True)
                 check_attachment(browser, origin)
                 check_piano_export(browser, origin)
                 check_tool_startup_gate(browser, origin)

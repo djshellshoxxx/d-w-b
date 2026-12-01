@@ -117,3 +117,8 @@ Keep binary packages out of v1 snapshots and messages.
 ## DW-031 locked recovery handshake (candidate)
 
 SessionHost holds the Web Lock during an optional asynchronous preparation callback; it opens no BroadcastChannel, sends no welcome/pulse and accepts no requests until preparation succeeds. BridgeController stays non-writable, coalesces concurrent claims, reads current recovery under the lock, and uses latest or valid previous checkpoint. Storage failure leaves recovery baseline unknown and blocks recovery writes through the existing compare-and-swap guard; portable export remains available. Closing during preparation releases the lock and prevents late snapshot adoption or publication. No media attachment or playback routing is enabled by this change.
+
+
+## DW-031 checkpoint ownership drain (candidate)
+
+A closed Bridge must not start queued recovery writes. Recheck writability at the checkpoint's actual write boundary. Immediately disconnect peers and stop audio on close, but retain the Web Lock until any already-started checkpoint and its queue settle, whether successful or rejected. Repeated close is idempotent with respect to lock release. A successor reads recovery only after the old owner releases the lock. Browser tab destruction can terminate asynchronous work; the existing IndexedDB transaction/CAS remains the persistent safety boundary. This is not a guarantee that pending autosave completes on tab exit. Apply equivalent lifecycle guards to future attachment writes before enabling shared media.

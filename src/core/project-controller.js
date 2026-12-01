@@ -128,6 +128,8 @@ export class ProjectController extends EventTarget {
     const revision = this.revision;
     const operation = this._saveQueue.catch(() => {}).then(async () => {
       this.saveStatus = 'Saving…'; emit(this, 'status');
+      // A queued checkpoint may outlive its owner. Recheck at the write boundary.
+      this.assertWritable();
       if (this.guardRecovery) {
         if (!this.recoveryBaselineKnown) throw new PersistenceError('Local recovery was not read safely. Download your project before reloading.', 'unknown-baseline');
         // The successful transaction returns our own committed pair, not a later

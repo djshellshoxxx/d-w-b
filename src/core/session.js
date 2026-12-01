@@ -137,15 +137,21 @@ export class SessionHost extends EventTarget {
     event(this, 'peers');
   }
 
-  close() {
+  close(releaseAfter = null) {
     this.closed = true;
     if (this.active) this.send('closed');
     this.active = false;
     clearInterval(this.timer);
     this.channel?.close();
     this.channel = null;
-    this.release?.();
+    // Stop all peer access immediately, but keep the lock until an already
+    // started owner transaction settles. Repeated close cannot release it early.
+    const release = this.release;
     this.release = null;
+    if (release) {
+      if (releaseAfter) Promise.resolve(releaseAfter).then(release, release);
+      else release();
+    }
     for (const peer of this.peers.values()) peer.state = 'disconnected';
   }
 }

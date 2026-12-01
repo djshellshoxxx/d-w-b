@@ -142,3 +142,56 @@ test('closing Bridge during locked recovery cannot publish or adopt the delayed 
     if (oldDocument === undefined) delete globalThis.document; else globalThis.document = oldDocument;
   }
 });
+
+
+for (const fail of [false, true]) {
+  test('Bridge close drains active checkpoint and cancels queued write (' + (fail ? 'failure' : 'success') + ')', async () => {
+    const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    const oldDocument = globalThis.document;
+    globalThis.document = new EventTarget();
+    let held = false, released;
+    const lockDone = new Promise(resolve => { released = resolve; });
+    Object.defineProperty(globalThis, 'navigator', { configurable:true, value:{
+      locks:{request:async (_name, _options, callback) => {
+        held = true;
+        try { return await callback({name:'test lock'}); }
+        finally { held = false; released(); }
+      }},
+    }});
+    const bridge = new BridgeController('checkpoint-' + crypto.randomUUID());
+    bridge.store.read = async () => ({latest:null,previous:null});
+    let finishWrite, enterWrite, writes = 0;
+    const entered = new Promise(resolve => { enterWrite = resolve; });
+    bridge.store.saveIfCurrent = project => new Promise((resolve,reject) => {
+      writes++;
+      finishWrite = () => fail ? reject(new Error('Injected transaction failure')) :
+        resolve({latest:{project,savedAt:'2026-11-29T00:00:00.000Z'},previous:null});
+      enterWrite();
+    });
+    try {
+      assert.equal(await bridge.claim(), true);
+      const first = bridge.checkpoint().then(() => null, error => error);
+      await entered;
+      const queued = bridge.checkpoint().then(() => null, error => error);
+      bridge.close();
+      bridge.close();
+      assert.equal(bridge.host.active, false);
+      assert.equal(bridge.writable, false);
+      assert.equal(held, true);
+      assert.equal(writes, 1);
+      finishWrite();
+      const result = await first;
+      if (fail) assert.match(result.message, /Injected transaction failure/);
+      else assert.equal(result, null);
+      assert.match((await queued).message, /viewer/);
+      await lockDone;
+      assert.equal(held, false);
+      assert.equal(writes, 1);
+    } finally {
+      finishWrite?.();
+      bridge.close();
+      if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator); else delete globalThis.navigator;
+      if (oldDocument === undefined) delete globalThis.document; else globalThis.document = oldDocument;
+    }
+  });
+}
