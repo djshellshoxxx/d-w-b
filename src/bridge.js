@@ -24,14 +24,15 @@ function value(id, next) {
   if (document.activeElement !== element) element.value = String(next);
 }
 function availability() {
-  const editable = ready && controller?.writable && !replacing;
+  const editable = ready && controller?.writable && !controller?.migrating && !replacing;
   document.querySelectorAll('[data-edit]').forEach(element => { element.disabled = !editable || pending.has(element); });
   for (const id of ['save', 'export-wav']) $(id).disabled = !ready || !controller?.writable || pending.has($(id));
-  $('claim').disabled = !ready || pending.has($('claim'));
+  $('claim').disabled = !ready || controller?.migrating || pending.has($('claim'));
+  $('migrate-recovery').disabled = !editable || !controller?.canMigrateRecovery() || pending.has($('migrate-recovery'));
   $('undo').disabled = !editable || !controller?.history.length;
   $('redo').disabled = !editable || !controller?.future.length;
   $('restore').disabled = !editable || !controller?.snapshots.previous || pending.has($('restore'));
-  $('panic').disabled = !ready || !controller?.writable;
+  $('panic').disabled = !ready || !controller?.writable || controller?.migrating;
   for (const view of peers.values()) view.button.disabled = !editable || view.state === 'disconnected';
 }
 async function perform(action, button = null, exclusive = false) {
@@ -135,6 +136,7 @@ function renderProject() {
   text('owner-label', !ready ? 'Starting Bridge' : active ? 'Session owner' : 'Session unavailable');
   text('owner-caption', !ready ? 'Checking session ownership' : active ? `Master clock · ${session}` : 'Claim control when the session is available');
   $('claim').hidden = !ready || Boolean(active);
+  $('migrate-recovery').hidden = !ready || controller.store !== controller.legacyStore;
   availability();
 }
 
@@ -259,6 +261,14 @@ bindButton('new', () => controller.newProject(), true);
 bindButton('save', () => controller.save());
 bindButton('save-bundle', () => controller.saveBundle());
 bindButton('checkpoint', () => controller.checkpoint());
+bindButton('migrate-recovery', async () => {
+  if (!controller.canMigrateRecovery()) throw new Error('Save a checkpoint before migrating recovery.');
+  const reviewed = structuredClone(controller.snapshots);
+  const describe = item => item ? item.project.name + ' (' + item.savedAt + ')' : 'None';
+  if (!window.confirm('Migrate these local project-only checkpoints?\nLatest: ' + describe(reviewed.latest) +
+      '\nPrevious: ' + describe(reviewed.previous) + '\nLegacy recovery is retained. Playback stops; audio attachments are not included.')) return;
+  await controller.migrateRecovery(reviewed);
+}, true);
 bindButton('restore', () => controller.restore('previous'), true);
 bindButton('export-wav', () => controller.exportWav());
 bindButton('claim', () => controller.claim(), true);
