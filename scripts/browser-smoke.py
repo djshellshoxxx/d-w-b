@@ -1865,6 +1865,53 @@ def run(browser_name):
                 print('Bridge locked recovery before peer handshake: passed', flush=True)
                 assert page.evaluate("""async () => {
                     const {BridgeController} = await import('/src/core/bridge-controller.js');
+                    const {BridgeCombinedStore} = await import('/src/core/bridge-combined-store.js');
+                    const {SnapshotStore} = await import('/src/core/persistence.js');
+                    const {encodeBridgeBundle} = await import('/src/core/bridge-bundle.js');
+                    const {createProject} = await import('/src/core/project.js');
+                    const {bridgeMediaFixture} = await import('/tests/bridge-media-fixture.js');
+                    const session = 'live-combined-' + crypto.randomUUID();
+                    const combined = new BridgeCombinedStore(session);
+                    const legacy = new SnapshotStore('bridge:' + session);
+                    const owner = new BridgeController(session);
+                    const successor = new BridgeController(session);
+                    const a = {...createProject(),name:'Combined previous'};
+                    const b = {...a,name:'Combined latest'};
+                    const old = {...a,name:'Legacy must stay untouched'};
+                    const blockedSession = 'live-media-' + crypto.randomUUID();
+                    const mediaStore = new BridgeCombinedStore(blockedSession);
+                    const blocked = new BridgeController(blockedSession);
+                    try {
+                        await legacy.save(old);
+                        const oldPair = JSON.stringify(await legacy.read());
+                        const token = await combined.initializePair(encodeBridgeBundle(b,null),encodeBridgeBundle(a,null));
+                        if (!await owner.claim() || owner.project.name !== b.name || owner.snapshots.previous.project.name !== a.name) return false;
+                        await owner.checkpoint();
+                        if ((await combined.read()).token !== token || owner.snapshots.previous.project.name !== a.name) return false;
+                        await owner.dispatch({type:'project.rename',name:'Combined edit'});
+                        await owner.checkpoint();
+                        if ((await combined.read()).bundle.project.name !== 'Combined edit') return false;
+                        await owner.restore('previous');
+                        if (owner.project.name !== b.name || (await combined.read()).bundle.project.name !== b.name) return false;
+                        owner.close();
+                        await navigator.locks.request('daewaeb:bridge:' + session, () => {});
+                        if (!await successor.claim() || successor.project.name !== b.name ||
+                            successor.getStats().playing || JSON.stringify(await legacy.read()) !== oldPair) return false;
+                        const bytes = encodeBridgeBundle(a,await bridgeMediaFixture());
+                        const mediaToken = await mediaStore.initializePair(bytes);
+                        const refused = !await blocked.claim() && !blocked.writable && !blocked.host.active &&
+                            /contains audio media/.test(blocked.statusText);
+                        const retained = await mediaStore.read();
+                        return refused && retained.token === mediaToken &&
+                            new Uint8Array(bytes).every((byte,i) => byte === new Uint8Array(retained.bytes)[i]);
+                    } finally {
+                        owner.close(); successor.close(); blocked.close();
+                        await Promise.allSettled([legacy.close(),combined.close(),mediaStore.close()]);
+                    }
+                }"""), 'Existing combined project-only authority must support checkpoints, restore and reload without legacy writes; media is not stripped'
+                print('Bridge live combined project-only recovery and media refusal: passed', flush=True)
+                assert page.evaluate("""async () => {
+                    const {BridgeController} = await import('/src/core/bridge-controller.js');
                     const session = 'checkpoint-' + crypto.randomUUID();
                     const owner = new BridgeController(session);
                     const successor = new BridgeController(session);

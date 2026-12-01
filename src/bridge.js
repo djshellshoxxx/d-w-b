@@ -26,7 +26,8 @@ function value(id, next) {
 function availability() {
   const editable = ready && controller?.writable && !replacing;
   document.querySelectorAll('[data-edit]').forEach(element => { element.disabled = !editable || pending.has(element); });
-  for (const id of ['save', 'export-wav', 'claim']) $(id).disabled = !ready || pending.has($(id));
+  for (const id of ['save', 'export-wav']) $(id).disabled = !ready || !controller?.writable || pending.has($(id));
+  $('claim').disabled = !ready || pending.has($('claim'));
   $('undo').disabled = !editable || !controller?.history.length;
   $('redo').disabled = !editable || !controller?.future.length;
   $('restore').disabled = !editable || !controller?.snapshots.previous || pending.has($('restore'));
@@ -69,9 +70,14 @@ function snapshot(which, item) {
     text(`${which}-name`, which === 'latest' ? 'Make an edit or save a checkpoint.' : 'Kept when a new version saves.');
     return;
   }
-  const date = new Date(item.savedAt);
-  text(`${which}-time`, date.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }));
-  $(`${which}-time`).title = date.toLocaleString();
+  if (item.savedAt == null) {
+    text(`${which}-time`, 'Checkpoint · time unavailable');
+    $(`${which}-time`).title = 'This recovery format does not store checkpoint timestamps.';
+  } else {
+    const date = new Date(item.savedAt);
+    text(`${which}-time`, date.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+    $(`${which}-time`).title = date.toLocaleString();
+  }
   text(`${which}-name`, item.project.name);
 }
 function trackView(track) {
@@ -126,7 +132,7 @@ function renderProject() {
   if (active) window.name = ownerTarget;
   else if (window.name === ownerTarget) window.name = '';
   $('owner-dot').classList.toggle('connected', Boolean(active)); $('owner-dot').classList.toggle('stale', ready && !active);
-  text('owner-label', !ready ? 'Starting Bridge' : active ? 'Session owner' : 'View-only snapshot');
+  text('owner-label', !ready ? 'Starting Bridge' : active ? 'Session owner' : 'Session unavailable');
   text('owner-caption', !ready ? 'Checking session ownership' : active ? `Master clock · ${session}` : 'Claim control when the session is available');
   $('claim').hidden = !ready || Boolean(active);
   availability();

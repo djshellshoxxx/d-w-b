@@ -4,7 +4,7 @@ import { AudioEngine, renderWav } from './engine.js';
 
 const emit = (target, type, detail) => target.dispatchEvent(new CustomEvent(type, { detail }));
 const copy = value => structuredClone(value);
-const timeLabel = value => new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const timeLabel = value => value == null ? 'checkpoint (time unavailable)' : new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
 export function downloadBlob(blob, filename) {
   const url = URL.createObjectURL(blob);
@@ -176,7 +176,7 @@ export class ProjectController extends EventTarget {
       await this.checkpoint();
     } catch (error) {
       // With unsaved edits, a failed backup must never discard the current work.
-      if (wasDirty || this.dirty) throw error;
+      if (wasDirty || this.dirty || this.requireRecoveryBackup) throw error;
       backupError = error;
     }
     // Saving is asynchronous: a new local edit or lost ownership invalidates

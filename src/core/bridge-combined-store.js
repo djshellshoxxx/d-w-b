@@ -41,9 +41,9 @@ export function inspectCombinedRecord(record, session) {
   if (!exact(record, ['token', 'latest', 'previous']) || !isToken(record.token))
     throw new MediaRecoveryError('Invalid combined Bridge recovery record.', 'invalid-record');
   const latest = decodeSnapshot(record.latest, session);
-  if (latest) return { token: record.token, ...latest, recoveredPrevious: false };
   const previous = decodeSnapshot(record.previous, session);
-  if (previous) return { token: record.token, ...previous, recoveredPrevious: true };
+  if (latest) return { token: record.token, ...latest, latest, previous, recoveredPrevious: false };
+  if (previous) return { token: record.token, ...previous, latest: null, previous, recoveredPrevious: true };
   throw new MediaRecoveryError('No valid combined Bridge snapshot. Open a portable project backup.', 'invalid-record');
 }
 
@@ -52,14 +52,36 @@ export function inspectCombinedRecord(record, session) {
 // Callers must hold the session lock and explicitly handle fallback; never
 // merge these snapshots with the independent legacy project/media stores.
 export class BridgeCombinedStore extends SnapshotRecoveryStore {
-  constructor(session) {
+  constructor(session, { projectOnly = false } = {}) {
     super({
       dbName: BRIDGE_COMBINED_DB,
       storeName: BRIDGE_COMBINED_STORE,
-      inspect: record => inspectCombinedRecord(record, session),
-      snapshot: bytes => createCombinedSnapshot(session, bytes),
+      inspect: record => {
+        const result = inspectCombinedRecord(record, session);
+        if (projectOnly && result.token !== null) {
+          if (result.recoveredPrevious) throw new MediaRecoveryError('Combined recovery requires explicit review of the previous bundle.', 'review-required');
+          if ([result.latest, result.previous].some(item => item && item.bundle.mediaBytes !== null))
+            throw new MediaRecoveryError('Combined recovery contains audio media. This Bridge cannot open it yet; all stored bytes are preserved.', 'media-unsupported');
+        }
+        return result;
+      },
+      snapshot: bytes => {
+        const snapshot = createCombinedSnapshot(session, bytes);
+        if (projectOnly && decodeBridgeBundle(snapshot.bytes).mediaBytes !== null)
+          throw new MediaRecoveryError('Project-only recovery cannot write audio media.', 'media-unsupported');
+        return snapshot;
+      },
+      sameSnapshot: (a, b) => {
+        if (!projectOnly || a.bytes.byteLength !== b.bytes.byteLength) return false;
+        const right = new Uint8Array(b.bytes);
+        return new Uint8Array(a.bytes).every((byte, i) => byte === right[i]);
+      },
       conflictMessage: 'Combined Bridge recovery changed. Reopen the committed project before retrying.',
     }, validateSession(session));
+  }
+  async readPair() {
+    const { token, latest, previous, recoveredPrevious } = await super.read();
+    return { token, latest: latest ?? null, previous: previous ?? null, recoveredPrevious };
   }
   async read() {
     const { token, snapshot, bundle, recoveredPrevious } = await super.read();
