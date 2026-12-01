@@ -103,6 +103,9 @@ export class BridgeController extends ProjectController {
         // exists. Do not resume legacy writes without a new locked inspection.
         if (!this.bridgeClosed && this.host === host) {
           this.writable = false;
+          // The preceding checkpoint can fail before the normal transport stop.
+          // Cancel active and pending audio before giving up the session lock.
+          this.engine.stop();
           host.close(this._saveQueue);
           this.report('Migration not adopted. Claim control to inspect recovery again.');
         }

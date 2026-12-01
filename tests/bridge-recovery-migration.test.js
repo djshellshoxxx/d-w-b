@@ -55,3 +55,60 @@ test('live migration requires review, freezes edits, and adopts only committed a
     if (oldDocument === undefined) delete globalThis.document; else globalThis.document = oldDocument;
   }
 });
+
+test('failed preceding checkpoint stops audio before migration releases ownership', async () => {
+  const oldDocument = globalThis.document;
+  const originalMigrate = BridgeRecoveryAuthority.prototype.migrate;
+  globalThis.document = new EventTarget();
+  const bridge = new BridgeController('migration-drain-failure');
+  const project = createProject();
+  bridge.project = project;
+  bridge.engine.setProject(project);
+  bridge.writable = true;
+  bridge.recoveryBaselineKnown = true;
+  const pair = {latest:{project,savedAt:'2026-01-01T00:00:00.000Z'},previous:null};
+  bridge.snapshots = pair;
+  let failCheckpoint, released = 0, cancelled = 0, migrationCalls = 0;
+  bridge._saveQueue = new Promise((_, reject) => { failCheckpoint = reject; });
+  // Simulate a running transport and scheduled voice without a native device.
+  // Use the real AudioEngine.stop/cancellation path.
+  bridge.engine.playing = true;
+  bridge.engine._voices.add({start:0,end:1,cancel(){cancelled++;}});
+  const audioOperation = bridge.engine._operation;
+  bridge.host = {
+    active:true, epoch:'test', publish(){},
+    close(queue) {
+      if (!this.active) return;
+      assert.equal(bridge.getStats().playing,false);
+      assert.equal(bridge.engine._voices.size,0);
+      assert.equal(queue,bridge._saveQueue);
+      this.active=false;
+      released++;
+    }
+  };
+  BridgeRecoveryAuthority.prototype.migrate = async () => { migrationCalls++; throw new Error('Unexpected migration'); };
+  try {
+    assert.equal(bridge.canMigrateRecovery(),true);
+    const pending = bridge.migrateRecovery(structuredClone(pair));
+    const rejected = assert.rejects(pending,/Injected preceding checkpoint failure/);
+    await Promise.resolve();
+    failCheckpoint(new Error('Injected preceding checkpoint failure'));
+    await rejected;
+    assert.equal(bridge.writable,false);
+    assert.equal(bridge.host.active,false);
+    assert.equal(released,1);
+    assert.equal(cancelled,1);
+    assert.ok(bridge.engine._operation > audioOperation);
+    assert.equal(bridge.migrating,false);
+    assert.equal(bridge.store,bridge.legacyStore);
+    assert.deepEqual(bridge.snapshots,pair);
+    assert.equal(migrationCalls,0);
+  } finally {
+    // Settle the controlled queue and close even when an assertion fails.
+    failCheckpoint(new Error('Fixture cleanup'));
+    bridge.close();
+    await bridge._recoveryClose;
+    BridgeRecoveryAuthority.prototype.migrate = originalMigrate;
+    if (oldDocument === undefined) delete globalThis.document; else globalThis.document = oldDocument;
+  }
+});
