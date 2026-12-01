@@ -20,3 +20,6 @@
 /* Prevent long labels and status text from widening the narrow rack. */
 #arr-controls .field { min-width:0; max-width:100%; overflow-wrap:anywhere; }
 #arr-info,#arr-recovery,#arr-position-help { overflow-wrap:anywhere; }
+
+/* Leave a small layout-rounding margin above the 44 CSS-pixel hit target. */
+#arr-controls input,#arr-controls select,#arr-controls button { min-height:46px; }
