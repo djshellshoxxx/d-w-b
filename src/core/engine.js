@@ -1,6 +1,9 @@
 import { validateProject } from './project.js';
 import { createGraph, updateMix, scheduleSynth, scheduleDrum, scheduleClick, encodeWav } from './synthesis.js';
 
+import { readBridgeBundle } from './bridge-bundle.js';
+import { mixPcmTracks } from './media.js';
+
 const SEQUENCE_BEATS = 8;
 const EPSILON = 1e-8;
 const DRUM_PITCH = { kick: 36, snare: 38, hat: 42 };
@@ -293,14 +296,28 @@ export class AudioEngine extends EventTarget {
   }
 }
 
-async function renderBuffer(project) {
+async function renderBuffer(project, media = null) {
   const OfflineContext = globalThis.OfflineAudioContext || globalThis.webkitOfflineAudioContext;
   if (!OfflineContext) throw new Error('Offline audio rendering is unavailable in this browser.');
   const secondsPerBeat = 60 / project.transport.bpm;
   const noteEnd = project.notes.reduce((max, note) => Math.max(max, (note.beat + note.duration) * secondsPerBeat + project.instrument.release), SEQUENCE_BEATS * secondsPerBeat);
   const duration = Math.max(noteEnd, SEQUENCE_BEATS * secondsPerBeat + 0.35) + 0.05;
-  const context = new OfflineContext(2, Math.ceil(duration * 44100), 44100);
+  // Mix the validated media package without PCM16 quantization, then feed it
+  // through the same master as the built-in instruments. Media begins at t=0,
+  // plays once at its original speed, and may extend the eight-beat render.
+  const mix = media ? mixPcmTracks(media.tracks, media.masterGain) : null;
+  const sampleRate = 44100;
+  const mediaFrames = mix ? Math.ceil(mix.length * sampleRate / mix.sampleRate) : 0;
+  const context = new OfflineContext(2, Math.max(Math.ceil(duration * sampleRate), mediaFrames), sampleRate);
   const graph = createGraph(context, project);
+  if (mix) {
+    const buffer = context.createBuffer(2, mix.length, mix.sampleRate);
+    for (let channel = 0; channel < 2; channel++) buffer.getChannelData(channel).set(mix.getChannelData(channel));
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(graph.master);
+    source.start(0);
+  }
   for (const note of project.notes) scheduleSynth(context, graph.channels.get('keys').input, project.instrument, note, note.beat * secondsPerBeat, note.duration * secondsPerBeat);
   for (const hit of project.drums) scheduleDrum(context, graph.channels.get('drums').input, hit, hit.beat * secondsPerBeat);
   // The monitoring click is deliberately excluded from musical exports/previews.
@@ -310,6 +327,12 @@ async function renderBuffer(project) {
 /** Export the eight-beat composition once, including note and drum tails. */
 export async function renderWav(value) {
   return encodeWav(await renderBuffer(validateProject(value)));
+}
+
+/** Read-only offline render of a validated portable bundle. Never adopt it into live state. */
+export async function renderBridgeBundleWav(file) {
+  const { project, mix } = await readBridgeBundle(file);
+  return { name: project.name, blob: encodeWav(await renderBuffer(project, mix)) };
 }
 
 /** Individual waveforms are pre-fader; master is the actual current mix. */

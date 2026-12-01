@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { AudioEngine, eventsInWindow, positionAt } from '../src/core/engine.js';
+import { AudioEngine, eventsInWindow, positionAt, renderBridgeBundleWav } from '../src/core/engine.js';
+import { encodeBridgeBundle } from '../src/core/bridge-bundle.js';
+import { bridgeMediaFixture } from './bridge-media-fixture.js';
 import { encodeWav } from '../src/core/synthesis.js';
 import { createProject } from '../src/core/project.js';
 
@@ -216,5 +218,50 @@ test('device interruption cancels a standalone audition even while transport is 
   } finally {
     await engine.close();
     globalThis.AudioContext = previous;
+  }
+});
+
+
+test('bundle rendering validates before allocating audio and uses one unquantized stereo media source', async () => {
+  const previous = globalThis.OfflineAudioContext;
+  let offline;
+  class Offline extends FakeContext {
+    constructor(channels, length, rate) {
+      super();
+      this.length = length; this.sampleRate = rate; this.channels = channels;
+      offline = this;
+    }
+    createBuffer(channels, length, sampleRate) {
+      const data = Array.from({length:channels}, () => new Float32Array(length));
+      return { length, sampleRate, getChannelData: index => data[index] };
+    }
+    async startRendering() {
+      const buffer = this.createBuffer(this.channels, this.length, this.sampleRate);
+      return { ...buffer, numberOfChannels: this.channels };
+    }
+  }
+  globalThis.OfflineAudioContext = Offline;
+  try {
+    await assert.rejects(renderBridgeBundleWav(new Blob(['invalid'])), /Bridge bundle/);
+    assert.equal(offline, undefined);
+    const project = createProject();
+    project.notes = []; project.drums = []; project.master.gain = 0.5;
+    const bytes = encodeBridgeBundle(project, await bridgeMediaFixture());
+    const result = await renderBridgeBundleWav(new Blob([bytes]));
+    assert.equal(result.name, project.name);
+    assert.equal(offline.sampleRate, 44100);
+    assert.equal(offline.sources.length, 1);
+    const source = offline.sources[0];
+    assert.deepEqual(source.starts, [0]);
+    assert.equal(source.buffer.sampleRate, 8000);
+    assert.equal(source.buffer.length, 2);
+    assert.ok(Math.abs(source.buffer.getChannelData(0)[0] - 0.1875) < 0.0001);
+    assert.ok(Math.abs(source.buffer.getChannelData(1)[0] - 0.09375) < 0.0001);
+    assert.equal(result.blob.type, 'audio/wav');
+    await renderBridgeBundleWav(new Blob([encodeBridgeBundle(project,null)]));
+    assert.equal(offline.sources.length, 0);
+  } finally {
+    if (previous === undefined) delete globalThis.OfflineAudioContext;
+    else globalThis.OfflineAudioContext = previous;
   }
 });
