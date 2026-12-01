@@ -1,0 +1,54 @@
+// Read-only dispatcher for the existing local project formats. Never adopts a session.
+import { renderWav, renderBridgeBundleWav } from './engine.js';
+import { readProjectFile } from './persistence.js';
+import { readMediaMix } from './media-mix.js';
+import { readArrangement, renderArrangement } from './arrangement.js';
+import { decodeEditorProject, MAX_EDITOR_PROJECT_BYTES } from './editor-project.js';
+import { decodePcm16Wav, mixPcmTracks, MEDIA_LIMITS } from './media.js';
+import { encodeWav } from './synthesis.js';
+
+async function boundedBytes(file, limit) {
+  if (!Number.isSafeInteger(file.size) || file.size < 1 || file.size > limit)
+    throw new Error('Input file is outside supported size limits.');
+  const bytes = await file.arrayBuffer();
+  if (!(bytes instanceof ArrayBuffer) || bytes.byteLength !== file.size)
+    throw new Error('Input file could not be read completely.');
+  return bytes;
+}
+
+export function exportFilename(name) {
+  const safe = name.replace(/[^\p{L}\p{N}_-]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'daewaeb';
+  return safe + '-export.wav';
+}
+
+export async function exportProjectFile(file) {
+  if (!file || typeof file.name !== 'string' || typeof file.arrayBuffer !== 'function')
+    throw new TypeError('Select a supported audio or project file.');
+  const lower = file.name.toLowerCase();
+  if (lower.endsWith('.daewaeb-bridge')) {
+    const { name, blob } = await renderBridgeBundleWav(file);
+    return { name, blob, kind: 'Bridge bundle' };
+  }
+  if (lower.endsWith('.daewaeb.json')) {
+    const project = await readProjectFile(file);
+    return { name: project.name, blob: await renderWav(project), kind: 'Composition' };
+  }
+  if (lower.endsWith('.daewaeb-mix')) {
+    const mix = await readMediaMix(file);
+    return { name: mix.name, blob: encodeWav(mixPcmTracks(mix.tracks, mix.masterGain)), kind: 'Media mix' };
+  }
+  if (lower.endsWith('.daewaeb-arrangement')) {
+    const { mix, starts } = await readArrangement(file);
+    return { name: mix.name, blob: encodeWav(renderArrangement(mix, starts)), kind: 'Arrangement' };
+  }
+  if (lower.endsWith('.daewaeb-edit')) {
+    const { name, editor } = decodeEditorProject(await boundedBytes(file, MAX_EDITOR_PROJECT_BYTES));
+    return { name, blob: new Blob([editor.exportWav()], { type: 'audio/wav' }), kind: 'Edited audio' };
+  }
+  if (lower.endsWith('.wav')) {
+    const bytes = await boundedBytes(file, MEDIA_LIMITS.maxFileBytes);
+    decodePcm16Wav(bytes); // Preserve the validated source byte-for-byte, including RIFF metadata.
+    return { name: file.name.slice(0, -4), blob: new Blob([bytes], { type: 'audio/wav' }), kind: 'PCM16 WAV copy' };
+  }
+  throw new Error('Unsupported input format. Select a dæwæb project or mono/stereo PCM16 WAV.');
+}

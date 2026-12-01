@@ -1795,6 +1795,45 @@ def check_bridge_portable_bundle(browser, origin):
         context.close()
 
 
+def check_standalone_export(browser, origin):
+    """Render actual source files with no Bridge owner or storage requirement."""
+    context = browser.new_context(accept_downloads=True)
+    try:
+        context.add_init_script("""Object.defineProperty(globalThis, 'indexedDB', {
+            configurable: true, get() { throw new Error('Export must not use recovery storage'); }
+        });""")
+        page = context.new_page()
+        page.goto(origin + '/export/')
+        expect(page.locator('#export-file')).to_be_enabled()
+        expect(page.locator('#export-render')).to_be_disabled()
+        mix = bytes(page.evaluate("""async () => {
+            const {encodeWav} = await import('/src/core/synthesis.js');
+            const {encodeMediaMix} = await import('/src/core/media-mix.js');
+            const samples = new Float32Array([0.25,-0.5,0.125,0]);
+            const bytes = await encodeWav({numberOfChannels:1,sampleRate:8000,length:4,getChannelData:()=>samples}).arrayBuffer();
+            return Array.from(new Uint8Array(encodeMediaMix({name:'Fixture',masterGain:0.5,tracks:[
+                {id:'one',name:'one',gain:0.5,pan:-1,mute:false,solo:false,bytes}]})));
+        }"""))
+        page.locator('#export-file').set_input_files({'name':'fixture.daewaeb-mix','mimeType':'application/octet-stream','buffer':mix})
+        page.locator('#export-render').click()
+        expect(page.locator('#export-status')).to_contain_text('Media mix ready')
+        with page.expect_download() as download:
+            page.locator('#export-download').click()
+        assert download.value.suggested_filename == 'Fixture-export.wav'
+        with wave.open(str(download.value.path()), 'rb') as audio:
+            assert (audio.getnchannels(),audio.getframerate(),audio.getnframes(),audio.getsampwidth()) == (2,8000,4,2)
+            frames = struct.unpack('<8h', audio.readframes(4))
+        assert frames[0] == 2047 and frames[1] == 0 and frames[2] == -4096, frames
+        page.locator('#export-file').set_input_files({'name':'invalid.daewaeb-mix','mimeType':'application/octet-stream','buffer':mix[:-1]})
+        expect(page.locator('#export-download')).to_be_hidden()
+        page.locator('#export-render').click()
+        expect(page.locator('#export-status')).to_contain_text('Render failed')
+        expect(page.locator('#export-download')).to_be_hidden()
+        print('Standalone Export: native file selection and exact WAV samples; stale result removed; storage denied: passed',flush=True)
+    finally:
+        context.close()
+
+
 def check_bridge_recovery_rescue(browser, origin):
     """A blocked owner can download exact inspected media bundles, not edit or play."""
     context = browser.new_context(accept_downloads=True)
@@ -2225,6 +2264,7 @@ def run(browser_name):
                 print('Bridge stale project read rejection and portable load: passed', flush=True)
                 check_bridge_portable_bundle(browser, origin)
                 check_bridge_recovery_rescue(browser, origin)
+                check_standalone_export(browser, origin)
                 check_attachment(browser, origin)
                 check_piano_export(browser, origin)
                 check_tool_startup_gate(browser, origin)

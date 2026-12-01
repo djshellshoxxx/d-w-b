@@ -85,3 +85,5 @@ WebSoundEdit remains separate. Reuse of its editor or DSP will follow a delibera
 The repository contains an [MIT license](LICENSE). Review the licenses of any third-party code, plugins, models, or assets before including them.
 
 The standalone Arranger (`/arranger/`) supports bounded PCM16 WAV clips, sample-frame timeline offsets, preview, portable `.daewaeb-arrangement` backup and stereo WAV export. The recovery candidate adds separate local current/previous snapshots and conflict detection. Storage denial or conflict leaves manual downloads available; keep an independent backup. Shared Bridge attachment, clip trimming and undo/redo remain future work.
+
+The standalone Export workspace candidate (`/export/`) renders supported local dæwæb composition, Bridge, media mix, arrangement and editor project files to PCM16 WAV using the existing renderers. Valid mono/stereo PCM16 WAV inputs are copied unchanged. Select a file, render, then explicitly download; no session adoption or recovery writes. Native browser qualification pending. This does not add foreign DAW formats or live media support.

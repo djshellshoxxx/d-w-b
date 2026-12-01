@@ -27,3 +27,7 @@ All tools below are planned. Every page must do useful work without another dæw
 - Actual output and browser/device behavior are verified.
 
 A plugin catalog without auditioning, an export page containing only links, or an editor page with placeholder controls does not meet these contracts.
+
+
+### DW-027 local Export candidate
+Standalone /export/ accepts .daewaeb.json, .daewaeb-bridge, .daewaeb-mix, .daewaeb-arrangement, .daewaeb-edit and bounded mono/stereo PCM16 WAV. Existing validators enforce source bounds. Render through each format's existing export path (composition/Bridge stereo 44.1 kHz, mix/arrangement stereo at original rate, editor original rate/layout, WAV exact copy). One render at a time, explicit result download; old result revoked on new selection, rerender or page hide. No recovery writes, uploads, live session, external format support or plugin processing. Candidate acceptance: exact fixture PCM, malformed file refusal and no stale download; all three native browser engines and packaged Pages path must pass.
