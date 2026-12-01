@@ -2,6 +2,7 @@ import { applyCommand, createProject } from '../src/core/project.js';
 import { SnapshotStore, SNAPSHOT_DATABASE_NAME, SNAPSHOT_OBJECT_STORE } from '../src/core/persistence.js';
 
 import { BridgeCombinedStore } from '../src/core/bridge-combined-store.js';
+import { BridgeRecoveryAuthority } from '../src/core/bridge-recovery-authority.js';
 import { encodeBridgeBundle } from '../src/core/bridge-bundle.js';
 import { BridgeMediaStore } from '../src/core/bridge-media-store.js';
 import { bridgeMediaFixture } from './bridge-media-fixture.js';
@@ -45,6 +46,7 @@ export async function runPersistenceBrowserTests() {
   const combined = new BridgeCombinedStore(scope.slice(5));
   const combinedPeer = new BridgeCombinedStore(scope.slice(5));
   const isolatedCombined = new BridgeCombinedStore(scope.slice(5) + '-other');
+  const authority = new BridgeRecoveryAuthority(scope.slice(5) + '-other');
   let attachmentToken;
   const results = [];
   const check = async (name, fn) => {
@@ -216,6 +218,47 @@ export async function runPersistenceBrowserTests() {
       const latest = await combined.read();
       assert(latest.token === repaired && !latest.recoveredPrevious && latest.bundle.mediaBytes === null, 'Explicit repair must clear fallback.');
     });
+    await check('explicit legacy migration preserves both generations atomically', async () => {
+      const session = scope.slice(5) + '-other';
+      await navigator.locks.request('daewaeb:bridge:' + session, async lock => {
+        const guard = () => { assert(!!lock, 'Migration requires the session lock.'); };
+        await authority.legacy.save(first);
+        await authority.legacy.save(second);
+        const reviewed = await authority.inspect(guard);
+        assert(reviewed.kind === 'legacy' && !reviewed.requiresReview, 'Valid legacy pair must be reviewable.');
+        const put = IDBObjectStore.prototype.put;
+        IDBObjectStore.prototype.put = function(value,key) {
+          const request = put.call(this,value,key);
+          if (this.name === authority.combined.storeName && key === authority.combined.key) this.transaction.abort();
+          return request;
+        };
+        try { await rejects(() => authority.migrate(reviewed,guard), 'storage-failed'); }
+        finally { IDBObjectStore.prototype.put = put; }
+        assert((await authority.inspect(guard)).kind === 'legacy', 'Aborted migration must retain legacy authority.');
+        const result = await authority.migrate(reviewed,guard);
+        equal(result.bundle.project,second,'Migrated latest must match reviewed latest.');
+        assert(result.bundle.mediaBytes === null,'Legacy migration must not attach unreviewed media.');
+        equal(await authority.legacy.read(),reviewed.snapshots,'Legacy pair must remain intact.');
+        await rejects(() => authority.migrate(reviewed,guard));
+        await rejects(() => isolatedCombined.initializePair(encodeBridgeBundle(first,null)), 'conflict');
+        const db = await authority.combined.database();
+        await new Promise((resolve,reject) => {
+          const tx = db.transaction(authority.combined.storeName,'readwrite');
+          tx.oncomplete=resolve; tx.onabort=()=>reject(tx.error);
+          const store=tx.objectStore(authority.combined.storeName);
+          const request=store.get(authority.combined.key);
+          request.onsuccess=()=> {
+            const record=request.result;
+            record.latest.bytes=new ArrayBuffer(1);
+            store.put(record,authority.combined.key);
+          };
+        });
+        const recovered=await authority.inspect(guard);
+        assert(recovered.kind==='combined' && recovered.requiresReview && recovered.token===result.token,'Corrupt latest must retain combined authority and flag fallback.');
+        equal(recovered.bundle.project,first,'Previous legacy generation must survive migration as a complete bundle.');
+        assert(recovered.bundle.mediaBytes===null,'Previous generation must not attach staging data.');
+      });
+    });
     return results;
   } finally {
     // Remove only our randomized attachment test scopes, not the database.
@@ -228,7 +271,8 @@ export async function runPersistenceBrowserTests() {
       });
     }));
     await Promise.allSettled([attachment.close(), attachmentPeer.close(), isolatedAttachment.close(), combined.close(), combinedPeer.close(), isolatedCombined.close()]);
-    await Promise.allSettled([store.clear(), other.clear()]);
+    await Promise.allSettled([store.clear(), other.clear(), authority.legacy.clear()]);
+    await authority.close();
     await Promise.allSettled([store.close(), peer.close(), other.close()]);
   }
 }
