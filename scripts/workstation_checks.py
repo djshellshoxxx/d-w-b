@@ -69,6 +69,26 @@ def check_workstation_files(browser, origin):
             assert struct.unpack('<3h', audio.readframes(3)) == (-32768, 2, 37)
         page.locator('#export-channels').select_option('original')
         expect(page.locator('#export-download')).to_be_hidden()
-        print('Effects preset restore, undo and rejection; instrument shortcuts and octave; export cancel, retry and exact channels: passed', flush=True)
+        # This output is already rendered by OfflineAudioContext. Hosts that
+        # restrict workers still support the native, unchanged-channel download.
+        composition = page.evaluate("""async () => {
+            const policy = document.createElement('meta');
+            policy.httpEquiv = 'Content-Security-Policy';
+            policy.content = "worker-src 'none'";
+            document.head.append(policy);
+            const {createProject} = await import('/src/core/project.js');
+            return JSON.stringify(createProject());
+        }""")
+        page.locator('#export-file').set_input_files({
+            'name': 'song.daewaeb.json', 'mimeType': 'application/json', 'buffer': composition.encode(),
+        })
+        page.locator('#export-render').click()
+        expect(page.locator('#export-download')).to_be_visible()
+        with page.expect_download() as native:
+            page.locator('#export-download').click()
+        with wave.open(str(native.value.path()), 'rb') as audio:
+            assert (audio.getnchannels(), audio.getframerate()) == (2, 44100)
+            assert audio.getnframes() > 0
+        print('Portable rack, keyboard audition, cancellable PCM channels and native export under worker restrictions: passed', flush=True)
     finally:
         context.close()

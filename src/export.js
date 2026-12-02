@@ -34,6 +34,14 @@ function finish(job) {
   refresh();
 }
 
+function publishResult(result) {
+  resultUrl = URL.createObjectURL(result.blob);
+  link.href = resultUrl;
+  link.download = exportFilename(result.name);
+  link.hidden = false;
+  status.textContent = result.kind + ' ready. Choose Download rendered WAV.';
+}
+
 function stopJob() {
   if (!current) return;
   current.cancelled = true;
@@ -59,21 +67,21 @@ render.addEventListener('click', async () => {
     const native = /\.daewaeb(?:\.json|-bridge)$/i.test(file.name);
     const rendered = native ? await exportProjectFile(file) : null;
     if (job.cancelled) { finish(job); return; }
+    if (rendered && mode === 'original') {
+      publishResult(rendered);
+      finish(job);
+      return;
+    }
     const worker = job.worker = new Worker(new URL('./export-worker.js', import.meta.url), { type: 'module' });
     worker.onmessage = ({ data }) => {
       if (current !== job || job.cancelled) return;
       try {
         if (data.error) throw new Error(data.error);
-        const { name, blob, kind } = data.result;
-        resultUrl = URL.createObjectURL(blob);
-        link.href = resultUrl;
-        link.download = exportFilename(name);
-        link.hidden = false;
-        status.textContent = kind + ' ready. Choose Download rendered WAV.';
+        publishResult(data.result);
       } catch (error) { status.textContent = 'Render failed: ' + error.message; }
       finally { finish(job); }
     };
-    worker.onerror = event => {
+    worker.onerror = worker.onmessageerror = event => {
       if (current !== job) return;
       status.textContent = 'Render failed: ' + (event.message || 'The local renderer could not start.');
       finish(job);
