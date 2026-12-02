@@ -177,7 +177,10 @@ export class ProjectController extends EventTarget {
     return operation;
   }
 
-  async save() { downloadProject(this.project); this.report('Project file downloaded. Keep it for portable backup.'); }
+  // Subclasses must refuse representations that cannot contain their state.
+  captureExportProject() { return copy(this.project); }
+
+  async save() { downloadProject(this.captureExportProject()); this.report('Project file downloaded. Keep it for portable backup.'); }
 
   // Capture the replacement context before the first asynchronous read.
   // Comparing identity as well as revision prevents a connect/detach cycle
@@ -253,7 +256,7 @@ export class ProjectController extends EventTarget {
   async preview(pitch, velocity = 0.8, duration = 0.3) { this.assertWritable(); await this.engine.preview(pitch, velocity, duration); }
   getStats() { return this.engine.getStats(); }
   async exportWav() {
-    const project = copy(this.project);
+    const project = this.captureExportProject();
     const blob = await renderWav(project);
     downloadBlob(blob, `${project.name.replace(/[^\p{L}\p{N}_-]+/gu, '-').slice(0,60) || 'daewaeb'}-mix.wav`);
     this.report('WAV exported: one eight-beat sequence plus its release tail.');

@@ -196,3 +196,11 @@ The actual Bridge combined recovery path now uses the whole-state CAS adapter wi
 ## DW-031 explicit whole-state replacement and restore (candidate)
 
 Bridge replacement accepts an explicit state with validated project and mediaBytes; while the project-only gate remains active only null is accepted. JSON/new project explicitly supply null; a combined recovery snapshot must supply its own field, whereas the known legacy schema maps absent media to null. Both stored generations are validated before claim adoption. Replacement and restoration use the existing before/after backup transaction and stale-context guard; stage history before waiting, commit synchronously after the guard. Portable bundle backup now derives from authoritative private history and refuses omission. Three Node regressions added; qualification pending. This does not activate media-bearing projects or authorize incomplete peer exports.
+
+## DW-031 project-only export completeness boundary (candidate)
+
+Bridge JSON and composition-only WAV export require owner authority, private history agreement and no attached history or engine media. Session v2 snapshots include a mandatory boolean mediaAttached, never binary media. Version 1 peers must reload to avoid ignoring the flag. Connected tools retain the flag with the last accepted project even on disconnect; stale snapshots cannot downgrade it. Project-only export, recovery capture and detach reject media-bearing copies rather than silently discarding audio. Standalone complete projects retain their normal workflow. Two Node regression cases pending qualification. This is not media activation; complete portable save/open, restore, attachment and browser acceptance remain outstanding.
+
+### Equal-revision completeness ordering (candidate)
+
+A same-revision snapshot cannot clear an already observed mediaAttached=true flag. Cached response replays and unexpected engine media changes without a revision increment must not turn an incomplete peer copy into an apparently complete one. A strictly newer validated snapshot or a new handshake may establish completeness. Update revision, flag, stats and timeout before notifying consumers. Verify replay, new revision recovery and actual BroadcastChannel transport; no media adoption enabled.

@@ -20,11 +20,12 @@ test('standalone checkpoint, Bridge edit, disconnect, and stopped detach over Br
   const tool = new ToolController('mixer');
   let remote = { ...createProject(), name: 'Bridge fixture' };
   let revision = 0;
+  let mediaAttached = false;
   let recovery;
   tool.checkpoint = async () => { recovery = structuredClone(tool.project); };
   const host = new SessionHost({
     session,
-    getSnapshot: () => ({ project: remote, revision, stats: { playing: false, state: 'idle', beat: 0 } }),
+    getSnapshot: () => ({ project: remote, revision, stats: { playing: false, state: 'idle', beat: 0 }, mediaAttached }),
     onCommand: async command => { remote = applyCommand(remote, command); revision++; },
     onAction: async () => { throw new Error('No playback in this fixture.'); },
   });
@@ -40,6 +41,31 @@ test('standalone checkpoint, Bridge edit, disconnect, and stopped detach over Br
     assert.equal(remote.name, 'Connected edit');
     assert.equal(tool.project.name, 'Connected edit');
     assert.equal(tool.revision, 1);
+    // Exercise the actual wire, not a direct call to SessionClient.accept.
+    async function publishAndReceive(attached, advance) {
+      const received = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          tool.client.removeEventListener('snapshot', listener);
+          reject(new Error('No media completeness snapshot received'));
+        }, 2000);
+        function listener(event) {
+          clearTimeout(timer);
+          resolve(event.detail);
+        }
+        tool.client.addEventListener('snapshot', listener, {once:true});
+      });
+      mediaAttached = attached;
+      if (advance) revision++;
+      host.publish();
+      return received;
+    }
+    assert.equal((await publishAndReceive(true,true)).mediaAttached,true);
+    await assert.rejects(tool.save(),/attached audio/);
+    await assert.rejects(tool.detach(),/attached audio/);
+    assert.equal((await publishAndReceive(false,false)).mediaAttached,true);
+    await assert.rejects(tool.detach(),/attached audio/);
+    assert.equal((await publishAndReceive(false,true)).mediaAttached,false);
+    assert.deepEqual(tool.captureExportProject(),remote);
     const disconnected = new Promise((resolve, reject) => {
       const timer = setTimeout(() => { tool.removeEventListener('change', listener); reject(new Error('No disconnect received')); }, 2000);
       function listener() {

@@ -79,6 +79,8 @@ export class AudioEngine extends EventTarget {
   // Omitted media preserves the current mix during ordinary composition edits.
   // The session controller must guard adoption, recovery and history before using
   // this API. No existing UI/peer command attaches media yet.
+  get hasMedia() { return this._media !== null; }
+
   setProject(project, mediaBytes = undefined) {
     if (this._closed) throw new Error('This audio engine has been closed.');
     const next = validateProject(project);
