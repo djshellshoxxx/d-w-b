@@ -145,6 +145,64 @@ window.addEventListener('resize',cancelDrag);
 window.addEventListener('keydown',e=>{
   if(e.key==='Escape'&&drag){e.preventDefault();cancelDrag();}
 });
+function clipMixControls(index, track) {
+  const group = document.createElement('div');
+  group.className = 'editor-row arr-mix';
+  group.setAttribute('role', 'group');
+  group.setAttribute('aria-label', 'Mix ' + track.name);
+
+  function edit(field, value) {
+    const current = mix.tracks[index];
+    if (busy || current[field] === value) return;
+    const tracks = [...mix.tracks];
+    tracks[index] = {...current, [field]: value};
+    const next = {...mix, tracks};
+    history.record({mix, starts}, {mix: next, starts});
+    mix = next;
+    changed();
+  }
+
+  for (const [field, name, minimum] of [['gain', 'Gain', 0], ['pan', 'Pan', -100]]) {
+    const label = document.createElement('label');
+    label.className = 'field';
+    const caption = document.createElement('span');
+    const slider = document.createElement('input');
+    slider.type = 'range';
+    slider.id = 'arr-' + field + '-' + index;
+    slider.min = String(minimum);
+    slider.max = '100';
+    slider.step = '1';
+    slider.value = String(Math.round(track[field] * 100));
+    slider.setAttribute('aria-label', name + ' for ' + track.name);
+    function showValue() {
+      const percent = slider.valueAsNumber;
+      const value = field === 'gain' ? percent + '%' : percent === 0 ? 'Centre'
+        : Math.abs(percent) + '% ' + (percent < 0 ? 'left' : 'right');
+      slider.setAttribute('aria-valuetext', value);
+      caption.textContent = name + ' · ' + value;
+    }
+    showValue();
+    slider.addEventListener('input', showValue);
+    slider.addEventListener('change', () => edit(field, slider.valueAsNumber / 100));
+    label.append(caption, slider);
+    group.append(label);
+  }
+  for (const [field, name] of [['mute', 'Mute'], ['solo', 'Solo']]) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = name;
+    button.id = 'arr-' + field + '-' + index;
+    button.setAttribute('aria-label', name + ' ' + track.name);
+    button.setAttribute('aria-pressed', String(track[field]));
+    button.addEventListener('click', () => {
+      edit(field, !mix.tracks[index][field]);
+      button.setAttribute('aria-pressed', String(mix.tracks[index][field]));
+    });
+    group.append(button);
+  }
+  return group;
+}
+
 function render(){
   cancelDrag();
   $('arr-lanes').replaceChildren();
@@ -212,7 +270,7 @@ function render(){
       const next={mix:{...mix,tracks:mix.tracks.filter((_,j)=>j!==i)},starts:starts.filter((_,j)=>j!==i)};
       history.record({mix,starts},next);({mix,starts}=next);changed();render();$('arr-import').focus();
     };
-    group.append(label,first.field,end.field,apply,splitField,split,remove);row.append(title,track,group);$('arr-lanes').append(row);
+    group.append(label,first.field,end.field,apply,splitField,split,remove);row.append(title,track,clipMixControls(i,t),group);$('arr-lanes').append(row);
   }
   geometry();controls();
 }

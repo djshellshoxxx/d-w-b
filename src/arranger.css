@@ -23,3 +23,6 @@
 
 /* Leave a small layout-rounding margin above the 44 CSS-pixel hit target. */
 #arr-controls input,#arr-controls select,#arr-controls button { min-height:46px; }
+
+.arr-mix input[type=range] { width:9rem; max-width:100%; }
+.arr-mix button[aria-pressed=true] { color:#102025; background:#8de0df; border-color:#8de0df; }

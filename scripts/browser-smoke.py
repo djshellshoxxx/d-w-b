@@ -1301,6 +1301,53 @@ def check_arranger(browser, origin):
         expect(page.locator('#arr-redo')).to_be_enabled()
         page.locator('#arr-redo').click()
         expect(page.locator('#arr-start-1')).to_have_value('4000')
+        # One timeline lane can be mixed without altering the other clip or its source.
+        gain = page.get_by_role('slider', name='Gain for b.wav')
+        pan = page.get_by_role('slider', name='Pan for b.wav')
+        with page.expect_download() as dry_project:
+            page.locator('#arr-save').click()
+        gain.press('ArrowLeft')
+        pan.press('End')
+        page.get_by_role('button', name='Solo b.wav').click()
+        expect(gain).to_have_attribute('aria-valuetext', '99%')
+        expect(pan).to_have_attribute('aria-valuetext', '100% right')
+        with page.expect_download() as mixed_audio:
+            page.locator('#arr-export').click()
+        with wave.open(str(mixed_audio.value.path()), 'rb') as wav:
+            assert wav.getnframes() == 12000
+            assert wav.readframes(4000) == bytes(4 * 4000)
+            left, right = struct.unpack('<hh', wav.readframes(1))
+            assert (left, right) == (0, int(8192 * .99 * 32767 / 32768)), (left, right)
+        page.get_by_role('button', name='Mute b.wav').click()
+        with page.expect_download() as muted:
+            page.locator('#arr-export').click()
+        with wave.open(str(muted.value.path()), 'rb') as wav:
+            assert wav.readframes(12000) == bytes(4 * 12000)
+        with page.expect_download() as mixed_project:
+            page.locator('#arr-save').click()
+        expect(page.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
+        page.reload(wait_until='domcontentloaded')
+        expect(page.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.')
+        expect(gain).to_have_value('99')
+        expect(pan).to_have_value('100')
+        expect(page.get_by_role('button', name='Mute b.wav')).to_have_attribute('aria-pressed', 'true')
+        expect(page.get_by_role('button', name='Solo b.wav')).to_have_attribute('aria-pressed', 'true')
+        gain.press('End')
+        page.locator('#arr-undo').click()
+        expect(gain).to_have_value('99')
+        page.locator('#arr-redo').click()
+        expect(gain).to_have_value('100')
+        expect(page.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
+        page.locator('#arr-open').set_input_files(str(mixed_project.value.path()))
+        expect(gain).to_have_value('99')
+        expect(page.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
+        page.locator('#arr-open').set_input_files(str(dry_project.value.path()))
+        expect(gain).to_have_value('100')
+        expect(pan).to_have_value('0')
+        with page.expect_download() as reset_mix:
+            page.locator('#arr-export').click()
+        assert reset_mix.value.path().read_bytes() == original
+        print('Arranger clip mix: gain, pan, mute, solo, exact PCM, history, recovery and portable reopen: passed', flush=True)
         page.get_by_role('button', name='Remove b.wav').click()
         expect(page.locator('#arr-info')).to_contain_text('1 clip(s)')
         page.locator('#arr-undo').click()
@@ -1534,7 +1581,8 @@ def check_arranger(browser, origin):
             assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth + 1'), width
             for selector in ('#arr-start-1','#arr-trim-from-1','#arr-trim-to-1',
                              '#arr-split-frame-1','#arr-trim-apply-1','#arr-view',
-                             '#arr-view-start','#arr-export','#arr-save'):
+                             '#arr-view-start','#arr-export','#arr-save',
+                             '#arr-gain-1','#arr-pan-1','#arr-mute-1','#arr-solo-1'):
                 box=page.locator(selector).bounding_box()
                 assert box and box['width'] >= 44 and box['height'] >= 44, (width,selector,box)
                 assert box['x'] >= -1 and box['x']+box['width'] <= width+1, (width,selector,box)
