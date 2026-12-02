@@ -41,7 +41,9 @@ export class BridgeController extends ProjectController {
   // the complete media state. The legacy JSON controls remain available.
   async saveBundle() {
     this.assertWritable();
-    const bytes = encodeBridgeBundle(this.project, null);
+    const state = this.captureCheckpoint(this.combinedStore);
+    if (state.mediaBytes !== null) throw new Error('Project-only backup cannot preserve attached audio.');
+    const bytes = encodeBridgeBundle(state.project, state.mediaBytes);
     const name = this.project.name.replace(/[^\p{L}\p{N}._-]+/gu, '-').replace(/^-+|-+$/gu, '').slice(0, 80) || 'daewaeb-project';
     downloadBlob(new Blob([bytes], { type: 'application/octet-stream' }), name + '.daewaeb-bridge');
     this.report('Project-only bundle downloaded. Keep it as a portable backup.');
@@ -53,7 +55,7 @@ export class BridgeController extends ProjectController {
     assertCurrent();
     if (bundle.mediaBytes !== null)
       throw new Error('This bundle contains audio media. Media-bearing Bridge projects are not supported yet; the current project and original file are unchanged.');
-    await this.replaceProject(bundle.project, 'Project-only bundle loaded. Playback is stopped.');
+    await this.replaceWholeState(bundle, 'Project-only bundle loaded. Playback is stopped.');
   }
 
   // Rendering a selected local file needs no session ownership: it never
@@ -77,6 +79,47 @@ export class BridgeController extends ProjectController {
     if (this.#stateHistory.hasMedia)
       throw new Error('Project-only recovery cannot preserve attached audio.');
     return super.captureCheckpoint(store);
+  }
+
+  // JSON load/new explicitly replace with no media; ordinary commands retain
+  // their existing history semantics. Recovery must never infer null from an
+  // omitted combined field. Keep media activation disabled for this slice.
+  #projectOnlyState(state) {
+    if (!state || !Object.hasOwn(state, 'mediaBytes'))
+      throw new TypeError('Bridge replacement requires explicit media bytes or null.');
+    if (state.mediaBytes !== null)
+      throw new Error('Media-bearing Bridge projects are not supported yet; the current project is unchanged.');
+    return {project: validateProject(state.project), mediaBytes: null};
+  }
+
+  #recoveryState(snapshot, combined) {
+    // Only the legacy schema lacks a media field. Reject unexpected media
+    // even there instead of silently converting it to a project-only state.
+    return this.#projectOnlyState(combined || Object.hasOwn(snapshot, 'mediaBytes')
+      ? snapshot : {project: snapshot.project, mediaBytes: null});
+  }
+
+  async replaceProject(project, message) {
+    return this.replaceWholeState({project, mediaBytes: null}, message);
+  }
+
+  async replaceWholeState(state, message) {
+    this.assertWritable();
+    const target = this.#projectOnlyState(state);
+    const stage = this.#stateHistory.prepareReplace(target.project, target.mediaBytes);
+    return this.replaceWithBackup(() => this.#commitStage(stage, true), message);
+  }
+
+  async restore(which = 'previous') {
+    const assertCurrent = this.captureReplacementGuard();
+    if (which !== 'latest' && which !== 'previous') throw new Error('Invalid recovery generation.');
+    const store = this.store;
+    const stored = await store.read();
+    assertCurrent();
+    const snapshot = stored[which];
+    if (!snapshot) throw new Error('No recovery snapshot is available.');
+    const state = this.#recoveryState(snapshot, store === this.combinedStore);
+    await this.replaceWholeState(state, `Restored ${which} checkpoint. Playback is stopped.`);
   }
 
   get undoDepth() { return this.#stateHistory.undoDepth; }
@@ -110,11 +153,12 @@ export class BridgeController extends ProjectController {
       if (stop) this.engine.stop();
       return;
     }
+    if (stage.hasMedia) throw new Error('Media-bearing Bridge projects are not supported yet.');
     this.#withEngineEvents(() => {
       if (stop) this.engine.stop();
-      // Media activation remains intentionally disabled until recovery,
-      // portable files and peer/export guards can preserve the same state.
-      this.engine.setProject(stage.project);
+      // Explicit null keeps the engine and project-only history coherent.
+      // Media activation still requires portable and peer/export safeguards.
+      this.engine.setProject(stage.project, null);
       stage.commit();
       this.project = stage.project;
       this.revision++;
@@ -304,13 +348,16 @@ export class BridgeController extends ProjectController {
           catch (error) { recoveryError = error; return; }
         }
         if (this.bridgeClosed || host.closed || this.host !== host) return;
+        const isCombined = this.store === this.combinedStore;
+        const latest = stored.latest ? this.#recoveryState(stored.latest, isCombined) : null;
+        const previous = stored.previous ? this.#recoveryState(stored.previous, isCombined) : null;
         const snapshot = stored.latest || stored.previous;
+        const recovered = latest || previous;
         this.#withEngineEvents(() => {
-          if (snapshot) {
-            const recovered = validateProject(snapshot.project);
-            const history = new BridgeStateHistory(recovered);
-            this.engine.setProject(recovered);
-            this.project = recovered;
+          if (recovered) {
+            const history = new BridgeStateHistory(recovered.project, recovered.mediaBytes);
+            this.engine.setProject(recovered.project, recovered.mediaBytes);
+            this.project = recovered.project;
             this.#stateHistory = history;
           } else {
             // A new ownership epoch cannot retain undo from a prior owner.
