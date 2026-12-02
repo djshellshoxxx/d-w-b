@@ -176,7 +176,7 @@ export function scheduleClick(context, output, accent, start) {
   return voiceHandle(context, oscillator, envelope, [], start, start + 0.045);
 }
 
-export function encodeWav(buffer) {
+export function encodeWav(buffer, { pcm16Input = false } = {}) {
   const channels = buffer.numberOfChannels;
   const dataLength = buffer.length * channels * 2;
   const bytes = new ArrayBuffer(44 + dataLength);
@@ -202,7 +202,9 @@ export function encodeWav(buffer) {
   for (let sample = 0; sample < buffer.length; sample++) {
     for (let channel = 0; channel < channels; channel++) {
       const value = Math.max(-1, Math.min(1, channelData[channel][sample]));
-      view.setInt16(offset, value < 0 ? value * 0x8000 : value * 0x7fff, true);
+      // Decoded PCM16 already uses 1/32768 units, including positive samples.
+      const code = pcm16Input ? Math.min(32767, Math.round(value * 32768)) : value < 0 ? value * 0x8000 : value * 0x7fff;
+      view.setInt16(offset, code, true);
       offset += 2;
     }
   }

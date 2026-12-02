@@ -1,0 +1,60 @@
+"""Portable rack and export checks using synthetic files on an isolated origin."""
+import io
+import json
+import struct
+import wave
+
+from playwright.sync_api import expect
+
+
+def check_workstation_files(browser, origin):
+    context = browser.new_context(accept_downloads=True)
+    try:
+        page = context.new_page()
+        page.goto(origin + '/effects/')
+        bypass = page.get_by_role('button', name='Contour bypass')
+        bypass.click()
+        with page.expect_download() as result:
+            page.locator('#rack-save').click()
+        saved = result.value.path().read_bytes()
+        assert result.value.suggested_filename == 'rack.daewaeb-fx'
+        assert json.loads(saved)['layout']['devices'][0]['bypassed']
+        bypass.click()
+        preset = {'name': 'rack.daewaeb-fx', 'mimeType': 'application/json', 'buffer': saved}
+        page.locator('#rack-open').set_input_files(preset)
+        expect(bypass).to_have_attribute('aria-pressed', 'true')
+        page.locator('#undo').click()
+        expect(bypass).to_have_attribute('aria-pressed', 'false')
+        page.locator('#rack-open').set_input_files({**preset, 'buffer': b'{}'})
+        expect(page.locator('#layout-status')).to_contain_text('Preset rejected')
+        expect(bypass).to_have_attribute('aria-pressed', 'false')
+
+        source = io.BytesIO()
+        with wave.open(source, 'wb') as audio:
+            audio.setparams((2, 2, 16000, 0, 'NONE', 'not compressed'))
+            audio.writeframes(struct.pack('<6h', 32767, -32768, 1, 2, -105, 37))
+        page.goto(origin + '/export/')
+        page.locator('#export-file').set_input_files({
+            'name': 'stereo.wav', 'mimeType': 'audio/wav', 'buffer': source.getvalue(),
+        })
+        page.locator('#export-channels').select_option('right')
+        # Cancel synchronously so a machine fast enough to finish a three-frame
+        # render between separate automation commands still exercises the race.
+        page.evaluate("""() => {
+            document.querySelector('#export-render').click();
+            document.querySelector('#export-cancel').click();
+        }""")
+        expect(page.locator('#export-status')).to_have_text('Render cancelled.')
+        expect(page.locator('#export-download')).to_be_hidden()
+        page.locator('#export-render').click()
+        expect(page.locator('#export-download')).to_be_visible()
+        with page.expect_download() as result:
+            page.locator('#export-download').click()
+        with wave.open(str(result.value.path()), 'rb') as audio:
+            assert (audio.getnchannels(), audio.getframerate()) == (1, 16000)
+            assert struct.unpack('<3h', audio.readframes(3)) == (-32768, 2, 37)
+        page.locator('#export-channels').select_option('original')
+        expect(page.locator('#export-download')).to_be_hidden()
+        print('Effects preset restore, undo and rejection; export cancel, retry and exact channels: passed', flush=True)
+    finally:
+        context.close()

@@ -52,3 +52,17 @@ export async function exportProjectFile(file) {
   }
   throw new Error('Unsupported input format. Select a dæwæb project or mono/stereo PCM16 WAV.');
 }
+
+// Operate on the rendered output so trims, effect envelopes and timeline edits
+// are applied before channel selection. An unchanged layout keeps the exact RIFF bytes.
+export async function selectExportChannels(blob, mode) {
+  if (mode === 'original') return blob;
+  if (!['mono', 'left', 'right'].includes(mode)) throw new Error('Unsupported output channel selection.');
+  const { sampleRate, channels } = decodePcm16Wav(await blob.arrayBuffer());
+  if (channels.length === 1) return blob;
+  const [left, right] = channels;
+  let samples = mode === 'right' ? right : left;
+  if (mode === 'mono') samples = left.map((sample, i) => (sample + right[i]) / 2);
+  return encodeWav({ sampleRate, numberOfChannels: 1, length: samples.length, getChannelData: () => samples },
+    { pcm16Input: true });
+}

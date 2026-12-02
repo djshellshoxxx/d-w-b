@@ -16,6 +16,8 @@ import wave
 
 from playwright.sync_api import expect, sync_playwright
 
+from workstation_checks import check_workstation_files
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -2477,6 +2479,7 @@ def run(browser_name):
                 check_standalone_export(browser, origin)
                 check_standalone_instruments(browser, origin)
                 check_standalone_effects(browser, origin)
+                check_workstation_files(browser, origin)
                 check_live_media_engine(browser, origin)
                 check_attachment(browser, origin)
                 check_piano_export(browser, origin)
