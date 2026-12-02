@@ -49,3 +49,20 @@ test('combined recovery rejects invalid scope, version, token and malformed bund
   assert.throws(() => inspect({token, latest:{...latest,session:'other'}, previous:null}), /No valid/);
   assert.deepEqual(inspect(undefined), { token:null, snapshot:null, bundle:null, recoveredPrevious:false });
 });
+
+
+test('combined recovery recognizes identical whole bundles without conflating different media', async () => {
+  const project = createProject();
+  const media = await bridgeMediaFixture();
+  const attached = snapshot(encodeBridgeBundle(project, media));
+  const sameAttached = snapshot(attached.bytes.slice(0));
+  const detached = snapshot(encodeBridgeBundle(project, null));
+  const different = snapshot(encodeBridgeBundle({...project, name: 'Changed'}, media));
+  const full = new BridgeCombinedStore(session);
+  assert.equal(full.sameSnapshot(attached, sameAttached), true);
+  assert.equal(full.sameSnapshot(detached, snapshot(detached.bytes.slice(0))), true);
+  assert.equal(full.sameSnapshot(attached, detached), false);
+  assert.equal(full.sameSnapshot(attached, different), false);
+  const projectOnly = new BridgeCombinedStore(session, {projectOnly: true});
+  assert.equal(projectOnly.sameSnapshot(detached, snapshot(detached.bytes.slice(0))), true);
+});

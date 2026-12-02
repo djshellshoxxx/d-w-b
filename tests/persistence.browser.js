@@ -184,6 +184,12 @@ export async function runPersistenceBrowserTests() {
       const reopened = await combined.read();
       assert(reopened.token === next && reopened.bundle.mediaBytes === null, 'Detached replacement must survive reopen.');
       equal(reopened.bundle.project, second, 'Replacement project must survive reopen with no old media.');
+      // A repeated checkpoint must not erase the only distinct prior generation.
+      await rejects(() => combinedPeer.save(replacement.slice(0), token), 'conflict');
+      const repeated = await combined.save(replacement.slice(0), next);
+      assert(repeated === next, 'Identical combined save must retain the committed token.');
+      const pair = await combinedPeer.readPair();
+      equal(Array.from(new Uint8Array(pair.previous.snapshot.bytes)), Array.from(new Uint8Array(expected)), 'Identical save must preserve the exact previous media-bearing bundle.');
     });
     await check('combined Bridge rollback and whole-snapshot fallback', async () => {
       const before = await combined.read();
