@@ -257,3 +257,29 @@ test('Bridge delayed combined restore cannot overwrite an edit or change recover
     assert.equal(h.writes(),0);
   } finally { h.close(); }
 });
+
+test('Bridge project-only exports reject viewers, divergent history and attached engine audio before download or rendering', async () => {
+  const h = setup(), {bridge} = h;
+  try {
+    const original = structuredClone(bridge.project);
+    assert.deepEqual(bridge.captureExportProject(),original);
+    assert.equal(bridge.capturePeerSnapshot().mediaAttached,false);
+    bridge.writable = false;
+    await assert.rejects(bridge.save(),/viewer/);
+    await assert.rejects(bridge.exportWav(),/viewer/);
+    bridge.writable = true;
+    bridge.project = {...original,name:'Divergent'};
+    await assert.rejects(bridge.save(),/outside history/);
+    await assert.rejects(bridge.exportWav(),/outside history/);
+    assert.deepEqual(bridge.capturePeerSnapshot().project,original);
+    bridge.project = original;
+    bridge.engine.setProject({...original,transport:{...original.transport,loop:false}},await bridgeMediaFixture());
+    assert.equal(bridge.capturePeerSnapshot().mediaAttached,true);
+    assert.equal(Object.hasOwn(bridge.capturePeerSnapshot(),'mediaBytes'),false);
+    await assert.rejects(bridge.save(),/attached audio/);
+    await assert.rejects(bridge.exportWav(),/attached audio/);
+    assert.equal(h.writes(),0);
+    bridge.engine.setProject(original,null);
+    assert.deepEqual(bridge.captureExportProject(),original);
+  } finally { h.close(); }
+});

@@ -16,7 +16,7 @@ function harness() {
   let clients = 0;
   SessionClient.prototype.connect = async function () {
     clients++;
-    this.accept({ project: remote, revision: 4, stats: null });
+    this.accept({ project: remote, revision: 4, stats: null, mediaAttached: false });
     this.mode = 'connected';
   };
   return { controller, clients: () => clients, close() {
@@ -133,5 +133,36 @@ test('detached tool ignores late snapshots and status from its former client', a
     assert.equal(h.controller.mode, 'standalone');
     assert.deepEqual(h.controller.project, local);
     assert.equal(h.controller.getStats().playing, false);
+  } finally { h.close(); }
+});
+
+test('connected media metadata blocks incomplete export, recovery and detach even after disconnect', async () => {
+  const h = harness(), {controller} = h;
+  try {
+    controller.checkpoint = async () => {};
+    await controller.connect();
+    const client = controller.client;
+    const project = structuredClone(controller.project);
+    assert.deepEqual(controller.captureExportProject(),project);
+    assert.throws(() => client.accept({project,revision:5,stats:null}),/completeness flag/);
+    assert.equal(client.revision,4);
+    client.accept({project,revision:5,stats:null,mediaAttached:true});
+    await assert.rejects(controller.save(),/attached audio/);
+    await assert.rejects(controller.exportWav(),/attached audio/);
+    assert.throws(() => controller.captureCheckpoint(controller.store),/attached audio/);
+    await assert.rejects(controller.detach(),/attached audio/);
+    client.accept({project,revision:4,stats:null,mediaAttached:false});
+    await assert.rejects(controller.detach(),/attached audio/);
+    client.lose('Disconnected');
+    assert.equal(controller.mode,'disconnected');
+    await assert.rejects(controller.save(),/attached audio/);
+    await assert.rejects(controller.detach(),/attached audio/);
+    assert.equal(controller.client,client);
+    // Reconnect to a fresh complete snapshot before normal stopped detach.
+    await controller.connect();
+    assert.notEqual(controller.client,client);
+    await controller.detach();
+    assert.equal(controller.mode,'standalone');
+    assert.deepEqual(controller.captureExportProject(),project);
   } finally { h.close(); }
 });

@@ -5,6 +5,7 @@ import { SessionClient, safeSession } from './session.js';
 const emit = (target, type, detail) => target.dispatchEvent(new CustomEvent(type, { detail }));
 
 export class ToolController extends ProjectController {
+  #mediaAttached = false;
   constructor(kind) {
     super(`tool:${kind}`);
     this.kind = kind;
@@ -46,6 +47,7 @@ export class ToolController extends ProjectController {
       client.addEventListener('snapshot', event => {
         if (this.client !== client || this._closedTool) return;
         this.project = validateProject(event.detail.project);
+        this.#mediaAttached = event.detail.mediaAttached !== false;
         this.revision = event.detail.revision;
         emit(this, 'change');
       });
@@ -78,6 +80,7 @@ export class ToolController extends ProjectController {
   async detach() {
     if (this.mode === 'standalone') return;
     if (this._closedTool || this._connection) throw new Error('Wait for the connection attempt to finish before detaching.');
+    this.assertCompleteProject();
     const snapshot = validateProject(this.project);
     const previousClient = this.client;
     this.client = null;
@@ -95,6 +98,20 @@ export class ToolController extends ProjectController {
   assertWritable() {
     if (this._closedTool) throw new Error('This tool has been closed.');
     super.assertWritable();
+  }
+  assertCompleteProject() {
+    if (this.#mediaAttached || this.engine.hasMedia)
+      throw new Error('This project has attached audio that the tool cannot preserve. Use the Bridge for a complete backup or export.');
+  }
+  captureExportProject() {
+    this.assertWritable();
+    if (this.mode === 'connecting') throw new Error('Wait for the connection attempt before exporting.');
+    this.assertCompleteProject();
+    return super.captureExportProject();
+  }
+  captureCheckpoint(store) {
+    this.assertCompleteProject();
+    return super.captureCheckpoint(store);
   }
   async replaceProject(project, message) {
     if (this.mode !== 'standalone') throw new Error('Reconnect or detach before replacing a local project.');

@@ -1,7 +1,9 @@
 import { validateProject } from './project.js';
 
 const APP = 'daewaeb';
-const VERSION = 1;
+// Version 1 clients would silently ignore completeness metadata. Require a
+// matching version rather than allow a cached old client to omit media.
+const VERSION = 2;
 const now = () => performance.now();
 const event = (target, type, detail) => target.dispatchEvent(new CustomEvent(type, { detail }));
 const safeSession = value => /^[a-zA-Z0-9_-]{1,64}$/.test(value) ? value : 'main';
@@ -221,7 +223,7 @@ export class SessionClient extends EventTarget {
       if (!pending) return;
       this.pending.delete(message.requestId);
       clearTimeout(pending.timer);
-      try { this.accept(message.snapshot); } catch (error) { pending.reject(error); return; }
+      try { this.accept(message.snapshot); } catch (error) { pending.reject(error); this.lose(error.message); return; }
       if (message.ok) pending.resolve(); else pending.reject(new Error(message.error));
     }
   }
@@ -229,6 +231,7 @@ export class SessionClient extends EventTarget {
   accept(snapshot) {
     if (!snapshot || !Number.isSafeInteger(snapshot.revision)) throw new Error('Invalid Bridge snapshot.');
     if (snapshot.revision < this.revision) return;
+    if (typeof snapshot.mediaAttached !== 'boolean') throw new Error('Bridge snapshot has no valid media completeness flag. Reload both pages.');
     snapshot.project = validateProject(snapshot.project);
     event(this, 'snapshot', snapshot);
     this.revision = snapshot.revision;
