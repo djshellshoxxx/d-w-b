@@ -234,6 +234,12 @@ $('device-rack').addEventListener('click', event => {
   }
 });
 
+// A press on the current thumb may not emit input until the pointer moves.
+// Protect that gesture from a pending preset before its first value change.
+$('device-rack').addEventListener('pointerdown', event => {
+  if (event.target.closest('input[data-parameter]')) layoutGeneration++;
+});
+
 $('device-rack').addEventListener('input', event => {
   const input = event.target.closest('input[data-parameter]');
   if (!input) return;
