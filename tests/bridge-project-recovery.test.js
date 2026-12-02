@@ -95,3 +95,28 @@ test('whole-state CAS snapshots media and reviewed prior before await; no-op pre
   assert.equal(baseline.token,token);
   assert.deepEqual(baseline.previous.mediaBytes,original);
 });
+
+
+test('whole-state CAS rejects same-token changes to either reviewed generation', async () => {
+  const recovery = new BridgeWholeStateRecoveryStore(session);
+  const media = await bridgeMediaFixture();
+  const prior = createCombinedSnapshot(session, encodeBridgeBundle(a, media));
+  const record = {token,latest:raw(b),previous:prior};
+  const baseline = {token,latest:{project:b,mediaBytes:null,savedAt:null},
+    previous:{project:a,mediaBytes:media,savedAt:null}};
+  let current = record;
+  recovery.combined.save = async (bytes, supplied, assertReviewed) => {
+    assert.equal(supplied, token);
+    assertReviewed(recovery.combined.inspect(current));
+    return decodeBridgeBundle(bytes).project.name === b.name ? token : next;
+  };
+  assert.deepEqual(await recovery.saveIfCurrent({project:b,mediaBytes:null}, baseline), baseline);
+  current = {...record,previous:{...prior,bytes:new ArrayBuffer(1)}};
+  await assert.rejects(recovery.saveIfCurrent({project:b,mediaBytes:null}, baseline), error => error.code === 'conflict');
+  await assert.rejects(recovery.saveIfCurrent({project:c,mediaBytes:null}, baseline), error => error.code === 'conflict');
+  current = {...record,latest:raw(c)};
+  await assert.rejects(recovery.saveIfCurrent({project:b,mediaBytes:null}, baseline), error => error.code === 'conflict');
+  current = record;
+  assert.deepEqual(await recovery.saveIfCurrent({project:c,mediaBytes:null}, baseline),
+    {token:next,latest:{project:c,mediaBytes:null,savedAt:null},previous:baseline.latest});
+});

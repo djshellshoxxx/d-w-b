@@ -3,7 +3,7 @@
 import { BridgeCombinedStore } from './bridge-combined-store.js';
 import { encodeBridgeBundle, decodeBridgeBundle } from './bridge-bundle.js';
 import { validateProject } from './project.js';
-import { isToken } from './snapshot-recovery.js';
+import { MediaRecoveryError, isToken } from './snapshot-recovery.js';
 
 export class BridgeProjectRecoveryStore {
   constructor(session) { this.combined = new BridgeCombinedStore(session, { projectOnly: true }); }
@@ -32,6 +32,20 @@ function wholeSnapshot(bundle) {
   return { project: bundle.project, mediaBytes: bundle.mediaBytes, savedAt: null };
 }
 
+// A token detects normal writers, but storage corruption can change a
+// generation without advancing it. Compare the reviewed decoded state as
+// well, so a no-op cannot acknowledge a previous bundle that no longer exists.
+function matchesReviewed(entry, reviewed) {
+  if (!entry || !reviewed) return !entry && reviewed === null;
+  const { project, mediaBytes } = entry.bundle;
+  if (JSON.stringify(project) !== JSON.stringify(reviewed.project)) return false;
+  if (mediaBytes === null) return reviewed.mediaBytes === null;
+  if (!(reviewed.mediaBytes instanceof ArrayBuffer) ||
+      mediaBytes.byteLength !== reviewed.mediaBytes.byteLength) return false;
+  const right = new Uint8Array(reviewed.mediaBytes);
+  return new Uint8Array(mediaBytes).every((byte, i) => byte === right[i]);
+}
+
 export class BridgeWholeStateRecoveryStore {
   constructor(session) {
     this.combined = new BridgeCombinedStore(session, { requireValidLatest: true });
@@ -58,7 +72,11 @@ export class BridgeWholeStateRecoveryStore {
     const bytes = encodeBridgeBundle(state.project, state.mediaBytes);
     const latest = wholeSnapshot(decodeBridgeBundle(bytes));
     const reviewed = structuredClone(expected);
-    const token = await this.combined.save(bytes, reviewed.token);
+    const token = await this.combined.save(bytes, reviewed.token, current => {
+      if (!matchesReviewed(current.latest, reviewed.latest) ||
+          !matchesReviewed(current.previous, reviewed.previous))
+        throw new MediaRecoveryError('Combined recovery generations changed. Review the committed project before retrying.', 'conflict');
+    });
     if (token === reviewed.token) return reviewed;
     return { token, latest, previous: reviewed.latest };
   }

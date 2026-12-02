@@ -211,6 +211,30 @@ export async function runPersistenceBrowserTests() {
     await check('combined Bridge rollback and whole-snapshot fallback', async () => {
       const before = await combined.read();
       const reviewedBeforeCorruption = await wholeRecovery.read();
+      const originalPrevious = (await combined.readPair()).previous.snapshot;
+      const mutatePrevious = async snapshot => {
+        const db = await combined.database();
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(combined.storeName, 'readwrite');
+          tx.oncomplete = resolve; tx.onabort = () => reject(tx.error);
+          const store = tx.objectStore(combined.storeName);
+          const request = store.get(combined.key);
+          request.onsuccess = () => {
+            const record = request.result;
+            record.previous = snapshot;
+            store.put(record, combined.key);
+          };
+        });
+      };
+      // Corruption of the prior generation does not advance the CAS token.
+      // Both duplicate and distinct saves must reject the stale reviewed pair.
+      await mutatePrevious({...originalPrevious,bytes:new ArrayBuffer(1)});
+      await rejects(() => wholeRecovery.saveIfCurrent({project:second,mediaBytes:null},reviewedBeforeCorruption),'conflict');
+      await rejects(() => wholeRecovery.saveIfCurrent({project:first,mediaBytes:null},reviewedBeforeCorruption),'conflict');
+      const afterPriorFault = await wholeRecovery.read();
+      assert(afterPriorFault.token === before.token && afterPriorFault.previous === null, 'Prior corruption must not be acknowledged as an intact checkpoint or overwrite current authority.');
+      equal(afterPriorFault.latest.project, second, 'Rejected stale review must leave latest project intact.');
+      await mutatePrevious(originalPrevious);
       const put = IDBObjectStore.prototype.put;
       IDBObjectStore.prototype.put = function(value, key) {
         const request = put.call(this, value, key);
