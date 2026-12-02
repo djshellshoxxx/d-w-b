@@ -1,91 +1,60 @@
-# dæwæb
+# dæwæb · DAW Web
 
-**DAW Web — independent audio tools that work together as a browser DAW.**
+[![Circuit Drift Labs](docs/assets/circuit-drift-labs.svg)](https://djshellshoxxx.github.io/circuitdriftlabs/)
 
-Display name: **dæwæb**. Also known as **DAW Web**. Repository slug: `daewaeb`.
+Compose a pattern, record a take, cut it into clips, and render a WAV in your browser. Open a single tool for a quick edit, or use the **Bridge** rack to give Piano Roll and Mixer one transport, one synth, and one shared project. Audio processing and recovery run on your device.
 
-## Status
+**[Open DAW Web](https://djshellshoxxx.github.io/d-w-b/)** · [User guide](docs/wiki/Usage-Guide.md) · [GitHub Wiki](https://github.com/djshellshoxxx/d-w-b/wiki) · [Circuit Drift Labs](https://djshellshoxxx.github.io/circuitdriftlabs/)
 
-GUI design is the current priority. The repository includes initial Bridge, Piano Roll and Mixer prototypes, a standalone Effects layout preview, shared audio/project modules, and the product roadmap. These drafts have not completed browser integration or visual qualification and are not a full DAW. Plugin hosting and external-audio channels are not implemented.
+[![The Bridge rack with transport, project controls, and workspace modules](docs/assets/bridge-rack.png)](https://djshellshoxxx.github.io/d-w-b/bridge/)
 
-Read [GUI design direction](docs/GUI_DESIGN.md) for the screen plan: Bridge control centre, Phrase Canvas sequencer, vertical/horizontal mixer, and Arranger / Song view as the next design.
+## Make a first recording or pattern
 
-The approved visual direction is a realistic Reason-like rack with original devices and FL Studio as the functionality reference. Bridge now uses a physical master controller, a cabled patchbay and individual illuminated tool units. Every animated or strongly visual workspace belongs inside a rack-mounted screen. Effects have separate movable rack slots; WebCLAP and WAM 2 have dedicated CRT host housings with integration still planned. See the [Bridge rack design](docs/BRIDGE_RACK_GUI.md), [screen and CRT specification](docs/PLUGIN_CRT_SPEC.md), [mixer capability targets](docs/MIXER_CAPABILITIES.md), and [rack movement and routing](docs/RACK_INTERACTIONS.md).
+- **Start with notes.** Open [Piano Roll](https://djshellshoxxx.github.io/d-w-b/piano-roll/), click a piano key to audition it, and click grid cells to place notes. Choose **Play**, then **Save project** for an editable copy, **Export WAV** for a rendered take, or **Export MIDI** to continue the pattern in a sequencer.
+- **Start with a microphone.** Open [Recorder](https://djshellshoxxx.github.io/d-w-b/recorder/), choose an input, and press **Start recording**. Allow microphone access, press **Stop / cancel**, audition the take, and choose **Download WAV**. Open that file in Audio Editor or Arranger.
+- **Start with stems.** Import short mono/stereo PCM16 WAVs of the same sample rate in [Imported audio mixer](https://djshellshoxxx.github.io/d-w-b/mixer/?media=1). Balance the tracks, preview, and use **Save portable mix** to keep the source audio and fader settings together.
 
-## Run the draft
+## Workspaces
 
-Requires Node.js 20 or later; no production packages need installing.
+| Workspace | What you can do |
+| --- | --- |
+| [Bridge](https://djshellshoxxx.github.io/d-w-b/bridge/) | Run a shared session, adjust tempo, loop and transport, edit the synth and track controls, make checkpoints, restore a previous version, attach an imported media mix for single-pass playback, and download complete portable bundles or combined audio. The Studio URL also opens Bridge. |
+| [Piano Roll](https://djshellshoxxx.github.io/d-w-b/piano-roll/) | Compose an eight-beat pattern, change note length and velocity, audition the built-in synth, play the drum sequence, undo edits, save a project, or export MIDI and WAV. |
+| [Mixer](https://djshellshoxxx.github.io/d-w-b/mixer/) | Adjust synth, drum and master levels. Switch between channel strips and horizontal waveform lanes; use pan, mute, solo and peak meters. |
+| [Imported audio mixer](https://djshellshoxxx.github.io/d-w-b/mixer/?media=1) | Import up to eight tracks, set gain and pan, mute or solo tracks, undo or redo changes, preview, and export a stereo WAV. A portable mix contains the original WAVs. |
+| [Audio Editor](https://djshellshoxxx.github.io/d-w-b/audio-editor/) | Make a waveform or exact frame selection, trim, apply gain and fades, undo and redo, export the selection or full edit, and save either side of a split as an editable project. |
+| [Arranger](https://djshellshoxxx.github.io/d-w-b/arranger/) | Drag waveform clips or enter exact start frames, zoom, trim, split shared sources, set per-clip gain/pan/mute/solo, undo and redo, preview, and save a portable arrangement or stereo WAV. |
+| [Recorder](https://djshellshoxxx.github.io/d-w-b/recorder/) | Capture up to 60 seconds of mono/stereo audio, read the input peak, audition and download a take. Recovery keeps a completed take and a separately identified partial checkpoint when available. |
+| [Instruments](https://djshellshoxxx.github.io/d-w-b/instruments/) | Play five octave ranges with the onscreen keys or computer keyboard. Change waveform, attack, release and cutoff, then save or reopen a sound preset. |
+| [Effects](https://djshellshoxxx.github.io/d-w-b/effects/) | Route Contour EQ, Press compressor and Drift delay in series. Save and reopen rack presets, render a local WAV, and compare original and processed audio. |
+| [Export](https://djshellshoxxx.github.io/d-w-b/export/) | Turn supported composition, Bridge, mix, arrangement and editor files into PCM16 WAV. Keep rendered channels or export mono from the average, left or right channel. Cancel an in-progress render. The default WAV-to-WAV path preserves a valid input byte for byte. |
+
+![Arranger waveform lanes with clip-position and source-edit controls](docs/assets/arranger-timeline.png)
+
+![Effects rack with individual device panels and rendering controls](docs/assets/effects-rack.png)
+
+## Run locally
+
+Install Node.js 20 or later. The app uses native JavaScript modules and has no production dependencies to install.
 
 ```sh
+git clone https://github.com/djshellshoxxx/d-w-b.git
+cd d-w-b
 npm start
 ```
 
-Open `http://localhost:4173/bridge/`, `/mixer/`, `/piano-roll/`, `/audio-editor/`, or `/effects/`. Connected pages need the same origin, Web Locks and BroadcastChannel. Use HTTPS for hosted use. The Mixer includes a separate standalone imported audio mode at `/mixer/?media=1` with local PCM16 WAV import, controls, preview, portable mix save/open and WAV export. Automatic local media recovery retains current and previous snapshots and detects conflicting tab writes. Keep a separate portable backup; shared Bridge media integration remains pending. The built-in mixer starts with traditional strips and offers horizontal waveform lanes for the built-in synth/drum tracks. Effects supports saved local layouts and a candidate offline built-in EQ/compressor/delay WAV rendering workflow; it does not connect to Bridge or host plugins.
+Open [localhost:4173](http://localhost:4173/). The server listens on loopback. Set the `PORT` environment variable to choose a different port. For a hosted copy use HTTPS. The browser needs a secure context for microphone capture and Web Locks.
 
-`npm test` runs project-validation, audio-scheduler, connection-state and workspace-navigation unit tests. Native IndexedDB browser checks are provided in `tests/persistence.browser.js`. The optional `scripts/browser-smoke.py` runner and `.github/workflows/qualification.yml` are prepared for Chromium, Firefox and WebKit; see [validation](docs/VALIDATION.md) for commands and limitations. Hosted Chromium, Firefox and WebKit regression checks are active; full visual and physical-device acceptance remains pending.
+## Project files and recovery
 
-## Independent tools, connected Studio
+**WAV** is the rendered audio. A **portable project** keeps the material you can edit later. For example, `.daewaeb-arrangement` includes clip positions and original audio, and `.daewaeb-edit` includes source audio and edit history. Download the project file as well as the WAV if you intend to revise a take.
 
-Every aspect has its own page and a useful standalone workflow. Users can open the mixer, piano roll, editor, or recorder directly without first opening the Studio. Each tool provides the inputs, controls, preview/playback, and saving or export needed to complete its task.
+Audio imports accept RIFF PCM16 WAV, one or two channels, 8–48 kHz, up to 60 seconds per file. The imported mixer and Arranger also enforce a shared sample rate, an eight-track or eight-clip limit, and a combined source and decoded-sample budget. Local recovery belongs to the browser profile and origin. A downloaded backup survives clearing site data or changing computers. [Format and architecture reference](docs/wiki/Features-and-Architecture.md)
 
-The optional **Bridge** connects tools to one project, transport, audio engine and edit history. This is the control centre previously called Studio. Shared modules keep behavior consistent across standalone and connected operation.
+## Architecture and verification
 
-| Planned page | Standalone purpose |
-| --- | --- |
-| `/mixer/` | Import several audio files, mix them, and export the result |
-| `/piano-roll/` | Compose and hear notes with an included instrument; save/export the composition |
-| `/audio-editor/` | Open, select, edit, preview, and export audio |
-| `/arranger/` | Arrange imported clips on a timeline and save/export the arrangement |
-| `/recorder/` | Select an input, record, audition, and download a take |
-| `/instruments/` | Play an included instrument and save its sound settings |
-| `/effects/` | Process audio through an effect chain and export the result |
-| `/export/` | Open supported audio or project files and render/download the desired output |
-| `/plugins/` | Load and audition a compatible plugin with test audio or notes |
-| `/bridge/` (`/studio/` alias) | Create and coordinate a shared production session |
+Each tool has a real directory entry page. Shared modules in `src/core/` handle WAV decoding and rendering, composition commands, scheduling, portable formats and storage. Connected tools send commands to Bridge using BroadcastChannel; Web Locks elect the session owner. Recorder uses an AudioWorklet, and Effects renders through OfflineAudioContext. WebCLAP and WAM 2 rack displays reserve space for planned plugin hosts. Third-party plugin loading, native commercial DAW project import, and aligned overdubbing remain roadmap items.
 
-Most entries remain target workflows. Bridge, Piano Roll and the two-track built-in Mixer have audio/project prototypes. Effects has a GUI layout preview. The remaining Bridge slots are dark and labeled Planned; a title or placeholder does not satisfy a tool's functionality requirement.
+Run `npm test` for the Node suite. The qualification workflow also runs Playwright journeys in Chromium, Firefox and WebKit, then tests a staged copy under the GitHub Pages project path. Hardware microphone behavior and physical touch-device acceptance require separate checks.
 
-## Principles
-
-- Process audio locally on the user's device.
-- Target static website hosting for the browser edition.
-- Give every tool a directly accessible, independently usable page.
-- Reuse shared media, project, audio, storage, and plugin modules.
-- Preserve original media through nondestructive editing.
-- Provide portable project export alongside browser autosave.
-- Qualify desktop and touch workflows with actual browser/device evidence.
-- Target both WAM 2 and WebCLAP through separate adapters, qualifying specific plugin builds before claiming support.
-- Keep native VST3/CLAP hosting an optional future component.
-
-The standalone audio editor supports bounded PCM16 WAV import, waveform selection, nondestructive trim, undo/redo, selection preview and sample-exact edited WAV export. The portable `.daewaeb-edit` format preserves original WAV bytes and undo/redo history. Editor recovery adds local current/previous snapshots and rejects stale writers (hosted three-engine qualification). Keep separate portable backups. Bounded selection gain and linear fades use a backward-readable V2 project format (hosted qualification). Selection WAV export and independently saved left/right portable projects retain original WAV and undo ancestry (hosted qualification). Responsive editor controls, keyboard interaction and cancellation passed hosted three-engine qualification. Timeline clip splitting and Bridge attachment remain planned.
-
-The standalone recorder at `/recorder/` uses explicit microphone permission, bounded mono/stereo AudioWorklet capture, silent live output, input peak display, take audition and PCM16 WAV download. Native browser synthetic-input qualification passed. Finalized-take local recovery preserves exact WAV bytes, retains a previous valid snapshot and rejects stale writers (hosted three-engine qualification). Active-recording crash recovery and physical hardware remain unqualified.
-
-The standalone Arranger candidate at `/arranger/` imports up to eight common-rate PCM16 WAV clips, positions each by exact sample frame within a 60-second timeline, previews and exports the stereo mix, and saves/opens a media-inclusive portable arrangement. Browser qualification, local automatic recovery, clip trimming, history and Bridge attachment remain pending.
-
-## Future implementation checkpoint
-
-After GUI decisions, qualify the prototypes in real browsers. The standalone imported-audio mixer now has hosted regression evidence for two-file import, mixing, preview, media-inclusive save/reopen, recovery and export. Desktop/mobile ergonomics, physical audio-device testing and shared media routing remain follow-up acceptance items.
-
-## Documentation
-
-- [Architecture](docs/ARCHITECTURE.md)
-- [Standalone tool contracts](docs/TOOLS.md)
-- [Roadmap and task ledger](docs/ROADMAP.md)
-- [Plugin strategy](docs/PLUGIN_STRATEGY.md)
-- [Contributing](CONTRIBUTING.md)
-- [Gated GitHub Pages deployment](docs/PAGES_DEPLOYMENT.md)
-
-## Related work
-
-WebSoundEdit remains separate. Reuse of its editor or DSP will follow a deliberate review of interfaces, dependencies, licensing, and existing behavior. No WebSoundEdit source has been copied into this initialization.
-
-## Licensing
-
-The repository contains an [MIT license](LICENSE). Review the licenses of any third-party code, plugins, models, or assets before including them.
-
-The standalone Arranger (`/arranger/`) supports bounded PCM16 WAV clips, sample-frame timeline offsets, preview, portable `.daewaeb-arrangement` backup and stereo WAV export. The recovery candidate adds separate local current/previous snapshots and conflict detection. Storage denial or conflict leaves manual downloads available; keep an independent backup. Shared Bridge attachment, clip trimming and undo/redo remain future work.
-
-The standalone Export workspace (`/export/`) renders supported local dæwæb composition, Bridge, media mix, arrangement and editor project files to PCM16 WAV using the existing renderers. Valid mono/stereo PCM16 WAV inputs are copied unchanged. Select a file, render, then explicitly download; no session adoption or recovery writes. Hosted three-engine qualification passed. This does not add foreign DAW formats or live media support.
-
-The standalone Instruments workspace (`/instruments/`) auditions the existing built-in synth, exposes its sound parameters and saves/reopens local instrument presets. Hosted three-engine qualification passed; no plugin or hardware MIDI support.
+[Installation and testing](docs/wiki/Installation-and-Setup.md) · [Troubleshooting](docs/wiki/Troubleshooting-and-FAQ.md) · [Qualification runs](https://github.com/djshellshoxxx/d-w-b/actions/workflows/qualification.yml) · [Deployment](docs/PAGES_DEPLOYMENT.md) · [Roadmap](docs/ROADMAP.md) · [MIT license](LICENSE)
