@@ -181,3 +181,8 @@ Bridge now uses the staged whole-state history for command edits, portable repla
 ## DW-031 whole-state recovery controller contract (candidate)
 
 The existing combined recovery database now has an opt-in whole-state controller adapter with explicit `{project, mediaBytes}` checkpoint input, both exact recovery generations, no invented timestamps, and CAS result adoption without rereading a later writer. It captures caller and reviewed state before asynchronous storage, and rejects omitted media rather than converting omission into detach. Its underlying combined store refuses previous-only fallback at both read and write boundaries, even if corruption occurs after a valid read; the normal rescue path remains available and explicit repair is not enabled by this adapter. This is not a new database, migration, or live media activation. The project-only adapter and owner behavior remain unchanged. Native IndexedDB tests exercise attachment, detach, stale CAS, duplicate save and corruption-after-review across the same store. Node and browser qualification pending.
+
+
+## DW-031 live project-only recovery integrity (candidate)
+
+The live project-only adapter shares the whole-state reviewed-pair comparison inside the existing atomic CAS. Snapshot the reviewed pair before awaiting storage; return a private committed pair even for a duplicate, without changing the project-only public shape or allowing any media-bearing generation. This closes the same-token corruption/changed-generation gap on the current Bridge save path while retaining fail-closed media adoption. Native migration-path fault injection and a Node regression are included; qualification pending.

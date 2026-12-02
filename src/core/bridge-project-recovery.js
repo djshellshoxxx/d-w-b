@@ -16,10 +16,16 @@ export class BridgeProjectRecoveryStore {
     if (!isToken(expected?.token) || !expected.latest)
       throw new Error('Combined recovery must be explicitly initialized and reviewed before saving.');
     const validated = validateProject(project);
-    const token = await this.combined.save(encodeBridgeBundle(validated, null), expected.token);
-    if (token === expected.token) return expected;
+    const reviewed = structuredClone(expected);
+    // Apply the same reviewed-generation check as the whole-state adapter.
+    // The project-only store still refuses media in either generation.
+    const explicit = entry => entry ? { ...entry, mediaBytes: null } : null;
+    const token = await this.combined.save(encodeBridgeBundle(validated, null), reviewed.token, current => {
+      assertReviewedPair(current, explicit(reviewed.latest), explicit(reviewed.previous));
+    });
+    if (token === reviewed.token) return reviewed;
     // The CAS transaction rotates the reviewed latest, not a later reread.
-    return { token, latest: { project: validated, savedAt: null }, previous: expected.latest };
+    return { token, latest: { project: validated, savedAt: null }, previous: reviewed.latest };
   }
   async close() { await this.combined.close(); }
 }
@@ -44,6 +50,11 @@ function matchesReviewed(entry, reviewed) {
       mediaBytes.byteLength !== reviewed.mediaBytes.byteLength) return false;
   const right = new Uint8Array(reviewed.mediaBytes);
   return new Uint8Array(mediaBytes).every((byte, i) => byte === right[i]);
+}
+
+function assertReviewedPair(current, latest, previous) {
+  if (!matchesReviewed(current.latest, latest) || !matchesReviewed(current.previous, previous))
+    throw new MediaRecoveryError('Combined recovery generations changed. Review the committed project before retrying.', 'conflict');
 }
 
 export class BridgeWholeStateRecoveryStore {
@@ -73,9 +84,7 @@ export class BridgeWholeStateRecoveryStore {
     const latest = wholeSnapshot(decodeBridgeBundle(bytes));
     const reviewed = structuredClone(expected);
     const token = await this.combined.save(bytes, reviewed.token, current => {
-      if (!matchesReviewed(current.latest, reviewed.latest) ||
-          !matchesReviewed(current.previous, reviewed.previous))
-        throw new MediaRecoveryError('Combined recovery generations changed. Review the committed project before retrying.', 'conflict');
+      assertReviewedPair(current, reviewed.latest, reviewed.previous);
     });
     if (token === reviewed.token) return reviewed;
     return { token, latest, previous: reviewed.latest };
