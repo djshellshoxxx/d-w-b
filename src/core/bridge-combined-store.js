@@ -52,14 +52,15 @@ export function inspectCombinedRecord(record, session) {
 // Callers must hold the session lock and explicitly handle fallback; never
 // merge these snapshots with the independent legacy project/media stores.
 export class BridgeCombinedStore extends SnapshotRecoveryStore {
-  constructor(session, { projectOnly = false } = {}) {
+  constructor(session, { projectOnly = false, requireValidLatest = false } = {}) {
     super({
       dbName: BRIDGE_COMBINED_DB,
       storeName: BRIDGE_COMBINED_STORE,
       inspect: record => {
         const result = inspectCombinedRecord(record, session);
+        if ((projectOnly || requireValidLatest) && result.recoveredPrevious)
+          throw new MediaRecoveryError('Combined recovery requires explicit review of the previous bundle.', 'review-required');
         if (projectOnly && result.token !== null) {
-          if (result.recoveredPrevious) throw new MediaRecoveryError('Combined recovery requires explicit review of the previous bundle.', 'review-required');
           if ([result.latest, result.previous].some(item => item && item.bundle.mediaBytes !== null))
             throw new MediaRecoveryError('Combined recovery contains audio media. This Bridge cannot open it yet; all stored bytes are preserved.', 'media-unsupported');
         }
