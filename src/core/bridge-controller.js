@@ -79,15 +79,25 @@ export class BridgeController extends ProjectController {
     super.forwardEngineEvent(type, detail);
   }
 
+  #withEngineEvents(operation) {
+    const midi = [];
+    this.#engineEvents = midi;
+    try {
+      operation();
+    } finally {
+      this.#engineEvents = null;
+      for (const detail of midi) super.forwardEngineEvent('midi', detail);
+      super.forwardEngineEvent('status', this.statusText);
+    }
+  }
+
   #commitStage(stage, stop = false) {
     this.assertWritable();
     if (!stage) {
       if (stop) this.engine.stop();
       return;
     }
-    const midi = [];
-    this.#engineEvents = midi;
-    try {
+    this.#withEngineEvents(() => {
       if (stop) this.engine.stop();
       // Media activation remains intentionally disabled until recovery,
       // portable files and peer/export guards can preserve the same state.
@@ -99,11 +109,7 @@ export class BridgeController extends ProjectController {
       this.queueSave();
       emit(this, 'change');
       this.host?.publish();
-    } finally {
-      this.#engineEvents = null;
-      for (const detail of midi) super.forwardEngineEvent('midi', detail);
-      super.forwardEngineEvent('status', this.statusText);
-    }
+    });
   }
 
   commitEdit(project, { stop = false } = {}) {
@@ -286,19 +292,21 @@ export class BridgeController extends ProjectController {
         }
         if (this.bridgeClosed || host.closed || this.host !== host) return;
         const snapshot = stored.latest || stored.previous;
-        if (snapshot) {
-          const recovered = validateProject(snapshot.project);
-          const history = new BridgeStateHistory(recovered);
-          this.engine.setProject(recovered);
-          this.project = recovered;
-          this.#stateHistory = history;
-        } else {
-          // A new ownership epoch cannot retain undo from a prior owner.
-          this.#stateHistory = new BridgeStateHistory(this.project);
-        }
-        this.snapshots = stored;
-        this.saveStatus = snapshot ? (stored.token ? 'Recovered combined checkpoint · time unavailable' : 'Recovered browser checkpoint') : 'Not yet saved';
-        this.recoveryBaselineKnown = true;
+        this.#withEngineEvents(() => {
+          if (snapshot) {
+            const recovered = validateProject(snapshot.project);
+            const history = new BridgeStateHistory(recovered);
+            this.engine.setProject(recovered);
+            this.project = recovered;
+            this.#stateHistory = history;
+          } else {
+            // A new ownership epoch cannot retain undo from a prior owner.
+            this.#stateHistory = new BridgeStateHistory(this.project);
+          }
+          this.snapshots = stored;
+          this.saveStatus = snapshot ? (stored.token ? 'Recovered combined checkpoint · time unavailable' : 'Recovered browser checkpoint') : 'Not yet saved';
+          this.recoveryBaselineKnown = true;
+        });
       });
       if (this.bridgeClosed || host.closed || this.host !== host) return false;
       this.writable = started && host.active;

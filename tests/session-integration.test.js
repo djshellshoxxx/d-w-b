@@ -82,6 +82,12 @@ test('Bridge claim withholds peer handshake and writes until locked recovery com
   const bridge = new BridgeController(`test-${crypto.randomUUID()}`);
   bridge.combinedStore.read = async () => ({token:null,latest:null,previous:null});
   const recovered = { ...createProject(), name: 'Authoritative recovered project' };
+  const recoveryObservations = [];
+  bridge.addEventListener('status', () => {
+    if (bridge.engine.project?.name === recovered.name) recoveryObservations.push({
+      project:bridge.project.name, undo:bridge.undoDepth, redo:bridge.redoDepth, baseline:bridge.recoveryBaselineKnown
+    });
+  });
   let releaseRead, enteredRead;
   const entered = new Promise(resolve => { enteredRead = resolve; });
   bridge.store.read = () => new Promise(resolve => { releaseRead = resolve; enteredRead(); });
@@ -103,6 +109,8 @@ test('Bridge claim withholds peer handshake and writes until locked recovery com
     await client.connect();
     assert.deepEqual((await received).project, recovered);
     assert.equal(bridge.getStats().playing, false);
+    assert.ok(recoveryObservations.length > 0);
+    for (const state of recoveryObservations) assert.deepEqual(state,{project:recovered.name,undo:0,redo:0,baseline:true});
   } finally {
     releaseRead?.({latest:null,previous:null});
     client.close();
