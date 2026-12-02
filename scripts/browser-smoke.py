@@ -118,7 +118,13 @@ def check_piano_export(browser, origin):
             assert audio.getnframes() >= 44100 * 4
             pcm = audio.readframes(audio.getnframes())
             assert any(abs(value[0]) > 100 for value in struct.iter_unpack('<h', pcm)), 'Rendered note is silent'
-        print('Piano Roll composition, portable project roundtrip and non-silent stereo PCM export: passed', flush=True)
+        with page.expect_download() as midi_info:
+            page.get_by_role('button', name='Export MIDI').click()
+        assert midi_info.value.suggested_filename == 'Piano-export-fixture.mid'
+        midi = Path(midi_info.value.path()).read_bytes()
+        assert midi[:14] == b'MThd' + struct.pack('>IHHH', 6, 1, 3, 480)
+        assert bytes([0x90, 60, 102]) in midi and bytes([0x80, 60, 0]) in midi
+        print('Piano Roll composition, portable roundtrip, stereo PCM and MIDI downloads: passed', flush=True)
     finally:
         context.close()
 
