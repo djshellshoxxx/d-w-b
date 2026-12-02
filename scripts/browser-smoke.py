@@ -1297,6 +1297,54 @@ def check_recorder(browser, origin):
         expect(recovered.locator('#rec-draft-status')).to_have_text('No active recovery pending.')
         expect(recovered.locator('#rec-start')).to_be_enabled()
         print('Recorder finalized recovery acknowledgement waits for partial cleanup: passed',flush=True)
+        # Fail final WAV creation while the first active checkpoint is in flight.
+        # The new recording gate must remain closed until its partial is visible.
+        recovered.evaluate(fixture)
+        with recovered.expect_download() as before_failure:
+            recovered.locator('#rec-save').click()
+        finalized_bytes=before_failure.value.path().read_bytes()
+        recovered.evaluate("""async () => {
+            const {RecorderDraftStore}=await import('/src/core/recorder-draft.js');
+            const {RecorderTake}=await import('/src/core/recorder-take.js');
+            const save=RecorderDraftStore.prototype.save;
+            RecorderDraftStore.prototype.save=async function(bytes,...args){
+                if(bytes!==null)await new Promise(resolve=>{window.releaseFailedDraft=resolve;});
+                return save.call(this,bytes,...args);
+            };
+            RecorderTake.prototype.finish=function(){throw new Error('Injected finalization failure');};
+        }""")
+        recovered.locator('#rec-start').click()
+        expect(recovered.locator('#rec-state')).to_have_text('Recording',timeout=15000)
+        recovered.wait_for_function("typeof window.releaseFailedDraft==='function'",timeout=15000)
+        recovered.locator('#rec-stop').click()
+        expect(recovered.locator('#rec-state')).to_have_text('Recording could not be finalized.',timeout=10000)
+        expect(recovered.locator('#rec-feedback')).to_have_text('Injected finalization failure')
+        expect(recovered.locator('#rec-start')).to_be_disabled()
+        assert recovered.evaluate('window.fixtureTracks.every(t=>t.readyState==="ended")')
+        recovered.evaluate('window.fixtureContext.close()')
+        recovered.evaluate('window.releaseFailedDraft()')
+        expect(recovered.locator('#rec-draft-status')).to_contain_text('Recovered active recording:',timeout=15000)
+        expect(recovered.locator('#rec-start')).to_be_disabled()
+        with recovered.expect_download() as failed_partial:
+            recovered.locator('#rec-draft-download').click()
+        partial_bytes=failed_partial.value.path().read_bytes()
+        with wave.open(str(failed_partial.value.path()),'rb') as audio:
+            assert audio.getnframes()>=audio.getframerate() and any(audio.readframes(audio.getnframes()))
+        with recovered.expect_download() as preserved_final:
+            recovered.locator('#rec-save').click()
+        assert preserved_final.value.path().read_bytes()==finalized_bytes
+        recovered.reload(wait_until='domcontentloaded')
+        expect(recovered.locator('#rec-draft-status')).to_contain_text('Recovered active recording:',timeout=15000)
+        with recovered.expect_download() as reopened_failed_partial:
+            recovered.locator('#rec-draft-download').click()
+        assert reopened_failed_partial.value.path().read_bytes()==partial_bytes
+        with recovered.expect_download() as reopened_final:
+            recovered.locator('#rec-save').click()
+        assert reopened_final.value.path().read_bytes()==finalized_bytes
+        recovered.locator('#rec-draft-discard').click()
+        expect(recovered.locator('#rec-start')).to_be_enabled()
+        print('Recorder finalization failure retains pending partial and exact finalized WAV: passed',flush=True)
+
     finally:
         context.close()
 
