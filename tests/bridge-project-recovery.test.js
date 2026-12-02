@@ -158,3 +158,19 @@ test('live project-only CAS rejects same-token changes and snapshots reviewed in
   finish();
   assert.deepEqual(await pending,{token:next,latest:{project:c,savedAt:null},previous:{project:b,savedAt:null}});
 });
+
+
+test('whole-state contract with live project-only policy still blocks media and fallback', async () => {
+  const recovery = new BridgeWholeStateRecoveryStore(session,{projectOnly:true});
+  const media = await bridgeMediaFixture();
+  const attached = createCombinedSnapshot(session,encodeBridgeBundle(a,media));
+  const record = {token,latest:raw(b),previous:raw(a)};
+  recovery.combined.readPair = async () => recovery.combined.inspect(record);
+  const reviewed = await recovery.read();
+  assert.deepEqual(reviewed,{token,latest:{project:b,mediaBytes:null,savedAt:null},
+    previous:{project:a,mediaBytes:null,savedAt:null}});
+  assert.throws(() => recovery.combined.inspect({...record,latest:attached}),error=>error.code==='media-unsupported');
+  assert.throws(() => recovery.combined.inspect({...record,previous:attached}),error=>error.code==='media-unsupported');
+  assert.throws(() => recovery.combined.inspect({...record,latest:{...raw(b),bytes:new ArrayBuffer(1)}}),error=>error.code==='review-required');
+  assert.throws(() => recovery.combined.snapshot(encodeBridgeBundle(c,media)),error=>error.code==='media-unsupported');
+});

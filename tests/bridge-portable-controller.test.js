@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BridgeController } from '../src/core/bridge-controller.js';
-import { encodeBridgeBundle } from '../src/core/bridge-bundle.js';
+import { encodeBridgeBundle, decodeBridgeBundle } from '../src/core/bridge-bundle.js';
 import { bridgeMediaFixture } from './bridge-media-fixture.js';
 
 // Real Bridge controller and codec; only the browser persistence boundary is
@@ -136,4 +136,52 @@ test('Bridge engine rejection does not consume history or redo', async () => {
     await bridge.redo();
     assert.equal(bridge.project.name,'Second');
   } finally { h.close(); }
+});
+
+
+test('live combined checkpoints capture explicit whole state at enqueue and advance reviewed pair in order', async () => {
+  const previous = globalThis.document;
+  globalThis.document = new EventTarget();
+  const bridge = new BridgeController('whole-checkpoint-unit');
+  bridge.writable = true;
+  bridge.queueSave = () => {};
+  bridge.recoveryBaselineKnown = true;
+  bridge.store = bridge.combinedStore;
+  const token = 'a'.repeat(32), next = 'b'.repeat(32), last = 'c'.repeat(32);
+  const original = structuredClone(bridge.project);
+  bridge.snapshots = {token,latest:{project:original,mediaBytes:null,savedAt:null},previous:null};
+  const seen = [];
+  let release;
+  bridge._saveQueue = new Promise(resolve => {release = resolve;});
+  bridge.combinedStore.combined.save = async (bytes, expected) => {
+    const state = decodeBridgeBundle(bytes);
+    seen.push({name:state.project.name,media:state.mediaBytes,expected});
+    return seen.length === 1 ? next : last;
+  };
+  try {
+    await bridge.dispatch({type:'project.rename',name:'First queued state'});
+    const first = bridge.checkpoint();
+    await bridge.dispatch({type:'project.rename',name:'Second queued state'});
+    const second = bridge.checkpoint();
+    await bridge.dispatch({type:'project.rename',name:'Unsaved later state'});
+    release();
+    await Promise.all([first,second]);
+    assert.deepEqual(seen,[{name:'First queued state',media:null,expected:token},
+      {name:'Second queued state',media:null,expected:next}]);
+    assert.equal(bridge.snapshots.latest.project.name,'Second queued state');
+    assert.equal(bridge.snapshots.latest.mediaBytes,null);
+    assert.equal(bridge.snapshots.previous.project.name,'First queued state');
+    assert.equal(bridge.snapshots.previous.mediaBytes,null);
+    assert.equal(bridge.project.name,'Unsaved later state');
+    assert.equal(bridge.dirty,true);
+    bridge.project = {...bridge.project,name:'Out of band'};
+    await assert.rejects(bridge.checkpoint(),/outside history/);
+    assert.equal(seen.length,2);
+  } finally {
+    release?.();
+    bridge.close();
+    await bridge._recoveryClose;
+    if (previous === undefined) delete globalThis.document;
+    else globalThis.document = previous;
+  }
 });
