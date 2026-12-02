@@ -863,6 +863,16 @@ def check_editor_recovery(browser, origin):
         expect(first.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.')
         first.locator('#editor-undo').click()
         expect(first.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.')
+        token = """async () => {
+            const {EditorRecoveryStore} = await import('/src/core/editor-recovery.js');
+            const store = new EditorRecoveryStore();
+            try { return (await store.read()).token; } finally { await store.close(); }
+        }"""
+        before_noop = first.evaluate(token)
+        first.locator('#editor-trim').click()
+        expect(first.locator('#editor-feedback')).to_have_text('The selection already covers the whole clip.')
+        expect(first.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.')
+        assert first.evaluate(token) == before_noop
         restored = context.new_page()
         restored.goto(origin + '/audio-editor/', wait_until='domcontentloaded')
         expect(restored.locator('#editor-recovery-state')).to_have_text('Local editor recovery restored.')

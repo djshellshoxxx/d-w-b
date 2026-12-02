@@ -124,8 +124,14 @@ $('all').addEventListener('click',()=>{stop();setSelection(0,editor.frames);});
 for(const id of ['trim','undo','redo']) $(id).addEventListener('click',()=>{
   stop();
   try {
-    if(id==='trim') { const r=selection(); if(!r)return; editor.trim(r.start,r.end); }
-    else editor[id]();
+    if (id === 'trim') {
+      const range = selection();
+      if (!range) return;
+      if (!editor.trim(range.start, range.end)) {
+        feedback('The selection already covers the whole clip.');
+        return;
+      }
+    } else if (!editor[id]()) return;
     refresh(); markDirty(); feedback('Edit updated. Save a portable editor project for a separate backup.');
   } catch(error) { feedback(error.message); }
 });
