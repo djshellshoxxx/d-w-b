@@ -1,14 +1,14 @@
 /* Bridge is a physical studio overview. Telemetry and previews stay inside displays. */
 .bridge-page {
-  --bg: #121617;
-  --surface: #272d30;
-  --surface-2: #202629;
-  --surface-3: #394146;
-  --border: #4a5256;
-  --text: #ecede8;
-  --muted: #b3bdbd;
-  --accent: #b7f06b;
-  --green: #8cf0a4;
+  --bg:#0E1116;
+  --surface:#171B22;
+  --surface-2:#202630;
+  --surface-3:#2A303A;
+  --border:#526173;
+  --text:#E6E8EC;
+  --muted:#A8B2BC;
+  --accent:#E8532A;
+  --green:#7BC96F;
   background: radial-gradient(ellipse at 50% 0, #403b34 0, #1c2021 42%, #101314 78%);
   min-height: 100vh;
 }

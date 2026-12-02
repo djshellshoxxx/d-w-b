@@ -1,4 +1,4 @@
-.effects-shell{--bg:#17191a;--surface:#222527;--surface-2:#2d3234;--surface-3:#3b4244;--border:#434d4c;--muted:#b0bab5;--accent:#b7e68c;max-width:1660px}
+.effects-shell{--bg:#0E1116;--surface:#171B22;--surface-2:#202630;--surface-3:#2A303A;--border:#526173;--muted:#A8B2BC;--accent:#E8532A;max-width:1660px}
 body:has(.effects-shell){background:radial-gradient(ellipse at 50% 0%,#343a38 0,#17191a 65%)}
 .effects-shell .topbar{background:linear-gradient(#303536,#1b1e20);box-shadow:0 2px 8px #0008;border-bottom-color:#070808}
 .effects-shell main{padding:28px 32px 20px}

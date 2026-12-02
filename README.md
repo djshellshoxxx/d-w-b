@@ -1,5 +1,9 @@
 # dæwæb
 
+<a href="https://djshellshoxxx.github.io/circuitdriftlabs/"><img src="assets/cdl-mark.svg" alt="Circuit Drift Labs" width="48" height="48"></a>
+
+[Explore Circuit Drift Labs](https://djshellshoxxx.github.io/circuitdriftlabs/) · [Project index](https://djshellshoxxx.github.io/circuitdriftlabs/#projects)
+
 **DAW Web — independent audio tools that work together as a browser DAW.**
 
 Display name: **dæwæb**. Also known as **DAW Web**. Repository slug: `daewaeb`.
