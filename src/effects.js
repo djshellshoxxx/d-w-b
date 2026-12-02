@@ -1,5 +1,6 @@
 import { bindWorkspaceLink, workspaceTarget } from './workspace-navigation.js';
-import { TYPES, MAX_DEVICES, validateLayout } from './core/effects-layout.js';
+import { TYPES, MAX_DEVICES, validateLayout, encodeEffectsPreset, readEffectsPreset } from './core/effects-layout.js';
+import { downloadBlob } from './core/project-controller.js';
 import { renderEffectsWav } from './core/effects-render.js';
 
 const STORAGE_KEY = 'daewaeb:effects-layout:v1';
@@ -22,6 +23,7 @@ let state = freshLayout();
 let loadMessage = 'Layout ready. Load a WAV and render the built-in effect chain.';
 let storageFailed = false;
 const history = [];
+let layoutGeneration = 0;
 try {
   const saved = localStorage.getItem(STORAGE_KEY);
   if (saved) { state = validateLayout(JSON.parse(saved)); loadMessage = 'Your standalone rack layout has been restored. Plugin hosts remain planned.'; }
@@ -48,6 +50,7 @@ function save() {
 }
 
 function commit(change, message, focusId, focusAction) {
+  layoutGeneration++;
   history.push(clone(state));
   if (history.length > 30) history.shift();
   change();
@@ -153,6 +156,7 @@ function render(focusId, focusAction) {
 }
 
 function setView(view) {
+  layoutGeneration++;
   state.view = view;
   render();
   save();
@@ -168,6 +172,26 @@ function moveDevice(id, newIndex) {
   }, `${name} moved. Its signal connections are unchanged.`, id, newIndex > oldIndex ? 'up' : 'down');
 }
 
+$('rack-save').onclick = () => {
+  try {
+    downloadBlob(new Blob([encodeEffectsPreset(state)], { type: 'application/json' }), 'rack.daewaeb-fx');
+    notify('Rack preset downloaded.');
+  } catch (error) { notify(error.message, true); }
+};
+$('rack-open').addEventListener('change', async event => {
+  const file = event.target.files?.[0];
+  event.target.value = '';
+  if (!file) return;
+  const token = ++layoutGeneration;
+  try {
+    const layout = await readEffectsPreset(file);
+    if (token !== layoutGeneration) return;
+    commit(() => { state = layout; }, 'Rack preset opened. Undo restores the previous rack.');
+  } catch (error) {
+    if (token === layoutGeneration) notify('Preset rejected: ' + error.message, true);
+  }
+});
+
 $('front-view').onclick = () => setView('front');
 $('connections-view').onclick = () => setView('connections');
 $('add-device').onclick = () => {
@@ -178,6 +202,7 @@ $('add-device').onclick = () => {
 };
 $('undo').onclick = () => {
   if (!history.length) return;
+  layoutGeneration++;
   state = history.pop(); invalidateAudio(); render(); notify('Previous layout and control state restored.'); save();
 };
 
@@ -326,7 +351,7 @@ fxRender.addEventListener('click', async () => {
 });
 fxOriginal.addEventListener('click', () => { if (originalUrl) { fxAudio.pause(); fxAudio.src = originalUrl; $('fx-status').textContent = 'Original audio selected.'; } });
 fxProcessed.addEventListener('click', () => { if (processedUrl) { fxAudio.pause(); fxAudio.src = processedUrl; $('fx-status').textContent = 'Processed audio selected.'; } });
-window.addEventListener('pagehide', invalidateAudio);
+window.addEventListener('pagehide', () => { layoutGeneration++; invalidateAudio(); });
 refreshAudio();
 
 const querySession = new URLSearchParams(location.search).get('session') || 'main';

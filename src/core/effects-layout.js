@@ -25,7 +25,7 @@ export function validateLayout(input) {
   if (!input || input.version !== 1 || !Array.isArray(input.devices) || input.devices.length > MAX_DEVICES || !Array.isArray(input.chain)) throw new Error('Unsupported saved layout.');
   const ids = new Set();
   const devices = input.devices.map(device => {
-    if (!device || !Object.hasOwn(TYPES, device.kind) || typeof device.id !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(device.id) || ids.has(device.id)) throw new Error('A saved device could not be restored.');
+    if (!device || typeof device.kind !== 'string' || !Object.hasOwn(TYPES, device.kind) || typeof device.id !== 'string' || device.id === 'source' || !/^[a-zA-Z0-9_-]{1,64}$/.test(device.id) || ids.has(device.id)) throw new Error('A saved device could not be restored.');
     ids.add(device.id);
     const params = {};
     for (const [key, definition] of Object.entries(TYPES[device.kind].parameters || {})) {
@@ -39,3 +39,21 @@ export function validateLayout(input) {
   return { version: 1, view: input.view === 'connections' ? 'connections' : 'front', devices, chain: [...input.chain] };
 }
 
+
+// A preset contains controls and routing only. The largest 12-device rack fits in 16 KiB.
+export const MAX_EFFECTS_PRESET_BYTES = 16 * 1024;
+
+export function encodeEffectsPreset(layout) {
+  return JSON.stringify({ format: 'daewaeb.effects', version: 1, layout: validateLayout(layout) });
+}
+
+export async function readEffectsPreset(file) {
+  if (!file || !Number.isSafeInteger(file.size) || file.size < 1 || file.size > MAX_EFFECTS_PRESET_BYTES ||
+      typeof file.arrayBuffer !== 'function') throw new Error('Select an effects rack preset of at most 16 KiB.');
+  const bytes = await file.arrayBuffer();
+  if (!(bytes instanceof ArrayBuffer) || bytes.byteLength !== file.size) throw new Error('Incomplete effects preset read.');
+  const value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  if (value?.format !== 'daewaeb.effects' || value.version !== 1 || Object.keys(value).length !== 3)
+    throw new Error('Unsupported effects rack preset.');
+  return validateLayout(value.layout);
+}
