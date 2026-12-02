@@ -69,7 +69,25 @@ export class BridgeController extends ProjectController {
     this.report('Bundle WAV exported. Current project and recovery are unchanged.');
   }
 
+  captureExportProject() {
+    this.assertWritable();
+    const project = this.#stateHistory.project;
+    if (this.#stateHistory.hasMedia || this.engine.hasMedia)
+      throw new Error('Project-only export cannot preserve attached audio. Use a complete Bridge bundle.');
+    if (JSON.stringify(project) !== JSON.stringify(this.project))
+      throw new Error('Bridge project state changed outside history; export was not started.');
+    return project;
+  }
+
+  capturePeerSnapshot() {
+    // Peers receive composition and completeness metadata, never audio bytes.
+    return { project: this.#stateHistory.project, revision: this.revision, stats: this.getStats(),
+      mediaAttached: this.#stateHistory.hasMedia || this.engine.hasMedia };
+  }
+
   captureCheckpoint(store) {
+    if (this.engine.hasMedia && !this.#stateHistory.hasMedia)
+      throw new Error('Bridge audio state changed outside history; recovery was not written.');
     if (store === this.combinedStore) {
       const project = this.#stateHistory.project;
       if (JSON.stringify(project) !== JSON.stringify(this.project))
@@ -310,7 +328,7 @@ export class BridgeController extends ProjectController {
   async claimOwner() {
     const host = new SessionHost({
       session: this.session,
-      getSnapshot: () => ({ project: this.project, revision: this.revision, stats: this.getStats() }),
+      getSnapshot: () => this.capturePeerSnapshot(),
       onCommand: command => this.dispatch(command),
       onAction: (action, payload) => this.handleAction(action, payload)
     });

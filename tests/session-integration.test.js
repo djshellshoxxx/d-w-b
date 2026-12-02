@@ -24,7 +24,7 @@ test('standalone checkpoint, Bridge edit, disconnect, and stopped detach over Br
   tool.checkpoint = async () => { recovery = structuredClone(tool.project); };
   const host = new SessionHost({
     session,
-    getSnapshot: () => ({ project: remote, revision, stats: { playing: false, state: 'idle', beat: 0 } }),
+    getSnapshot: () => ({ project: remote, revision, stats: { playing: false, state: 'idle', beat: 0 }, mediaAttached: false }),
     onCommand: async command => { remote = applyCommand(remote, command); revision++; },
     onAction: async () => { throw new Error('No playback in this fixture.'); },
   });
