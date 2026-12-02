@@ -20,7 +20,7 @@ Compose a pattern, record a take, cut it into clips, and render a WAV in your br
 | --- | --- |
 | [Bridge](https://djshellshoxxx.github.io/d-w-b/bridge/) | Run a shared session, adjust tempo, loop and transport, edit the synth and track controls, make checkpoints, restore a previous version, attach an imported media mix for single-pass playback, and download complete portable bundles or combined audio. The Studio URL also opens Bridge. |
 | [Piano Roll](https://djshellshoxxx.github.io/d-w-b/piano-roll/) | Compose an eight-beat pattern, change note length and velocity, audition the built-in synth, play the drum sequence, undo edits, save a project, or export MIDI and WAV. |
-| [Mixer](https://djshellshoxxx.github.io/d-w-b/mixer/) | Adjust synth, drum and master levels. Switch between channel strips and horizontal waveform lanes; use pan, mute, solo and peak meters. |
+| [Mixer](https://djshellshoxxx.github.io/d-w-b/mixer/) | Adjust synth, drum and master levels. Switch between channel strips and horizontal waveform lanes with pan, mute, solo and peak meters. |
 | [Imported audio mixer](https://djshellshoxxx.github.io/d-w-b/mixer/?media=1) | Import up to eight tracks, set gain and pan, mute or solo tracks, undo or redo changes, preview, and export a stereo WAV. A portable mix contains the original WAVs. |
 | [Audio Editor](https://djshellshoxxx.github.io/d-w-b/audio-editor/) | Make a waveform or exact frame selection, trim, apply gain and fades, undo and redo, export the selection or full edit, and save either side of a split as an editable project. |
 | [Arranger](https://djshellshoxxx.github.io/d-w-b/arranger/) | Drag waveform clips or enter exact start frames, zoom, trim, split shared sources, set per-clip gain/pan/mute/solo, undo and redo, preview, and save a portable arrangement or stereo WAV. |
@@ -53,7 +53,7 @@ Audio imports accept RIFF PCM16 WAV, one or two channels, 8–48 kHz, up to 60 s
 
 ## Architecture and verification
 
-Each tool has a real directory entry page. Shared modules in `src/core/` handle WAV decoding and rendering, composition commands, scheduling, portable formats and storage. Connected tools send commands to Bridge using BroadcastChannel; Web Locks elect the session owner. Recorder uses an AudioWorklet, and Effects renders through OfflineAudioContext. WebCLAP and WAM 2 rack displays reserve space for planned plugin hosts. Third-party plugin loading, native commercial DAW project import, and aligned overdubbing remain roadmap items.
+Each tool has a real directory entry page. Shared modules in `src/core/` handle WAV decoding and rendering, composition commands, scheduling, portable formats and storage. Connected tools send commands to Bridge using BroadcastChannel. Web Locks elect the session owner. Recorder uses an AudioWorklet, and Effects renders through OfflineAudioContext. WebCLAP and WAM 2 rack displays reserve space for planned plugin hosts. Third-party plugin loading, native commercial DAW project import, and aligned overdubbing remain roadmap items.
 
 Run `npm test` for the Node suite. The qualification workflow also runs Playwright journeys in Chromium, Firefox and WebKit, then tests a staged copy under the GitHub Pages project path. Hardware microphone behavior and physical touch-device acceptance require separate checks.
 

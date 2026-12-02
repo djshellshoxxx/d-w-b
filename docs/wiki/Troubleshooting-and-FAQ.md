@@ -12,7 +12,7 @@
 | Bridge refuses media attachment | Checkpoint and migrate the session if prompted, then turn **Loop** off. Attach the `.daewaeb-mix` produced by Imported audio mixer. A full Bridge bundle opens through **Open bundle**. A bundle with an incompatible live loop can still be rendered offline. |
 | A recovery conflict or storage error appears | Download the portable project from the tab that contains your desired edits. Saving from a stale tab may be blocked to preserve newer work. Inspect the other tab and current/previous checkpoints before reopening your chosen version. If Bridge offers **Download inspected latest bundle** or **previous bundle**, keep those copies before changing recovery. |
 | Effects controls changed but playback sounds the same | Run **Render rack** again and compare original with processed audio. Check the serial order in **Connections**, each device's bypass state, and the selected source. Only built-in audio devices process samples. |
-| Export refuses a file | Use a supported composition, Bridge, mix, arrangement or editor project with its original extension, or a valid PCM16 WAV. Rack and instrument presets describe settings; open those in Effects or Instruments. |
+| Export refuses a file | Use a supported composition, Bridge, mix, arrangement or editor project with its original extension, or a valid PCM16 WAV. Rack and instrument presets describe settings. Open those in Effects or Instruments. |
 
 ## Does work follow me to another browser or device?
 

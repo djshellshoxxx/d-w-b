@@ -15,7 +15,7 @@ Visit [localhost:4173/bridge/](http://localhost:4173/bridge/). Keep the server r
 ## Browser and hosting requirements
 
 - Serve the app through HTTP on localhost or HTTPS on a host. Opening an HTML file from disk can block module loading and the browser APIs the studio uses.
-- Use the same browser profile and origin for connected workspaces. Web Locks protect Bridge ownership; BroadcastChannel carries commands and snapshots. Keep the tabs in the same named session.
+- Use the same browser profile and origin for connected workspaces. Web Locks protect Bridge ownership. BroadcastChannel carries commands and snapshots. Keep the tabs in the same named session.
 - The browser needs Web Audio for playback, OfflineAudioContext for effects rendering, and microphone permission and AudioWorklet for Recorder. Site storage must be writable for local recovery to persist. Downloads remain a separate way to keep supported projects.
 - GitHub Pages serves the real static application under `/d-w-b/`. The Node server is only needed for local development. Deployment and package checks are documented in the [Pages guide](https://github.com/djshellshoxxx/d-w-b/blob/main/docs/PAGES_DEPLOYMENT.md).
 
@@ -30,6 +30,6 @@ python scripts/browser-smoke.py firefox
 python scripts/browser-smoke.py webkit
 ```
 
-The Node suite covers data formats, project commands, rendering and session/recovery behavior. The browser runner starts an ephemeral local server and exercises real workspaces. On headless Linux, Firefox needs a working audio sink; the qualification workflow shows the PulseAudio setup. It also stages tracked runtime files and checks the Pages project path in Chromium. Browser automation exercises synthetic inputs. Physical microphone routing, speaker output and touch behavior should be checked on the devices where you plan to record.
+The Node suite covers data formats, project commands, rendering and session/recovery behavior. The browser runner starts an ephemeral local server and exercises real workspaces. On headless Linux, Firefox needs a working audio sink. The qualification workflow shows the PulseAudio setup. It also stages tracked runtime files and checks the Pages project path in Chromium. Browser automation exercises synthetic inputs. Physical microphone routing, speaker output and touch behavior should be checked on the devices where you plan to record.
 
 [Qualification workflow](https://github.com/djshellshoxxx/d-w-b/blob/main/.github/workflows/qualification.yml) · [Source repository](https://github.com/djshellshoxxx/d-w-b) · [Circuit Drift Labs](https://djshellshoxxx.github.io/circuitdriftlabs/)

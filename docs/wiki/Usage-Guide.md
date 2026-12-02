@@ -7,7 +7,7 @@
 3. To work across tabs, open Bridge for the same session and use **Connect to Bridge** in Piano Roll or the built-in Mixer. The tool switches to the Bridge project. Save a portable copy first if you want to move the standalone pattern into Bridge, then use **Open project** in Bridge to load it.
 4. Adjust built-in synth and drum levels in Mixer. Switch between vertical channel strips and horizontal waveform lanes. Edits and playback follow the Bridge owner while connected.
 
-**To audition sound designs separately**, open [Instruments](https://djshellshoxxx.github.io/d-w-b/instruments/). Choose the octave, focus a piano key, then use A W S E D F T G Y H U J K to step chromatically from C to the next C. Escape stops the sound. Set waveform, attack, release and cutoff; **Save preset** and **Open preset** move those sound settings between sessions.
+**To audition sound designs separately**, open [Instruments](https://djshellshoxxx.github.io/d-w-b/instruments/). Choose the octave, focus a piano key, then use A W S E D F T G Y H U J K to step chromatically from C to the next C. Escape stops the sound. Set waveform, attack, release and cutoff. **Save preset** and **Open preset** move those sound settings between sessions.
 
 ## Bring recorded stems into a composition
 
@@ -19,9 +19,9 @@
 ## Capture, trim and sequence a take
 
 1. Open [Recorder](https://djshellshoxxx.github.io/d-w-b/recorder/), select an input, and press **Start recording**. Grant browser microphone access and watch **Input peak**. Press **Stop / cancel** and **Audition take**, then **Download WAV**.
-2. In [Audio Editor](https://djshellshoxxx.github.io/d-w-b/audio-editor/), open the take. Drag the waveform or type the **Start frame** and **End frame (exclusive)**. Preview the selection. Trim to it, apply gain, or add a fade. **Undo** and **Redo** operate on the edits; **Save editor project** preserves the original WAV and edit history.
+2. In [Audio Editor](https://djshellshoxxx.github.io/d-w-b/audio-editor/), open the take. Drag the waveform or type the **Start frame** and **End frame (exclusive)**. Preview the selection. Trim to it, apply gain, or add a fade. **Undo** and **Redo** operate on the edits. **Save editor project** preserves the original WAV and edit history.
 3. Use **Export selection WAV** to send just the selected audio to another workspace. To create two independently editable files, move the selection start to the cut and save the left and right split projects separately.
-4. In [Arranger](https://djshellshoxxx.github.io/d-w-b/arranger/), import clips and place them by dragging the waveform or entering a timeline start frame. A clip's timeline start is its position in the song; the source start and end choose the part of the original recording to play. Zoom for a closer view or enter an exact split frame.
+4. In [Arranger](https://djshellshoxxx.github.io/d-w-b/arranger/), import clips and place them by dragging the waveform or entering a timeline start frame. A clip's timeline start is its position in the song. The source start and end choose the part of the original recording to play. Zoom for a closer view or enter an exact split frame.
 5. Set each clip's gain, pan, mute or solo and use **Play preview** to hear the overlap. **Save portable arrangement** keeps the source audio, clip placements, trims and mix. **Export WAV** renders the timeline to stereo audio.
 
 ![An arrangement with multiple clips and visible waveforms](https://raw.githubusercontent.com/djshellshoxxx/d-w-b/main/docs/assets/arranger-timeline.png)
@@ -29,7 +29,7 @@
 ## Process and deliver a WAV
 
 1. Open [Effects](https://djshellshoxxx.github.io/d-w-b/effects/), select **Input WAV**, and add Contour EQ, Press compressor or Drift delay. Use **Connections** to set serial processing order. You can bypass individual devices while comparing settings.
-2. Choose **Render rack**. Audition original and processed audio, then download the processed WAV. Changing a parameter invalidates the last result; render again to hear the new settings. The output retains the input duration, so leave enough space in the source if you want the end of a delay to ring out.
+2. Choose **Render rack**. Audition original and processed audio, then download the processed WAV. Changing a parameter invalidates the last result. Render again to hear the new settings. The output retains the input duration, so leave enough space in the source if you want the end of a delay to ring out.
 3. Use **Save rack preset** to keep the rack settings, and **Open rack preset** to apply them to another WAV. **Undo** brings back the previous layout after a preset is opened.
 4. For a portable project, open [Export](https://djshellshoxxx.github.io/d-w-b/export/), choose the file and **Output channels**. Keep the rendered channels or create mono from the average, left, or right channel. Choose **Render WAV**, then **Download rendered WAV**. **Cancel render** abandons the pending result.
 

@@ -8,13 +8,13 @@ Each workspace loads from its own static HTML entry point. Piano Roll and the bu
 | --- | --- | --- |
 | `.daewaeb.json` | Piano Roll, built-in Mixer, Bridge | Composition, synth, drum and mixer settings, transport and project data. An attached media mix needs a Bridge bundle. |
 | `.daewaeb-bridge` | Bridge | Composition and optional imported media mix. Bridge can render a selected bundle offline. |
-| `.daewaeb-mix` | Imported audio mixer; attach it in Bridge | Original WAVs plus mix name, track gain, pan, mute, solo and master gain. |
-| `.daewaeb-arrangement` | Arranger | Original source WAVs and clip positions, source ranges and mix settings; split clips can share source audio. |
+| `.daewaeb-mix` | Imported audio mixer and Bridge | Original WAVs plus mix name, track gain, pan, mute, solo and master gain. |
+| `.daewaeb-arrangement` | Arranger | Original source WAVs and clip positions, source ranges and mix settings. Split clips can share source audio. |
 | `.daewaeb-edit` | Audio Editor | Original WAV, edited range and processing, including undo/redo ancestry. |
 | `.daewaeb-instrument` | Instruments | Synth waveform, attack, release and cutoff. |
 | `.daewaeb-fx` | Effects | Rack devices, parameters, bypass, visual arrangement, serial routing and view. Supply the source WAV separately. |
 | `.mid` | Export MIDI from Piano Roll | Type 1 Standard MIDI File with tempo, meter, synth notes and drum events. Audio and sound presets are separate. |
-| `.wav` | Recorder, editors, mixers, Effects, Bridge and Export | Rendered PCM samples; a WAV can become the input for another tool. |
+| `.wav` | Recorder, editors, mixers, Effects, Bridge and Export | Rendered PCM samples. A WAV can become the input for another tool. |
 
 The standalone Export workspace renders the composition, Bridge, mix, arrangement and editor formats. It can also validate and copy an existing PCM16 WAV. Keep rendered channels or output mono by averaging channels or selecting left or right. WAV pass-through with the default channel option preserves the entire file, including RIFF metadata.
 
