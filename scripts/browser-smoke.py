@@ -2447,10 +2447,14 @@ def run(browser_name):
                         await boundary;
                         await client.request('command',{type:'project.rename',name:'New peer edit'});
                         const revision = bridge.revision;
-                        const history = JSON.stringify(bridge.history);
+                        const undoDepth = bridge.undoDepth, redoDepth = bridge.redoDepth;
                         release(incoming);
                         if (!await pending || bridge.project.name !== 'New peer edit' ||
-                            bridge.revision !== revision || JSON.stringify(bridge.history) !== history) return false;
+                            bridge.revision !== revision || bridge.undoDepth !== undoDepth || bridge.redoDepth !== redoDepth) return false;
+                        await bridge.undo();
+                        if (bridge.project.name === 'New peer edit' || bridge.redoDepth !== redoDepth + 1) return false;
+                        await bridge.redo();
+                        if (bridge.project.name !== 'New peer edit' || bridge.undoDepth !== undoDepth || bridge.redoDepth !== redoDepth) return false;
                         await bridge.checkpoint();
                         const stored = await bridge.store.read();
                         if (stored.latest?.project.name !== 'New peer edit') return false;

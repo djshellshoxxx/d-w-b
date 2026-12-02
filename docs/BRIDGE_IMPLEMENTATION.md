@@ -171,3 +171,8 @@ BridgeStateHistory privately owns validated project and DWMIX001 bytes. Omitted 
 ## DW-031 distinct combined checkpoint preservation (candidate)
 
 Full combined recovery now recognizes byte-identical complete bundles as no-op checkpoints, preserving the previous distinct generation and CAS token. Stale writers still fail even for identical bytes; recovery from a corrupt latest still requires a distinct repair transaction and does not take the no-op shortcut. This prevents repeated autosaves of detached media from erasing the only prior media-bearing generation. Native IndexedDB acceptance added; controller remains fail-closed for media recovery until whole-state integration.
+
+
+## DW-031 staged live controller history (candidate)
+
+Bridge now uses the staged whole-state history for command edits, portable replacement, undo and redo while preserving the existing project-only recovery guard. Engine-originated synchronous status/MIDI notifications are deferred during adoption; revision and history are committed before controller change/publication. Engine rejection before stage commit does not consume history. A fresh recovery ownership claim resets history. Existing standalone controllers retain their own history. Media-bearing bundles remain refused until full combined CAS, recovery, portable and connected export guards are wired; this candidate does not yet attach live media. Two Node regressions plus strengthened browser stale-read undo/redo qualification pending.

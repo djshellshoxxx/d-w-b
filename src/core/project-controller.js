@@ -33,8 +33,8 @@ export class ProjectController extends EventTarget {
     this.dirty = false;
     this.writable = true;
     this._saveQueue = Promise.resolve();
-    this.engine.addEventListener('midi', event => emit(this, 'midi', event.detail));
-    this.engine.addEventListener('statechange', () => emit(this, 'status', this.statusText));
+    this.engine.addEventListener('midi', event => this.forwardEngineEvent('midi', event.detail));
+    this.engine.addEventListener('statechange', () => this.forwardEngineEvent('status', this.statusText));
     this.onVisibility = () => {
       if (document.hidden && ['standalone', 'bridge'].includes(this.mode) && this.dirty && this.project.settings.autosave && this.writable) {
         this.checkpoint().catch(error => this.report(error.message));
@@ -63,6 +63,8 @@ export class ProjectController extends EventTarget {
     return this;
   }
 
+  forwardEngineEvent(type, detail) { emit(this, type, detail); }
+
   report(message) { this.statusText = message; emit(this, 'status', message); }
   assertWritable() { if (!this.writable) throw new Error('This Bridge is a viewer. The session is controlled by another Bridge page.'); }
 
@@ -77,9 +79,14 @@ export class ProjectController extends EventTarget {
     // A validated no-op must not consume undo history, discard redo,
     // restart an engine update, increment the revision or enqueue a save.
     if (JSON.stringify(next) === JSON.stringify(this.project)) return;
+    this.commitEdit(next);
+  }
+
+  commitEdit(project, { stop = false } = {}) {
+    if (stop) this.engine.stop();
     this.rememberProject();
     this.future = [];
-    this.adopt(next);
+    this.adopt(project);
   }
 
   adopt(project) {
@@ -182,10 +189,7 @@ export class ProjectController extends EventTarget {
     // Saving is asynchronous: a new local edit or lost ownership invalidates
     // the operation rather than allowing it to overwrite newer work.
     assertCurrent();
-    this.engine.stop();
-    this.rememberProject();
-    this.future = [];
-    this.adopt(validated);
+    this.commitEdit(validated, { stop: true });
     try {
       await this.checkpoint();
     } catch (error) {
