@@ -1821,7 +1821,7 @@ def check_arranger(browser, origin):
         context.close()
 
 def check_bridge_portable_bundle(browser, origin):
-    """Exercise actual Bridge project-only download/open and fail-closed media handling."""
+    """Exercise Bridge bundle roundtrips, guarded attachment, locked reload and peer completeness."""
     context = browser.new_context(accept_downloads=True)
     try:
         errors = []
@@ -1878,12 +1878,74 @@ def check_bridge_portable_bundle(browser, origin):
         expect(page.locator('#latest-time')).to_contain_text('time unavailable')
         assert not errors, errors
         print('Bridge migration UI: cancel, confirm and combined authority indicator: passed', flush=True)
+
+        page.locator('#loop').click()
+        expect(page.locator('#attach-mix')).to_be_enabled()
+        mix = bytes(page.evaluate("""async () => {
+            const {bridgeMediaFixture} = await import('/tests/bridge-media-fixture.js');
+            return Array.from(new Uint8Array(await bridgeMediaFixture()));
+        }"""))
+        page.locator('#mix-file').set_input_files({
+            'name':'Imported.daewaeb-mix', 'mimeType':'application/octet-stream','buffer':mix})
+        expect(page.locator('#notice')).to_contain_text('Mix attached.')
+        expect(page.locator('#save')).to_be_disabled()
+        expect(page.locator('#loop')).to_be_disabled()
+        peer = context.new_page()
+        peer.goto(origin + '/mixer/?session=portable-bundle', wait_until='domcontentloaded')
+        expect(peer.locator('#connection-state')).to_have_text('Standalone')
+        peer.locator('#connect').click()
+        expect(peer.locator('#connection-state')).to_have_text('Bridge connected')
+        expect(peer.locator('#detach')).to_be_disabled()
+        expect(peer.locator('#save-project')).to_be_disabled()
+        expect(peer.locator('#export-wav')).to_be_disabled()
+        page.locator('#play').click()
+        expect(page.locator('#play')).to_have_attribute('aria-pressed','true')
+        page.locator('#stop').click()
+        with page.expect_download() as backup:
+            page.locator('#save-bundle').click()
+        attached = backup.value.path().read_bytes()
+        assert struct.unpack_from('<I', attached, 12)[0] == len(mix) and attached.endswith(mix)
+        with page.expect_download() as current_wav:
+            page.locator('#export-wav').click()
+        with page.expect_download() as bundle_wav:
+            page.locator('#render-bundle-file').set_input_files({
+                'name':'Saved.daewaeb-bridge', 'mimeType':'application/octet-stream','buffer':attached})
+        assert current_wav.value.path().read_bytes() == bundle_wav.value.path().read_bytes()
+
+        page.reload(wait_until='domcontentloaded')
+        expect(page.locator('#owner-label')).to_have_text('Session owner')
+        expect(page.locator('#detach-mix')).to_be_enabled()
+        expect(page.locator('#play')).to_have_attribute('aria-pressed','false')
+        with page.expect_download() as recovered:
+            page.locator('#save-bundle').click()
+        assert recovered.value.path().read_bytes() == attached
+        expect(peer.locator('#connection-state')).to_have_text('Bridge disconnected')
+        expect(peer.locator('#detach')).to_be_disabled()
+        peer.locator('#connect').click()
+        expect(peer.locator('#connection-state')).to_have_text('Bridge connected')
+        page.locator('#detach-mix').click()
+        expect(page.locator('#notice')).to_contain_text('Mix detached.')
+        expect(peer.locator('#detach')).to_be_enabled()
+        page.locator('#undo').click()
+        expect(peer.locator('#detach')).to_be_disabled()
+        page.locator('#redo').click()
+        expect(peer.locator('#detach')).to_be_enabled()
+        peer.locator('#detach').click()
+        expect(peer.locator('#connection-state')).to_have_text('Standalone')
+        page.locator('#bundle-file').set_input_files({
+            'name':'Saved.daewaeb-bridge', 'mimeType':'application/octet-stream','buffer':attached})
+        expect(page.locator('#notice')).to_contain_text('Media bundle loaded.')
+        with page.expect_download() as reopened:
+            page.locator('#save-bundle').click()
+        assert reopened.value.path().read_bytes() == attached
+        assert not errors, errors
+        print('Bridge media: attach, play, byte-exact portable and reload, WAV, peer guards, detach and undo/redo passed', flush=True)
     finally:
         context.close()
 
 
 def check_live_media_engine(browser, origin):
-    """Native engine only; this does not activate Bridge media adoption."""
+    """Exercise native one-pass media scheduling directly on the shared engine."""
     context = browser.new_context()
     try:
         page = context.new_page()
@@ -2087,7 +2149,7 @@ def check_standalone_export(browser, origin):
 
 
 def check_bridge_recovery_rescue(browser, origin):
-    """A blocked owner can download exact inspected media bundles, not edit or play."""
+    """A loop-enabled media recovery remains available for byte-exact rescue and offline render."""
     context = browser.new_context(accept_downloads=True)
     try:
         page = context.new_page()
@@ -2329,7 +2391,7 @@ def run(browser_name):
                         await Promise.allSettled([legacy.close(),combined.close(),mediaStore.close()]);
                     }
                 }"""), 'Existing combined project-only authority must support checkpoints, restore and reload without legacy writes; media is not stripped'
-                print('Bridge live combined project-only recovery and media refusal: passed', flush=True)
+                print('Bridge combined project recovery and loop-enabled media rescue guard: passed', flush=True)
                 assert page.evaluate("""async () => {
                     const {BridgeController} = await import('/src/core/bridge-controller.js');
                     const {BridgeCombinedStore} = await import('/src/core/bridge-combined-store.js');

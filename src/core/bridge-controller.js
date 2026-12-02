@@ -1,5 +1,6 @@
 import { ProjectController, downloadBlob } from './project-controller.js';
 import { encodeBridgeBundle, readBridgeBundle } from './bridge-bundle.js';
+import { MEDIA_MIX_LIMITS } from './media-mix.js';
 import { validateProject } from './project.js';
 import { SessionHost, safeSession } from './session.js';
 import { BridgeWholeStateRecoveryStore } from './bridge-project-recovery.js';
@@ -26,8 +27,7 @@ export class BridgeController extends ProjectController {
     // Recovery must not overwrite an unread or externally changed snapshot.
     this.guardRecovery = true;
     this.legacyStore = this.store;
-    // Use the explicit state contract but retain the storage-level media gate.
-    this.combinedStore = new BridgeWholeStateRecoveryStore(id, {projectOnly: true});
+    this.combinedStore = new BridgeWholeStateRecoveryStore(id);
     this.#stateHistory = new BridgeStateHistory(this.project);
   }
   async init() {
@@ -36,26 +36,51 @@ export class BridgeController extends ProjectController {
     await this.claim();
     return this;
   }
-  // A project-only bundle is an explicitly labelled portable backup. Do not
-  // accept media-bearing bundles until the controller can preserve and render
-  // the complete media state. The legacy JSON controls remain available.
   async saveBundle() {
     this.assertWritable();
     const state = this.captureCheckpoint(this.combinedStore);
-    if (state.mediaBytes !== null) throw new Error('Project-only backup cannot preserve attached audio.');
     const bytes = encodeBridgeBundle(state.project, state.mediaBytes);
     const name = this.project.name.replace(/[^\p{L}\p{N}._-]+/gu, '-').replace(/^-+|-+$/gu, '').slice(0, 80) || 'daewaeb-project';
     downloadBlob(new Blob([bytes], { type: 'application/octet-stream' }), name + '.daewaeb-bridge');
-    this.report('Project-only bundle downloaded. Keep it as a portable backup.');
+    this.report(state.mediaBytes ? 'Complete bundle downloaded with its attached audio.' : 'Project-only bundle downloaded. Keep it as a portable backup.');
   }
 
   async loadBundle(file) {
     const assertCurrent = this.captureReplacementGuard();
     const bundle = await readBridgeBundle(file);
     assertCurrent();
-    if (bundle.mediaBytes !== null)
-      throw new Error('This bundle contains audio media. Media-bearing Bridge projects are not supported yet; the current project and original file are unchanged.');
-    await this.replaceWholeState(bundle, 'Project-only bundle loaded. Playback is stopped.');
+    const label = bundle.mediaBytes ? 'Media bundle' : 'Project-only bundle';
+    await this.replaceWholeState(bundle, label + ' loaded. Playback is stopped.');
+  }
+
+  get hasAttachedMix() { return this.#stateHistory.hasMedia; }
+
+  async attachMix(file) {
+    const assertCurrent = this.captureReplacementGuard();
+    if (this.store !== this.combinedStore || this.project.transport.loop)
+      throw new Error('Save a checkpoint, migrate recovery and disable Loop before attaching a mix.');
+    const size = file?.size;
+    if (!Number.isSafeInteger(size) || size < 1 || size > MEDIA_MIX_LIMITS.maxPackageBytes)
+      throw new Error('Mix file is outside supported limits.');
+    const bytes = await file.arrayBuffer();
+    assertCurrent();
+    if (!(bytes instanceof ArrayBuffer) || bytes.byteLength !== size)
+      throw new Error('Mix file could not be read completely.');
+    await this.replaceWholeState({project: this.project, mediaBytes: bytes}, 'Mix attached. Playback is stopped.');
+  }
+
+  async detachMix() {
+    this.assertWritable();
+    if (!this.hasAttachedMix) return;
+    await this.replaceWholeState({project: this.project, mediaBytes: null}, 'Mix detached. Undo restores the original audio.');
+  }
+
+  async exportWav() {
+    if (!this.hasAttachedMix) return super.exportWav();
+    this.assertWritable();
+    const state = this.captureCheckpoint(this.combinedStore);
+    const file = new Blob([encodeBridgeBundle(state.project, state.mediaBytes)]);
+    await this.exportBundleWav(file);
   }
 
   // Rendering a selected local file needs no session ownership: it never
@@ -86,7 +111,7 @@ export class BridgeController extends ProjectController {
   }
 
   captureCheckpoint(store) {
-    if (this.engine.hasMedia && !this.#stateHistory.hasMedia)
+    if (this.engine.hasMedia !== this.#stateHistory.hasMedia)
       throw new Error('Bridge audio state changed outside history; recovery was not written.');
     if (store === this.combinedStore) {
       const project = this.#stateHistory.project;
@@ -99,22 +124,22 @@ export class BridgeController extends ProjectController {
     return super.captureCheckpoint(store);
   }
 
-  // JSON load/new explicitly replace with no media; ordinary commands retain
-  // their existing history semantics. Recovery must never infer null from an
-  // omitted combined field. Keep media activation disabled for this slice.
-  #projectOnlyState(state) {
-    if (!state || !Object.hasOwn(state, 'mediaBytes'))
+  #validateState(state, combined) {
+    if (!state || !Object.hasOwn(state, 'mediaBytes') || state.mediaBytes === undefined)
       throw new TypeError('Bridge replacement requires explicit media bytes or null.');
-    if (state.mediaBytes !== null)
-      throw new Error('Media-bearing Bridge projects are not supported yet; the current project is unchanged.');
-    return {project: validateProject(state.project), mediaBytes: null};
+    const project = validateProject(state.project);
+    if (state.mediaBytes !== null) {
+      if (!combined) throw new Error('This project contains audio media. Save a checkpoint and migrate recovery before opening it.');
+      if (!(state.mediaBytes instanceof ArrayBuffer)) throw new TypeError('Invalid Bridge media bytes.');
+      if (project.transport.loop) throw new Error('This project contains audio media with Loop enabled. Live audio requires one-pass playback.');
+    }
+    return {project, mediaBytes: state.mediaBytes};
   }
 
   #recoveryState(snapshot, combined) {
-    // Only the legacy schema lacks a media field. Reject unexpected media
-    // even there instead of silently converting it to a project-only state.
-    return this.#projectOnlyState(combined || Object.hasOwn(snapshot, 'mediaBytes')
-      ? snapshot : {project: snapshot.project, mediaBytes: null});
+    const state = combined || Object.hasOwn(snapshot, 'mediaBytes')
+      ? snapshot : {project: snapshot.project, mediaBytes: null};
+    return this.#validateState(state, combined);
   }
 
   async replaceProject(project, message) {
@@ -123,7 +148,7 @@ export class BridgeController extends ProjectController {
 
   async replaceWholeState(state, message) {
     this.assertWritable();
-    const target = this.#projectOnlyState(state);
+    const target = this.#validateState(state, this.store === this.combinedStore);
     const stage = this.#stateHistory.prepareReplace(target.project, target.mediaBytes);
     return this.replaceWithBackup(() => this.#commitStage(stage, true), message);
   }
@@ -171,12 +196,13 @@ export class BridgeController extends ProjectController {
       if (stop) this.engine.stop();
       return;
     }
-    if (stage.hasMedia) throw new Error('Media-bearing Bridge projects are not supported yet.');
+    if (stage.hasMedia && this.store !== this.combinedStore)
+      throw new Error('Attached audio requires combined recovery.');
     this.#withEngineEvents(() => {
       if (stop) this.engine.stop();
-      // Explicit null keeps the engine and project-only history coherent.
-      // Media activation still requires portable and peer/export safeguards.
-      this.engine.setProject(stage.project, null);
+      // Retain the decoded mix during ordinary note or gain edits.
+      const media = stage.mediaChanged ? stage.readMedia() : undefined;
+      this.engine.setProject(stage.project, stage.hasMedia ? media : null);
       stage.commit();
       this.project = stage.project;
       this.revision++;
@@ -367,8 +393,16 @@ export class BridgeController extends ProjectController {
         }
         if (this.bridgeClosed || host.closed || this.host !== host) return;
         const isCombined = this.store === this.combinedStore;
-        const latest = stored.latest ? this.#recoveryState(stored.latest, isCombined) : null;
-        const previous = stored.previous ? this.#recoveryState(stored.previous, isCombined) : null;
+        let latest, previous;
+        try {
+          latest = stored.latest ? this.#recoveryState(stored.latest, isCombined) : null;
+          previous = stored.previous ? this.#recoveryState(stored.previous, isCombined) : null;
+        } catch (error) {
+          // Older/offline bundles may combine media with looping. Preserve both
+          // exact generations for explicit rescue without claiming the session.
+          if (isCombined) await this.inspectBlockedRecovery(host);
+          throw error;
+        }
         const snapshot = stored.latest || stored.previous;
         const recovered = latest || previous;
         this.#withEngineEvents(() => {

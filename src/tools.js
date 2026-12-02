@@ -177,6 +177,8 @@ function updateRangeReadout(id, value) {
   else output.textContent = `${Math.round(value * 1000)} ms`;
 }
 
+let exportingWav = false;
+
 function syncStatus() {
   const mode = controller.mode;
   $('connection-dot').className = `tool-state-dot ${mode}`;
@@ -185,7 +187,11 @@ function syncStatus() {
   $('connect').disabled = mode === 'connecting';
   $('connect').textContent = mode === 'disconnected' ? 'Reconnect' : 'Connect to Bridge';
   $('detach').hidden = mode === 'standalone';
-  $('detach').disabled = mode === 'connecting';
+  const partial = controller.hasAttachedMix;
+  $('detach').disabled = mode === 'connecting' || partial;
+  $('save-project').disabled = mode === 'connecting' || partial;
+  $('export-wav').disabled = exportingWav || mode === 'connecting' || partial;
+  $('loop').disabled = partial;
   if (isPiano) {
     $('piano-undo').disabled = mode !== 'standalone' || !controller.history.length;
     $('piano-redo').disabled = mode !== 'standalone' || !controller.future.length;
@@ -194,7 +200,9 @@ function syncStatus() {
   }
   $('load-project').disabled = mode !== 'standalone';
   $('load-project').title = mode === 'standalone' ? '' : 'Load the connected project from the Bridge, or use standalone mode.';
-  $('mode-description').textContent = mode === 'connected'
+  $('mode-description').textContent = partial
+    ? 'Audio is attached in Bridge. Save the complete bundle or export the mix WAV there. Detach the mix in Bridge to take a standalone copy.'
+    : mode === 'connected'
     ? 'The Bridge owns audio, timing, and saving. Edits here update its project. Use standalone to take a stopped local copy with you.'
     : mode === 'disconnected'
       ? 'The Bridge stopped responding. Your last received project is kept here. Reconnect or use standalone to continue with a stopped local copy.'
@@ -491,10 +499,12 @@ $('project-file').addEventListener('change', event => {
   event.target.value = '';
 });
 $('export-wav').addEventListener('click', async () => {
-  $('export-wav').disabled = true;
+  exportingWav = true;
+  syncStatus();
   feedback('Rendering one eight-beat pass with its release tail…');
   await run(async () => { flushRanges(); await commandChain; await controller.exportWav(); }, 'WAV rendered and downloaded.');
-  $('export-wav').disabled = false;
+  exportingWav = false;
+  syncStatus();
 });
 
 if (isPiano) bindPiano(); else {
