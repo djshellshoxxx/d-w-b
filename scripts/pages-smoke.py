@@ -77,9 +77,14 @@ def check_package(parent):
                             expect(locator).not_to_have_text('Preparing the rack…', timeout=15000)
                         else:
                             expect(locator).to_be_visible()
+                        hub = page.get_by_role('link', name='Circuit Drift Labs', exact=False)
+                        expect(hub).to_have_count(1)
+                        expect(hub).to_have_attribute('href', 'https://djshellshoxxx.github.io/circuitdriftlabs/')
+                        logo = hub.locator('img')
+                        expect(logo).to_be_visible()
+                        assert logo.evaluate('(image) => image.complete && image.naturalWidth > 0')
+                        assert logo.evaluate('(image) => image.src') == prefix + 'src/cdl-mark.svg'
                         if route == 'bridge/':
-                            expect(page.get_by_role('link', name='Circuit Drift Labs ↗').first).to_have_attribute(
-                                'href', 'https://djshellshoxxx.github.io/circuitdriftlabs/')
                             tools = ['piano-roll', 'mixer', 'effects', 'instruments', 'arranger', 'audio-editor', 'recorder', 'export']
                             for tool in tools:
                                 link = page.locator(f'#module-{tool} a.module-open')

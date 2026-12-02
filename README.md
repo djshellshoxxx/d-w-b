@@ -1,6 +1,6 @@
 # dæwæb · DAW Web
 
-[![Circuit Drift Labs](docs/assets/circuit-drift-labs.svg)](https://djshellshoxxx.github.io/circuitdriftlabs/)
+<a href="https://djshellshoxxx.github.io/circuitdriftlabs/"><img src="src/cdl-mark.svg" alt="Circuit Drift Labs" width="48" height="48"></a>
 
 Compose a pattern, record a take, cut it into clips, and render a WAV in your browser. Open a single tool for a quick edit, or use the **Bridge** rack to give Piano Roll and Mixer one transport, one synth, and one shared project. Audio processing and recovery run on your device.
 
