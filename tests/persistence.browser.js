@@ -2,7 +2,7 @@ import { applyCommand, createProject } from '../src/core/project.js';
 import { SnapshotStore, SNAPSHOT_DATABASE_NAME, SNAPSHOT_OBJECT_STORE } from '../src/core/persistence.js';
 
 import { BridgeCombinedStore } from '../src/core/bridge-combined-store.js';
-import { BridgeWholeStateRecoveryStore } from '../src/core/bridge-project-recovery.js';
+import { BridgeProjectRecoveryStore, BridgeWholeStateRecoveryStore } from '../src/core/bridge-project-recovery.js';
 import { BridgeRecoveryAuthority } from '../src/core/bridge-recovery-authority.js';
 import { encodeBridgeBundle } from '../src/core/bridge-bundle.js';
 import { BridgeMediaStore } from '../src/core/bridge-media-store.js';
@@ -291,6 +291,32 @@ export async function runPersistenceBrowserTests() {
         equal(await authority.legacy.read(),reviewed.snapshots,'Legacy pair must remain intact.');
         await rejects(() => authority.migrate(reviewed,guard));
         await rejects(() => isolatedCombined.initializePair(encodeBridgeBundle(first,null)), 'conflict');
+        // Exercise the live project-only adapter on the actual migrated store.
+        const live = new BridgeProjectRecoveryStore(session);
+        try {
+          const baseline = await live.read();
+          const original = (await authority.combined.readPair()).previous.snapshot;
+          const db = await authority.combined.database();
+          const setPrior = snapshot => new Promise((resolve,reject) => {
+            const tx = db.transaction(authority.combined.storeName,'readwrite');
+            tx.oncomplete=resolve; tx.onabort=()=>reject(tx.error);
+            const records=tx.objectStore(authority.combined.storeName);
+            const request=records.get(authority.combined.key);
+            request.onsuccess=()=> {
+              const record=request.result;
+              record.previous=snapshot;
+              records.put(record,authority.combined.key);
+            };
+          });
+          await setPrior({...original,bytes:new ArrayBuffer(1)});
+          await rejects(() => live.saveIfCurrent(second,baseline),'conflict');
+          await rejects(() => live.saveIfCurrent(first,baseline),'conflict');
+          const unchanged = await live.read();
+          assert(unchanged.token===baseline.token && unchanged.previous===null,'Live CAS must reject same-token prior corruption without changing latest.');
+          equal(unchanged.latest.project,second,'Rejected live CAS must preserve latest.');
+          await setPrior(original);
+          equal(await live.saveIfCurrent(second,baseline),baseline,'Live CAS must retain restored distinct pair on duplicate.');
+        } finally { await live.close(); }
         const db = await authority.combined.database();
         await new Promise((resolve,reject) => {
           const tx = db.transaction(authority.combined.storeName,'readwrite');

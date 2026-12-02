@@ -31,7 +31,10 @@ test('combined adapter uses the reviewed token and preserves the committed gener
     const project = decodeBridgeBundle(bytes).project;
     return project.name===b.name ? token : next;
   };
-  assert.equal(await recovery.saveIfCurrent(b,expected),expected);
+  const unchanged = await recovery.saveIfCurrent(b,expected);
+  assert.deepEqual(unchanged,expected);
+  assert.notEqual(unchanged,expected);
+  assert.notEqual(unchanged.previous,expected.previous);
   assert.deepEqual(await recovery.saveIfCurrent(c,expected),{token:next,latest:{project:c,savedAt:null},previous:expected.latest});
   await assert.rejects(recovery.saveIfCurrent(c,{token:null,latest:null,previous:null}),/explicitly initialized/);
   recovery.combined.save = async () => { throw new Error('CAS conflict'); };
@@ -119,4 +122,39 @@ test('whole-state CAS rejects same-token changes to either reviewed generation',
   current = record;
   assert.deepEqual(await recovery.saveIfCurrent({project:c,mediaBytes:null}, baseline),
     {token:next,latest:{project:c,mediaBytes:null,savedAt:null},previous:baseline.latest});
+});
+
+test('live project-only CAS rejects same-token changes and snapshots reviewed input before await', async () => {
+  const recovery = store();
+  const record = {token,latest:raw(b),previous:raw(a)};
+  const expected = {token,latest:{project:structuredClone(b),savedAt:null},
+    previous:{project:structuredClone(a),savedAt:null}};
+  let current = record;
+  recovery.combined.save = async (bytes, supplied, assertReviewed) => {
+    assert.equal(supplied, token);
+    assertReviewed(recovery.combined.inspect(current));
+    return decodeBridgeBundle(bytes).project.name === b.name ? token : next;
+  };
+  assert.deepEqual(await recovery.saveIfCurrent(b,expected),expected);
+  current = {...record,previous:{...raw(a),bytes:new ArrayBuffer(1)}};
+  await assert.rejects(recovery.saveIfCurrent(b,expected), error => error.code === 'conflict');
+  await assert.rejects(recovery.saveIfCurrent(c,expected), error => error.code === 'conflict');
+  current = {...record,latest:raw(c)};
+  await assert.rejects(recovery.saveIfCurrent(b,expected), error => error.code === 'conflict');
+  current = record;
+  let finish;
+  recovery.combined.save = async (bytes,supplied,assertReviewed) => {
+    await new Promise(resolve => { finish = resolve; });
+    assert.equal(supplied,token);
+    assertReviewed(recovery.combined.inspect(current));
+    assert.deepEqual(decodeBridgeBundle(bytes).project,c);
+    return next;
+  };
+  const incoming = structuredClone(c);
+  const pending = recovery.saveIfCurrent(incoming,expected);
+  incoming.name = 'Late input change';
+  expected.latest.project.name = 'Late review change';
+  expected.previous.project.name = 'Late prior change';
+  finish();
+  assert.deepEqual(await pending,{token:next,latest:{project:c,savedAt:null},previous:{project:b,savedAt:null}});
 });
