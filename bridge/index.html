@@ -6,12 +6,18 @@
 <div class="app-shell">
   <header class="topbar">
     <a class="brand" href="../bridge/" aria-label="dæwæb Bridge"><span class="brand-mark" aria-hidden="true">dæ</span><span>dæwæb<small>DAW WEB</small></span></a>
-    <nav aria-label="Workspace"><a class="nav-active" href="./">Bridge</a><a data-launch="piano-roll" href="../piano-roll/" target="daewaeb-piano-roll">Piano roll ↗</a><a data-launch="mixer" href="../mixer/" target="daewaeb-mixer">Mixer ↗</a><a data-launch="effects" href="../effects/" target="daewaeb-effects">Effects rack ↗</a><a href="../audio-editor/">Audio editor (standalone)</a><a href="../recorder/">Recorder (standalone)</a><a href="../arranger/">Arranger (standalone)</a><a href="../export/" target="_blank" rel="noopener">Export (standalone) ↗</a><a href="../instruments/" target="_blank" rel="noopener">Instruments (standalone) ↗</a></nav>
+    <nav aria-label="Workspace">
+      <a class="nav-active" href="./" aria-current="page">Bridge</a>
+      <a href="#connection-rack">Workspaces</a>
+      <a data-launch="piano-roll" href="../piano-roll/" target="daewaeb-piano-roll">Piano roll ↗</a>
+      <a data-launch="mixer" href="../mixer/" target="daewaeb-mixer">Mixer ↗</a>
+      <a href="../mixer/?media=1" target="_blank" rel="noopener">WAV mixer ↗</a>
+    </nav>
     <div class="session-label mono">LOCAL SESSION <span id="session-id">main</span></div>
   </header>
   <main id="main">
     <section class="page-heading">
-      <div><p class="eyebrow">dæwæb studio control</p><h1>Bridge<span class="heading-dot" aria-hidden="true">.</span></h1><p class="muted">Your whole studio, from one rack.</p></div>
+      <div><a class="lab-link" href="https://djshellshoxxx.github.io/circuitdriftlabs/">Circuit Drift Labs ↗</a><h1>Bridge<span class="heading-dot" aria-hidden="true">.</span></h1><p class="muted">Set the tempo, sequence notes and open your audio workspaces.</p></div>
       <div class="owner-state"><span id="owner-dot" class="status-dot"></span><div><strong id="owner-label">Starting Bridge</strong><span id="owner-caption" class="muted">Checking session ownership</span></div><button id="claim" hidden>Claim control</button></div>
     </section>
     <div class="bridge-master rack-unit">
@@ -33,7 +39,7 @@
     <section class="connections studio-cabinet" id="connection-rack" aria-labelledby="connections-heading">
       <svg id="bridge-cables" class="bridge-cables" aria-hidden="true" focusable="false"></svg>
       <div class="bridge-patchbay rack-unit">
-        <div class="patchbay-title"><div><span class="equipment-model mono">BR-01 / LINK</span><h2 id="connections-heading">Studio connections</h2><p>Each device opens its own close-up workspace.</p></div><span id="connected-count" class="count-badge mono">0 ONLINE</span></div>
+        <div class="patchbay-title"><div><span class="equipment-model mono">BR-01 / LINK</span><h2 id="connections-heading">Studio connections</h2><p>Open a tool from its rack below.</p></div><span id="connected-count" class="count-badge mono">0 ONLINE</span></div>
         <div class="patch-port-bank" aria-label="Bridge module connections"><div class="patch-port"><span class="port-caption mono">01</span><span class="socket bridge-port" data-bridge-port="piano-roll" aria-hidden="true"></span><span class="port-name">Piano roll</span></div>
 <div class="patch-port"><span class="port-caption mono">02</span><span class="socket bridge-port" data-bridge-port="mixer" aria-hidden="true"></span><span class="port-name">Mixer</span></div>
 <div class="patch-port"><span class="port-caption mono">03</span><span class="socket bridge-port" data-bridge-port="effects" aria-hidden="true"></span><span class="port-name">Effects</span></div>
@@ -69,62 +75,62 @@
  </a>
  <div class="module-health"><span class="status-dot"></span><span class="health-label">Not connected</span><small class="peer-detail">Works standalone</small></div>
 </article>
-<article class="module-row rack-device device-effects preview-device" id="module-effects" data-module="effects" aria-labelledby="name-effects">
+<article class="module-row rack-device device-effects standalone-device" id="module-effects" data-module="effects" aria-labelledby="name-effects">
  <div class="device-inlet"><span class="socket device-port" data-device-port="effects" aria-hidden="true"></span><span class="mono">LINK 03</span></div>
- <a class="module-open" data-launch="effects" href="../effects/" target="daewaeb-effects" aria-label="Open Effects rack design preview">
+ <a class="module-open" href="../effects/" target="_blank" rel="noopener" aria-label="Open Effects in a new tab">
  <div class="device-nameplate"><span class="module-symbol mono" aria-hidden="true">03</span><div class="module-info"><h3 id="name-effects">Effects</h3><p>PROCESSOR RACK</p></div><span class="device-power" aria-hidden="true">⏻</span></div>
- <div class="device-screen"><div class="screen-header mono"><span>STATUS / TELEMETRY</span><span class="screen-off">OFF</span><span class="screen-on">LINKED</span></div><div class="device-illustration illustration-effects" aria-hidden="true"><div class="mini-effects"><span><i></i><b></b><b></b><b></b></span><span><i></i><b></b><b></b><b></b></span></div><div class="mini-crt"><i>PLUGIN</i></div></div><dl><div><dt>EFFECTS</dt><dd data-stat="effects">—</dd></div><div><dt>PLUGINS</dt><dd data-stat="plugins">—</dd></div><div><dt>FORMAT</dt><dd data-stat="format">—</dd></div></dl></div>
- <div class="device-controls" aria-hidden="true"><span class="hardware-knob"></span><span class="hardware-knob small-knob"></span><span class="device-action">VIEW GUI PREVIEW<b>↗</b></span></div>
+ <div class="device-screen"><div class="screen-header mono">EFFECT CHAIN</div><div class="device-illustration illustration-effects" aria-hidden="true"><div class="mini-effects"><span><i></i><b></b><b></b><b></b></span><span><i></i><b></b><b></b><b></b></span></div><div class="mini-crt"><i>PLUGIN</i></div></div><div class="screen-commands mono">EQ · Comp · Delay</div></div>
+ <div class="device-controls" aria-hidden="true"><span class="hardware-knob"></span><span class="hardware-knob small-knob"></span><span class="device-action">OPEN WORKSPACE<b>↗</b></span></div>
  </a>
- <div class="module-health"><span class="status-dot"></span><span class="health-label">Design preview</span><small class="peer-detail">GUI preview · host planned</small></div>
+ <div class="module-health"><span class="status-dot"></span><span class="health-label">Standalone</span><small class="peer-detail">Render a built-in effect chain</small></div>
 </article>
-<article class="module-row rack-device device-synth planned-device" id="module-instruments" data-module="instruments" aria-labelledby="name-instruments">
+<article class="module-row rack-device device-synth standalone-device" id="module-instruments" data-module="instruments" aria-labelledby="name-instruments">
  <div class="device-inlet"><span class="socket device-port" data-device-port="instruments" aria-hidden="true"></span><span class="mono">LINK 04</span></div>
- <div class="module-open unavailable-device">
+ <a class="module-open" href="../instruments/" target="_blank" rel="noopener" aria-label="Open Instruments in a new tab">
  <div class="device-nameplate"><span class="module-symbol mono" aria-hidden="true">04</span><div class="module-info"><h3 id="name-instruments">Instruments</h3><p>SOUND MODULE</p></div><span class="device-power" aria-hidden="true">⏻</span></div>
- <div class="device-screen"><div class="screen-header mono"><span>STATUS / TELEMETRY</span><span class="screen-off">OFF</span><span class="screen-on">LINKED</span></div><div class="device-illustration illustration-synth" aria-hidden="true"><div class="mini-synth-screen"></div><div class="mini-knobs"><i></i><i></i><i></i><i></i><i></i></div></div><dl><div><dt>VOICES</dt><dd data-stat="voices">—</dd></div><div><dt>MIDI / S</dt><dd data-stat="midi">—</dd></div><div><dt>PRESET</dt><dd data-stat="preset">—</dd></div></dl></div>
- <div class="device-controls" aria-hidden="true"><span class="hardware-knob"></span><span class="hardware-knob small-knob"></span><span class="device-action">NOT BUILT YET<b>↗</b></span></div>
- </div>
- <div class="module-health"><span class="status-dot"></span><span class="health-label">Planned</span><small class="peer-detail">Standalone tool planned</small></div>
+ <div class="device-screen"><div class="screen-header mono">SYNTH PRESET</div><div class="device-illustration illustration-synth" aria-hidden="true"><div class="mini-synth-screen"></div><div class="mini-knobs"><i></i><i></i><i></i><i></i><i></i></div></div><div class="screen-commands mono">Play · Edit · Save</div></div>
+ <div class="device-controls" aria-hidden="true"><span class="hardware-knob"></span><span class="hardware-knob small-knob"></span><span class="device-action">OPEN WORKSPACE<b>↗</b></span></div>
+ </a>
+ <div class="module-health"><span class="status-dot"></span><span class="health-label">Standalone</span><small class="peer-detail">Audition and save synth presets</small></div>
 </article>
-<article class="module-row rack-device device-timeline planned-device" id="module-arranger" data-module="arranger" aria-labelledby="name-arranger">
+<article class="module-row rack-device device-timeline standalone-device" id="module-arranger" data-module="arranger" aria-labelledby="name-arranger">
  <div class="device-inlet"><span class="socket device-port" data-device-port="arranger" aria-hidden="true"></span><span class="mono">LINK 05</span></div>
- <div class="module-open unavailable-device">
+ <a class="module-open" href="../arranger/" target="_blank" rel="noopener" aria-label="Open Arranger in a new tab">
  <div class="device-nameplate"><span class="module-symbol mono" aria-hidden="true">05</span><div class="module-info"><h3 id="name-arranger">Arranger</h3><p>SONG WORKSTATION</p></div><span class="device-power" aria-hidden="true">⏻</span></div>
- <div class="device-screen"><div class="screen-header mono"><span>STATUS / TELEMETRY</span><span class="screen-off">OFF</span><span class="screen-on">LINKED</span></div><div class="device-illustration illustration-timeline" aria-hidden="true"><div class="mini-timeline"><i></i><i></i><i></i><i></i></div></div><dl><div><dt>POSITION</dt><dd data-stat="position">—</dd></div><div><dt>CLIPS</dt><dd data-stat="clips">—</dd></div><div><dt>LENGTH</dt><dd data-stat="length">—</dd></div></dl></div>
- <div class="device-controls" aria-hidden="true"><span class="hardware-knob"></span><span class="hardware-knob small-knob"></span><span class="device-action">NOT BUILT YET<b>↗</b></span></div>
- </div>
- <div class="module-health"><span class="status-dot"></span><span class="health-label">Planned</span><small class="peer-detail">Standalone tool planned</small></div>
+ <div class="device-screen"><div class="screen-header mono">SAMPLE TIMELINE</div><div class="device-illustration illustration-timeline" aria-hidden="true"><div class="mini-timeline"><i></i><i></i><i></i><i></i></div></div><div class="screen-commands mono">Move · Trim · Split</div></div>
+ <div class="device-controls" aria-hidden="true"><span class="hardware-knob"></span><span class="hardware-knob small-knob"></span><span class="device-action">OPEN WORKSPACE<b>↗</b></span></div>
+ </a>
+ <div class="module-health"><span class="status-dot"></span><span class="health-label">Standalone</span><small class="peer-detail">Place and split clips on a timeline</small></div>
 </article>
-<article class="module-row rack-device device-wave planned-device" id="module-audio-editor" data-module="audio-editor" aria-labelledby="name-audio-editor">
+<article class="module-row rack-device device-wave standalone-device" id="module-audio-editor" data-module="audio-editor" aria-labelledby="name-audio-editor">
  <div class="device-inlet"><span class="socket device-port" data-device-port="audio-editor" aria-hidden="true"></span><span class="mono">LINK 06</span></div>
- <div class="module-open unavailable-device">
+ <a class="module-open" href="../audio-editor/" target="_blank" rel="noopener" aria-label="Open Audio editor in a new tab">
  <div class="device-nameplate"><span class="module-symbol mono" aria-hidden="true">06</span><div class="module-info"><h3 id="name-audio-editor">Audio editor</h3><p>WAVEFORM WORKSTATION</p></div><span class="device-power" aria-hidden="true">⏻</span></div>
- <div class="device-screen"><div class="screen-header mono"><span>STATUS / TELEMETRY</span><span class="screen-off">OFF</span><span class="screen-on">LINKED</span></div><div class="device-illustration illustration-wave" aria-hidden="true"><div class="mini-wave"><i style="--wave-height:12%"></i><i style="--wave-height:20%"></i><i style="--wave-height:44%"></i><i style="--wave-height:34%"></i><i style="--wave-height:61%"></i><i style="--wave-height:87%"></i><i style="--wave-height:100%"></i><i style="--wave-height:55%"></i><i style="--wave-height:25%"></i><i style="--wave-height:40%"></i><i style="--wave-height:68%"></i><i style="--wave-height:48%"></i><i style="--wave-height:18%"></i><i style="--wave-height:32%"></i><i style="--wave-height:76%"></i><i style="--wave-height:89%"></i><i style="--wave-height:54%"></i><i style="--wave-height:34%"></i><i style="--wave-height:24%"></i><i style="--wave-height:12%"></i></div></div><dl><div><dt>SAMPLES</dt><dd data-stat="samples">—</dd></div><div><dt>RATE</dt><dd data-stat="rate">—</dd></div><div><dt>CHANNELS</dt><dd data-stat="channels">—</dd></div></dl></div>
- <div class="device-controls" aria-hidden="true"><span class="hardware-knob"></span><span class="hardware-knob small-knob"></span><span class="device-action">NOT BUILT YET<b>↗</b></span></div>
- </div>
- <div class="module-health"><span class="status-dot"></span><span class="health-label">Planned</span><small class="peer-detail">Standalone tool planned</small></div>
+ <div class="device-screen"><div class="screen-header mono">WAVEFORM EDIT</div><div class="device-illustration illustration-wave" aria-hidden="true"><div class="mini-wave"><i style="--wave-height:12%"></i><i style="--wave-height:20%"></i><i style="--wave-height:44%"></i><i style="--wave-height:34%"></i><i style="--wave-height:61%"></i><i style="--wave-height:87%"></i><i style="--wave-height:100%"></i><i style="--wave-height:55%"></i><i style="--wave-height:25%"></i><i style="--wave-height:40%"></i><i style="--wave-height:68%"></i><i style="--wave-height:48%"></i><i style="--wave-height:18%"></i><i style="--wave-height:32%"></i><i style="--wave-height:76%"></i><i style="--wave-height:89%"></i><i style="--wave-height:54%"></i><i style="--wave-height:34%"></i><i style="--wave-height:24%"></i><i style="--wave-height:12%"></i></div></div><div class="screen-commands mono">Trim · Gain · Fade</div></div>
+ <div class="device-controls" aria-hidden="true"><span class="hardware-knob"></span><span class="hardware-knob small-knob"></span><span class="device-action">OPEN WORKSPACE<b>↗</b></span></div>
+ </a>
+ <div class="module-health"><span class="status-dot"></span><span class="health-label">Standalone</span><small class="peer-detail">Trim selections and apply fades</small></div>
 </article>
-<article class="module-row rack-device device-tape planned-device" id="module-recorder" data-module="recorder" aria-labelledby="name-recorder">
+<article class="module-row rack-device device-tape standalone-device" id="module-recorder" data-module="recorder" aria-labelledby="name-recorder">
  <div class="device-inlet"><span class="socket device-port" data-device-port="recorder" aria-hidden="true"></span><span class="mono">LINK 07</span></div>
- <div class="module-open unavailable-device">
- <div class="device-nameplate"><span class="module-symbol mono" aria-hidden="true">07</span><div class="module-info"><h3 id="name-recorder">Recorder</h3><p>MULTITRACK RECORDER</p></div><span class="device-power" aria-hidden="true">⏻</span></div>
- <div class="device-screen"><div class="screen-header mono"><span>STATUS / TELEMETRY</span><span class="screen-off">OFF</span><span class="screen-on">LINKED</span></div><div class="device-illustration illustration-tape" aria-hidden="true"><div class="mini-tape"><i></i><b></b><i></i></div></div><dl><div><dt>INPUT</dt><dd data-stat="input">—</dd></div><div><dt>TAKES</dt><dd data-stat="takes">—</dd></div><div><dt>TIME</dt><dd data-stat="time">—</dd></div></dl></div>
- <div class="device-controls" aria-hidden="true"><span class="hardware-knob"></span><span class="hardware-knob small-knob"></span><span class="device-action">NOT BUILT YET<b>↗</b></span></div>
- </div>
- <div class="module-health"><span class="status-dot"></span><span class="health-label">Planned</span><small class="peer-detail">Standalone tool planned</small></div>
+ <a class="module-open" href="../recorder/" target="_blank" rel="noopener" aria-label="Open Recorder in a new tab">
+ <div class="device-nameplate"><span class="module-symbol mono" aria-hidden="true">07</span><div class="module-info"><h3 id="name-recorder">Recorder</h3><p>MICROPHONE RECORDER</p></div><span class="device-power" aria-hidden="true">⏻</span></div>
+ <div class="device-screen"><div class="screen-header mono">MIC CAPTURE</div><div class="device-illustration illustration-tape" aria-hidden="true"><div class="mini-tape"><i></i><b></b><i></i></div></div><div class="screen-commands mono">Input · Peak · WAV</div></div>
+ <div class="device-controls" aria-hidden="true"><span class="hardware-knob"></span><span class="hardware-knob small-knob"></span><span class="device-action">OPEN WORKSPACE<b>↗</b></span></div>
+ </a>
+ <div class="module-health"><span class="status-dot"></span><span class="health-label">Standalone</span><small class="peer-detail">Record and audition a microphone take</small></div>
 </article>
-<article class="module-row rack-device device-export planned-device" id="module-export" data-module="export" aria-labelledby="name-export">
+<article class="module-row rack-device device-export standalone-device" id="module-export" data-module="export" aria-labelledby="name-export">
  <div class="device-inlet"><span class="socket device-port" data-device-port="export" aria-hidden="true"></span><span class="mono">LINK 08</span></div>
- <div class="module-open unavailable-device">
+ <a class="module-open" href="../export/" target="_blank" rel="noopener" aria-label="Open Export in a new tab">
  <div class="device-nameplate"><span class="module-symbol mono" aria-hidden="true">08</span><div class="module-info"><h3 id="name-export">Export</h3><p>RENDER STATION</p></div><span class="device-power" aria-hidden="true">⏻</span></div>
- <div class="device-screen"><div class="screen-header mono"><span>STATUS / TELEMETRY</span><span class="screen-off">OFF</span><span class="screen-on">LINKED</span></div><div class="device-illustration illustration-export" aria-hidden="true"><div class="mini-export"><i></i><span>RENDER</span><b></b></div></div><dl><div><dt>FORMAT</dt><dd data-stat="format">—</dd></div><div><dt>PROGRESS</dt><dd data-stat="progress">—</dd></div><div><dt>QUEUE</dt><dd data-stat="queue">—</dd></div></dl></div>
- <div class="device-controls" aria-hidden="true"><span class="hardware-knob"></span><span class="hardware-knob small-knob"></span><span class="device-action">NOT BUILT YET<b>↗</b></span></div>
- </div>
- <div class="module-health"><span class="status-dot"></span><span class="health-label">Planned</span><small class="peer-detail">Standalone tool planned</small></div>
+ <div class="device-screen"><div class="screen-header mono">OFFLINE RENDER</div><div class="device-illustration illustration-export" aria-hidden="true"><div class="mini-export"><i></i><span>RENDER</span><b></b></div></div><div class="screen-commands mono">Open · Render · WAV</div></div>
+ <div class="device-controls" aria-hidden="true"><span class="hardware-knob"></span><span class="hardware-knob small-knob"></span><span class="device-action">OPEN WORKSPACE<b>↗</b></span></div>
+ </a>
+ <div class="module-health"><span class="status-dot"></span><span class="health-label">Standalone</span><small class="peer-detail">Render a project to PCM16 WAV</small></div>
 </article></div>
       <div class="rack-legend"><span><i class="status-dot connected"></i>Connected and active</span><span><i class="status-dot"></i>Off or not connected</span><span>Tools can also run standalone.</span></div>
-      <p class="rack-help">Open a workspace, then choose Connect to Bridge. These cables carry session control and timing. Audio routing belongs inside each tool. Session MIDI counts events across the whole project.</p>
+      <p class="rack-help">In Piano roll or the built-in Mixer, choose Connect to Bridge to share transport and edits. Their cables light when connected. The other workspaces run independently.</p>
       <div id="peer-list" class="peer-list" aria-label="Connected page instances"></div>
     </section>
     <div class="dashboard utility-rack">
@@ -152,7 +158,10 @@
       <section><h2>Shared instrument</h2><label class="field"><span>Waveform</span><select id="waveform" data-edit><option>triangle</option><option>sine</option><option>sawtooth</option><option>square</option></select></label><label class="field"><span>Attack (seconds)</span><input id="attack" type="number" min="0.005" max="1" step="0.005" data-edit></label><label class="field"><span>Release (seconds)</span><input id="release" type="number" min="0.05" max="2" step="0.05" data-edit></label><label class="field"><span>Low-pass cutoff (Hz)</span><input id="cutoff" type="number" min="200" max="18000" step="100" data-edit></label></section>
     </div><div class="shared-mix"><h2>Shared channel controls</h2><div id="bridge-tracks"></div></div></details>
     <p id="notice" class="notice" role="status">Starting Bridge…</p>
-    <footer class="workspace-footer"><span>dæwæb · Bridge prototype</span><span>Audio stays on this device · Tools work independently</span></footer>
+    <footer class="workspace-footer">
+      <span>dæwæb · Audio stays on this device</span>
+      <nav aria-label="Project links"><a href="https://djshellshoxxx.github.io/circuitdriftlabs/">Circuit Drift Labs ↗</a><a href="https://github.com/djshellshoxxx/d-w-b">Source code ↗</a></nav>
+    </footer>
   </main>
 </div>
 <script type="module" src="../src/bridge.js"></script>
