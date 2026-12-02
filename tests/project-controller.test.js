@@ -315,3 +315,76 @@ test('replacement guard rejects same revision after owner or engine identity cha
     finally { controller.engine = engine; }
   } finally { h.close(); }
 });
+
+
+// Simulated storage boundaries: verify ownership, destination and queue semantics
+// without introducing timing sleeps or weakening the native persistence suite.
+test('queued checkpoints cannot cross a recovery destination or adopt a late result', async () => {
+  const h = controllerForTest();
+  const {controller} = h;
+  try {
+    controller.guardRecovery = true;
+    controller.recoveryBaselineKnown = true;
+    controller.snapshots = {latest:null, previous:null};
+    let enter, finish;
+    const started = new Promise(resolve => { enter = resolve; });
+    let oldWrites = 0, newWrites = 0;
+    controller.store.saveIfCurrent = project => new Promise(resolve => {
+      oldWrites++;
+      finish = () => resolve({latest:{project,savedAt:null},previous:null});
+      enter();
+    });
+    await controller.dispatch({type:'project.rename',name:'Old authority'});
+    const first = controller.checkpoint();
+    const firstRejected = assert.rejects(first, error => error.code === 'conflict');
+    await started;
+    const queued = controller.checkpoint();
+    const queuedRejected = assert.rejects(queued, error => error.code === 'conflict');
+    const baseline = {latest:{project:{...controller.project,name:'New authority'},savedAt:null},previous:null};
+    controller.store = {saveIfCurrent:async (project, expected) => {
+      newWrites++;
+      assert.deepEqual(expected,baseline);
+      return {latest:{project,savedAt:null},previous:expected.latest};
+    }};
+    controller.snapshots = baseline;
+    controller.saveStatus = 'New authority ready';
+    finish();
+    await Promise.all([firstRejected,queuedRejected]);
+    assert.equal(oldWrites,1);
+    assert.equal(newWrites,0);
+    assert.equal(controller.snapshots,baseline);
+    assert.equal(controller.saveStatus,'New authority ready');
+    assert.equal(controller.dirty,true);
+    await controller.checkpoint();
+    assert.equal(newWrites,1);
+    assert.equal(controller.dirty,false);
+  } finally { h.close(); }
+});
+
+test('checkpoint rechecks owner epoch after synchronous saving status notification', async () => {
+  const h = controllerForTest();
+  const {controller} = h;
+  try {
+    controller.guardRecovery = true;
+    controller.recoveryBaselineKnown = true;
+    controller.host.epoch = 'first';
+    controller.host.active = true;
+    controller.store.saveIfCurrent = async () => assert.fail('Stale owner must not write');
+    controller.addEventListener('status', () => {
+      if (controller.saveStatus === 'Saving…') controller.host.epoch = 'second';
+    });
+    await controller.dispatch({type:'project.rename',name:'Pending edit'});
+    await assert.rejects(controller.checkpoint(), error => error.code === 'conflict');
+    assert.equal(controller.dirty,true);
+  } finally { h.close(); }
+});
+
+test('replacement guard rejects a changed recovery destination at the same revision', () => {
+  const h = controllerForTest();
+  const {controller} = h;
+  try {
+    const assertCurrent = controller.captureReplacementGuard();
+    controller.store = {};
+    assert.throws(assertCurrent,/connection changed/);
+  } finally { h.close(); }
+});

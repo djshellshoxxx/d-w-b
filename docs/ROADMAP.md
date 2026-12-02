@@ -43,6 +43,10 @@ Before beginning, record task ID, owner/session, branch, base commit, intended f
 
 For completed work, record exact commit, checks, actual results, browser/device versions when applicable, limitations, and follow-up tasks. Unit tests alone do not prove browser, hardware, audio-quality, or production compatibility.
 
+### DW-031 checkpoint destination guard — R67 candidate (2026-12-01)
+
+Owner: sequential coordinator; branch `feature/dw031-checkpoint-context-guard`; base `377a5870c5c8dec11c0886779e046142b905d0aa`. Independent runtime paths from open PR #52: `src/core/project-controller.js`, `tests/project-controller.test.js` and this ledger entry. The prior queue snapshots project/revision but chooses the live store at execution, and adopts the returned pair even if destination changes during the write. Bind each queued checkpoint to its store, host/epoch, engine, client and recovery mode; recheck after synchronous status notification, retain ordered CAS baselines, suppress stale result/status adoption, and preserve in-flight close drain behavior. Portable replacement also checks store identity. Three deterministic Node regressions cover stale queued and in-flight writes, reentrant epoch change and same-revision store replacement. Local checkout unavailable (Git DNS); hosted tests pending. Require fresh combined-tree CI after #52 integration and source review. No media activation, schema changes, deployment or independent review. Next: authoritative complete-state checkpoint/restore and portable/peer omission guards; only then enable media attachment.
+
 ## Initial product checkpoint
 
 A standalone mixer can import several parts, mix them, save its project with media, reopen it, and export the intended result. A standalone piano roll can then create and export a playable composition. Their shared Studio session is qualified after both independent workflows work.

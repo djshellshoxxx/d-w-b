@@ -133,24 +133,42 @@ export class ProjectController extends EventTarget {
     clearTimeout(this.saveTimer); this.saveTimer = null;
     const snapshot = copy(this.project);
     const revision = this.revision;
-    const operation = this._saveQueue.catch(() => {}).then(async () => {
-      this.saveStatus = 'Saving…'; emit(this, 'status');
-      // A queued checkpoint may outlive its owner. Recheck at the write boundary.
+    // Capture the destination and ownership context, not the CAS baseline:
+    // earlier queued writes must still advance that baseline in order.
+    const { store, host, engine, client, guardRecovery } = this;
+    const epoch = host?.epoch;
+    const sameContext = () => this.store === store && this.host === host &&
+      this.host?.epoch === epoch && this.engine === engine && this.client === client &&
+      this.guardRecovery === guardRecovery;
+    const contextError = () => new PersistenceError('Recovery ownership or destination changed. Review the current project before retrying.', 'conflict');
+    const assertDestination = () => {
       this.assertWritable();
-      if (this.guardRecovery) {
+      if (!sameContext() || host?.active === false) throw contextError();
+    };
+    const operation = this._saveQueue.catch(() => {}).then(async () => {
+      assertDestination();
+      this.saveStatus = 'Saving…'; emit(this, 'status');
+      // A status listener may synchronously close or change ownership.
+      assertDestination();
+      let committed;
+      if (guardRecovery) {
         if (!this.recoveryBaselineKnown) throw new PersistenceError('Local recovery was not read safely. Download your project before reloading.', 'unknown-baseline');
-        // The successful transaction returns our own committed pair, not a later
-        // read that could accidentally adopt a different writer's version.
-        this.snapshots = await this.store.saveIfCurrent(snapshot, this.snapshots);
+        // Use the latest acknowledged pair from this serialized queue.
+        committed = await store.saveIfCurrent(snapshot, this.snapshots);
       } else {
-        await this.store.save(snapshot);
-        this.snapshots = await this.store.read();
+        await store.save(snapshot);
+        committed = await store.read();
       }
+      // An already-started write may finish on close (the Bridge drains it).
+      // Never adopt its result into a different owner or recovery destination.
+      if (!sameContext()) throw contextError();
+      this.snapshots = committed;
       if (this.revision === revision) this.dirty = false;
       this.saveStatus = `${this.dirty ? 'New edits · ' : 'Saved '}${timeLabel(this.snapshots.latest.savedAt)}`;
       emit(this, 'status');
     }).catch(error => {
-      this.saveStatus = 'Save failed'; emit(this, 'status'); throw error;
+      if (sameContext()) { this.saveStatus = 'Save failed'; emit(this, 'status'); }
+      throw error;
     });
     this._saveQueue = operation;
     return operation;
@@ -163,12 +181,12 @@ export class ProjectController extends EventTarget {
   // with a coincidentally equal revision from accepting a stale operation.
   captureReplacementGuard() {
     this.assertWritable();
-    const { project, revision, mode, host, engine, client } = this;
+    const { project, revision, mode, host, engine, client, store } = this;
     const epoch = host?.epoch;
     return () => {
       this.assertWritable();
       if (this.project !== project || this.revision !== revision || this.mode !== mode ||
-          this.host !== host || this.host?.epoch !== epoch || this.engine !== engine || this.client !== client) {
+          this.host !== host || this.host?.epoch !== epoch || this.engine !== engine || this.client !== client || this.store !== store) {
         throw new Error('The project or connection changed while saving. Please try again.');
       }
     };
