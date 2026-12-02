@@ -29,3 +29,27 @@ test('fully bypassed rack preserves original WAV bytes including positive PCM', 
   assert.equal(result.count,0);
   assert.deepEqual(await result.processed.arrayBuffer(), bytes);
 });
+
+test('portable effects presets preserve controls, independent routing, bypass and panel state', async () => {
+  const { encodeEffectsPreset, readEffectsPreset, validateLayout } = await import('../src/core/effects-layout.js');
+  const rack = { ...layout, view: 'connections', devices: [eq, { ...delay, collapsed: true, bypassed: true }, host] };
+  const preset = new Blob([encodeEffectsPreset(rack)]);
+  const opened = await readEffectsPreset(preset);
+  assert.deepEqual(opened, validateLayout(rack));
+  assert.deepEqual(activeEffects(opened).map(effect => effect.id), ['e']);
+});
+
+test('portable effects presets reject invalid input before adoption', async () => {
+  const { encodeEffectsPreset, readEffectsPreset, MAX_EFFECTS_PRESET_BYTES } = await import('../src/core/effects-layout.js');
+  const preset = JSON.parse(encodeEffectsPreset(layout));
+  const invalid = [
+    { ...preset, version: 2 },
+    { ...preset, extra: true },
+    { ...preset, layout: { ...layout, chain: ['d', 'd', 'h'] } },
+    { ...preset, layout: { ...layout, devices: [{ ...eq, kind: ['eq'] }, delay, host] } },
+    { ...preset, layout: { ...layout, devices: [{ ...eq, id: 'source' }, delay, host], chain: ['source', 'd', 'h'] } },
+  ];
+  for (const value of invalid) await assert.rejects(readEffectsPreset(new Blob([JSON.stringify(value)])));
+  await assert.rejects(readEffectsPreset({size: MAX_EFFECTS_PRESET_BYTES + 1, arrayBuffer() { assert.fail(); }}), /16 KiB/);
+  await assert.rejects(readEffectsPreset({size: 10, async arrayBuffer() { return new ArrayBuffer(9); }}), /Incomplete/);
+});

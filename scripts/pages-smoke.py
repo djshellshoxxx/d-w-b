@@ -32,9 +32,8 @@ def check_package(parent):
         ('arranger/', 'arranger/', '#arr-import', None),
         ('export/', 'export/', '#export-file', None),
         ('instruments/', 'instruments/', '#instrument-file', None),
+        ('recorder/', 'recorder/', '#rec-start', None),
     ]
-    if (site / 'recorder/index.html').is_file():
-        routes.append(('recorder/', 'recorder/', '#rec-start', None))
     try:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch()
@@ -78,6 +77,21 @@ def check_package(parent):
                             expect(locator).not_to_have_text('Preparing the rack…', timeout=15000)
                         else:
                             expect(locator).to_be_visible()
+                        hub = page.get_by_role('link', name='Circuit Drift Labs', exact=False)
+                        expect(hub).to_have_count(1)
+                        expect(hub).to_have_attribute('href', 'https://djshellshoxxx.github.io/circuitdriftlabs/')
+                        logo = hub.locator('img')
+                        expect(logo).to_be_visible()
+                        assert logo.evaluate('(image) => image.complete && image.naturalWidth > 0')
+                        assert logo.evaluate('(image) => image.src') == prefix + 'src/cdl-mark.svg'
+                        if route == 'bridge/':
+                            tools = ['piano-roll', 'mixer', 'effects', 'instruments', 'arranger', 'audio-editor', 'recorder', 'export']
+                            for tool in tools:
+                                link = page.locator(f'#module-{tool} a.module-open')
+                                assert urlsplit(link.evaluate('(link) => link.href')).path == f'/d-w-b/{tool}/'
+                            for width in (375, 768, 1440):
+                                page.set_viewport_size({'width': width, 'height': 850})
+                                assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), f'Bridge overflows at {width}px'
                         assert not errors, f'{route or "/"}: {errors}'
                         print(f'Pages project path: {route or "/"} passed', flush=True)
                     finally:

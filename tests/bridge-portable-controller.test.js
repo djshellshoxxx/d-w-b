@@ -36,7 +36,7 @@ test('Bridge project-only portable bundle replaces project with stopped playback
   } finally { h.close(); }
 });
 
-test('Bridge refuses media-bearing and malformed bundles without changing project or recovery', async () => {
+test('Legacy Bridge refuses media-bearing and malformed bundles without changing project or recovery', async () => {
   const h = setup(), { bridge } = h;
   try {
     const original = structuredClone(bridge.project);
@@ -187,14 +187,14 @@ test('live combined checkpoints capture explicit whole state at enqueue and adva
 });
 
 
-test('Bridge whole-state replacement requires explicit null and rejects media before any checkpoint', async () => {
+test('Legacy Bridge whole-state replacement requires explicit null and rejects media before any checkpoint', async () => {
   const h = setup(), {bridge} = h;
   try {
     const original = structuredClone(bridge.project);
     const target = {...original, name:'Whole state'};
     await assert.rejects(bridge.replaceWholeState({project:target},'Loaded'), /explicit media/);
-    await assert.rejects(bridge.replaceWholeState({project:target,mediaBytes:undefined},'Loaded'), /not supported/);
-    await assert.rejects(bridge.replaceWholeState({project:target,mediaBytes:await bridgeMediaFixture()},'Loaded'), /not supported/);
+    await assert.rejects(bridge.replaceWholeState({project:target,mediaBytes:undefined},'Loaded'), /explicit media/);
+    await assert.rejects(bridge.replaceWholeState({project:target,mediaBytes:await bridgeMediaFixture()},'Loaded'), /migrate recovery/);
     assert.equal(h.writes(),0);
     assert.equal(bridge.undoDepth,0);
     assert.deepEqual(bridge.project,original);
@@ -216,7 +216,7 @@ test('Bridge restore requires explicit combined state but accepts legacy project
     await assert.rejects(bridge.restore(),/explicit media/);
     const media = await bridgeMediaFixture();
     bridge.store.read = async () => ({previous:{project:target,mediaBytes:media}});
-    await assert.rejects(bridge.restore(),/not supported/);
+    await assert.rejects(bridge.restore(),/Loop enabled/);
     await assert.rejects(bridge.restore('token'),/Invalid recovery generation/);
     assert.equal(h.writes(),0);
     assert.deepEqual(bridge.project,original);
@@ -281,5 +281,63 @@ test('Bridge project-only exports reject viewers, divergent history and attached
     assert.equal(h.writes(),0);
     bridge.engine.setProject(original,null);
     assert.deepEqual(bridge.captureExportProject(),original);
+  } finally { h.close(); }
+});
+
+
+test('combined Bridge preserves the original mix through edits, peer snapshots, detach, undo and recovery', async () => {
+  const h = setup(), {bridge} = h;
+  try {
+    const mix = await bridgeMediaFixture();
+    await assert.rejects(bridge.attachMix(new Blob([mix])), /migrate recovery/);
+    bridge.store = bridge.combinedStore;
+    await bridge.dispatch({type:'transport.set', values:{loop:false}});
+    const project = structuredClone(bridge.project);
+    await bridge.attachMix(new Blob([mix]));
+    assert.equal(bridge.engine.hasMedia, true);
+    assert.deepEqual(bridge.captureCheckpoint(bridge.combinedStore).mediaBytes, mix);
+    assert.throws(() => bridge.captureExportProject(), /attached audio/);
+    assert.throws(() => bridge.captureCheckpoint(bridge.legacyStore), /attached audio/);
+    const peer = bridge.capturePeerSnapshot();
+    assert.deepEqual(peer.project, project);
+    assert.equal(peer.mediaAttached, true);
+    assert.equal(Object.hasOwn(peer, 'mediaBytes'), false);
+    await assert.rejects(bridge.dispatch({type:'transport.set', values:{loop:true}}), /Disable loop/);
+    await bridge.dispatch({type:'project.rename', name:'With audio'});
+    assert.equal(bridge.engine.hasMedia, true);
+    await bridge.detachMix();
+    assert.equal(bridge.engine.hasMedia, false);
+    await bridge.undo();
+    assert.deepEqual(bridge.captureCheckpoint(bridge.combinedStore).mediaBytes, mix);
+    await bridge.redo();
+    assert.equal(bridge.hasAttachedMix, false);
+    bridge.store.read = async () => ({previous:{project,mediaBytes:mix}});
+    await bridge.restore();
+    assert.equal(bridge.hasAttachedMix, true);
+    assert.deepEqual(bridge.project, project);
+    assert.equal(bridge.engine.hasMedia, true);
+    await bridge.loadBundle(new Blob([encodeBridgeBundle({...project, name:'Reopened'}, mix)]));
+    assert.equal(bridge.project.name, 'Reopened');
+    assert.deepEqual(bridge.captureCheckpoint(bridge.combinedStore).mediaBytes, mix);
+  } finally { h.close(); }
+});
+
+test('invalid or stale mixer attachments preserve the current state and do not checkpoint', async () => {
+  const h = setup(), {bridge} = h;
+  try {
+    bridge.store = bridge.combinedStore;
+    await bridge.dispatch({type:'transport.set',values:{loop:false}});
+    const bytes = await bridgeMediaFixture();
+    let resolveRead;
+    const reading = new Promise(resolve => { resolveRead = resolve; });
+    const pending = bridge.attachMix({size:bytes.byteLength, arrayBuffer:()=>reading});
+    const rejected = assert.rejects(pending,/changed/);
+    await bridge.dispatch({type:'project.rename',name:'New edit'});
+    resolveRead(bytes);
+    await rejected;
+    await assert.rejects(bridge.attachMix(new Blob([bytes.slice(0,-1)])));
+    assert.equal(h.writes(),0);
+    assert.equal(bridge.hasAttachedMix,false);
+    assert.equal(bridge.project.name,'New edit');
   } finally { h.close(); }
 });

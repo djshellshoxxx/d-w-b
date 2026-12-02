@@ -47,3 +47,20 @@ test('standalone export renders saved editor state without mutating original byt
   assert.deepEqual(await result.blob.arrayBuffer(),editor.exportWav());
   assert.deepEqual(editor.originalBytes(),bytes);
 });
+
+test('export channel choices retain original WAV or exact source PCM codes at the rendered rate', async () => {
+  const { selectExportChannels } = await import('../src/core/export-project.js');
+  const source = [[1, -1, 0.25], [0, 0.5, -0.25]];
+  const original = encodeWav({ length: 3, sampleRate: 44100, numberOfChannels: 2, getChannelData: i => source[i] });
+  assert.equal(await selectExportChannels(original, 'original'), original);
+  const expected = { left: [32767, -32768, 8191], right: [0, 16383, -8192], mono: [16384, -8192, 0] };
+  for (const [mode, codes] of Object.entries(expected)) {
+    const output = await selectExportChannels(original, mode);
+    const { channels, sampleRate } = decodePcm16Wav(await output.arrayBuffer());
+    assert.equal(sampleRate, 44100);
+    assert.equal(channels.length, 1);
+    assert.deepEqual(Array.from(channels[0], sample => sample * 32768), codes);
+    assert.equal(await selectExportChannels(output, mode), output);
+  }
+  await assert.rejects(selectExportChannels(original, 'unknown'), /Unsupported/);
+});

@@ -1,15 +1,20 @@
 /* Bridge is a physical studio overview. Telemetry and previews stay inside displays. */
 .bridge-page {
-  --bg:#0E1116;
-  --surface:#171B22;
-  --surface-2:#202630;
-  --surface-3:#2A303A;
-  --border:#526173;
-  --text:#E6E8EC;
-  --muted:#A8B2BC;
-  --accent:#E8532A;
-  --green:#7BC96F;
-  background: radial-gradient(ellipse at 50% 0, #403b34 0, #1c2021 42%, #101314 78%);
+  --bg: #0e1116;
+  --surface: #171b22;
+  --surface-2: #202630;
+  --surface-3: #2a303a;
+  --border: #526173;
+  --text: #e6e8ec;
+  --muted: #a8b2bc;
+  --accent: #84e8e1;
+  --amber: #ffcb83;
+  --green: #7bc96f;
+  background-color: var(--bg);
+  background-image: linear-gradient(#8cdcd709 1px, transparent 1px),
+    linear-gradient(90deg, #8cdcd709 1px, transparent 1px),
+    radial-gradient(ellipse at top, #353e3e, #121719 70%);
+  background-size: 24px 24px, 24px 24px, 100% 100%;
   min-height: 100vh;
 }
 .bridge-page .app-shell { max-width: 1680px; }
@@ -20,7 +25,7 @@
   box-shadow: 0 1px 0 #4b5152;
   gap: 28px;
 }
-.bridge-page .brand-mark { background: linear-gradient(#d9dfd0, #a7b39c); box-shadow: inset 0 1px #fff9, 0 2px 3px #0008; }
+.bridge-page .brand-mark { background: linear-gradient(#a6f3e9, #66b4b2); box-shadow: inset 0 1px #fff9, 0 2px 3px #0008; }
 .bridge-page .topbar nav .nav-active { background: linear-gradient(#3d4b3e, #263128); box-shadow: inset 0 1px #70816c; border: 1px solid #718362; }
 .bridge-page button, .bridge-page .button {
   background: linear-gradient(#42494c, #23292c);
@@ -32,8 +37,8 @@
 .bridge-page button:hover, .bridge-page .button:hover { background: linear-gradient(#515c60, #30383c); border-color: #7f9296; }
 .bridge-page button.primary {
   color: #17210f;
-  background: linear-gradient(#d1f394, #a0c965);
-  border-color: #435134;
+  background: linear-gradient(#ffe0a0, #e8b265);
+  border-color: #86633d;
   box-shadow: inset 0 1px #f5ffd4, 0 1px 3px #0008;
   text-shadow: 0 1px #efffc455;
 }
@@ -44,7 +49,8 @@
 .session-label { margin-left: auto; color: #b5c0bd; font-size: 10px; letter-spacing: 1px; }
 .session-label span { margin-left: 12px; color: var(--accent); }
 .page-heading { display: flex; justify-content: space-between; align-items: center; gap: 24px; margin: 4px 0 24px; }
-.page-heading .eyebrow { margin-bottom: 8px; }
+.lab-link { margin-bottom: 8px; color: var(--amber); font: 600 12px var(--mono); letter-spacing: .1em; text-transform: uppercase; }
+.lab-link:hover, .workspace-footer a:hover { text-decoration: underline; }
 .page-heading p.muted { margin-top: 8px; font-size: 13px; }
 .heading-dot { color: var(--accent); }
 .owner-state { display: flex; align-items: center; gap: 12px; padding: 14px 18px; border: 2px solid #3b4446; border-radius: 6px; background: linear-gradient(#080e0b, #111b16); box-shadow: inset 0 2px 8px #000b, 0 1px #727a7455; font-size: 12px; }
@@ -119,7 +125,7 @@
 .device-inlet { position: absolute; left: 50%; top: -35px; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 2px; }
 .device-inlet > .mono { font-size: 7px; color: #aab7ae; background: #111a17; padding: 1px 3px; }
 .module-open { display: block; padding: 15px 15px 10px; border-radius: 4px; min-width: 0; color: #dce2dd; }
-.module-open:not(.unavailable-device):hover { color: #f8fff4; background: linear-gradient(#ffffff07, transparent); }
+.module-open:hover { color: #f8fff4; background: linear-gradient(#ffffff07, transparent); }
 .module-open:focus-visible { outline-offset: 3px; }
 .device-nameplate { display: flex; align-items: center; gap: 9px; min-width: 0; padding-bottom: 13px; }
 .module-symbol { font-size: 11px; color: #b6c1ba; border: 1px solid #67736c; padding: 2px 5px; border-radius: 2px; }
@@ -169,8 +175,9 @@
 /* Quiet device schematics live on the glass, never on the rack face. */
 .device-illustration { height: 64px; margin: 12px 0 3px; display: flex; align-items: center; justify-content: center; gap: 12px; color: #acd7b0; visibility: hidden; }
 .device-screen::before { content: 'NO BRIDGE LINK'; position: absolute; top: 54px; left: 10px; right: 10px; color: #91a098; text-align: center; font: 8px var(--mono); letter-spacing: 1.5px; }
-.planned-device .device-screen::before { content: 'WORKSPACE PLANNED'; }
-.preview-device .device-screen::before { content: 'GUI PREVIEW'; }
+.standalone-device .device-screen::before { content: none; }
+.standalone-device .device-illustration { visibility: visible; opacity: .8; }
+.screen-commands { border-top: 1px solid #405349; margin-top: 10px; padding-top: 9px; font-size: 10px; color: #9fcac5; }
 .rack-device[data-power="on"]:not(.powered-off) .device-screen::before { display: none; }
 .rack-device[data-power="on"]:not(.powered-off) .device-illustration { visibility: visible; opacity: .72; }
 .illustration-keys { flex-direction: column; gap: 8px; }
@@ -206,7 +213,7 @@
 .mini-export span { font: 9px var(--mono); letter-spacing: 1px; }
 .mini-export i { height: 22px; width: 16px; border: 1px solid #9db393; }
 .mini-export b { position: absolute; bottom: 6px; left: 10px; right: 10px; height: 5px; border: 1px solid #809b79; }
-.planned-device .device-action b { display: none; }
+
 /* Lower rack: the existing project, diagnostics, and advanced controls. */
 .dashboard { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 20px; margin-top: 22px; }
 .main-column, .monitor-column { min-width: 0; }
@@ -266,7 +273,8 @@
 .bridge-track button { font-size: 11px; min-height: 30px; }
 .bridge-page .notice { margin-top: 20px; background: #111c16; border: 2px solid #374b3d; border-left: 3px solid #acd78f; border-radius: 4px; color: #bfd3b7; font-size: 11px; box-shadow: inset 0 1px 5px #0009; }
 .bridge-page .notice.error { border-left-color: var(--danger); }
-.workspace-footer { display: flex; justify-content: space-between; gap: 16px; font-size: 10px; color: #acb8ae; padding-top: 18px; }
+.workspace-footer { display: flex; align-items: baseline; flex-wrap: wrap; justify-content: space-between; gap: 16px; font-size: 12px; color: #acb8ae; padding-top: 18px; }
+.workspace-footer a { display: inline-flex; align-items: center; min-height: 36px; color: var(--accent); }
 @media (min-width: 1450px) {
   .bridge-page main { padding: 28px 38px 24px; }
   .transport.panel { gap: 23px; }

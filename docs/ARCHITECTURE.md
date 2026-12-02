@@ -1,6 +1,6 @@
 # Architecture
 
-Status: proposed architecture with initial unqualified runtime modules. GUI design is now the priority. See [GUI direction](GUI_DESIGN.md) and [prototype contract](BRIDGE_IMPLEMENTATION.md). The coordinator previously called Studio is now Bridge.
+The browser app uses native ES modules and one static entry point per workspace. Bridge coordinates connected Piano Roll and Mixer tabs. The [implementation reference](wiki/Features-and-Architecture.md) maps current file formats, engine responsibilities and limits. The sections below also describe design requirements for future integration. See the [GUI direction](GUI_DESIGN.md) and [Bridge design contract](BRIDGE_IMPLEMENTATION.md).
 
 ## Execution modes
 
@@ -20,16 +20,16 @@ Stop or suspend standalone playback before connected playback can begin. Command
 
 Transfer serializable project data, media, presets, and commands; do not assume live audio nodes can move between engines. Detaching must preserve work and report any unavailable media. If the engine owner closes/reloads, connected pages show a disconnected state and preserve recoverable changes. Automatic ownership transfer is a later feature.
 
-## Shared implementation
+## Shared responsibilities and extension targets
 
 | Module | Responsibility |
 | --- | --- |
-| Project model | Versioned tracks, clips, notes, media references, routing, parameters, and automation |
+| Project model | Versioned compositions for synth and drum tracks, plus separate bounded media formats. Shared routing and automation remain design targets. |
 | Commands | Validated changes, revisions, undo, and redo |
 | Engine | Audio clock, scheduling, transport, processing graph, and rendering |
 | Media | Decode, asset identities, waveform data, and missing-media detection |
 | Storage | Autosave, portable import/export, and recovery |
-| Plugin adapters | Audio/events, parameters, state, delay, lifecycle, and editor handling |
+| Planned plugin adapters | Audio/events, parameters, state, delay, lifecycle, and editor handling |
 | Session link | Attachment, state snapshots, commands, disconnection, and ownership |
 | UI components | Common controls, accessible interactions, and touch behavior |
 
@@ -45,7 +45,7 @@ Preview and export must interpret the project and processing graph consistently.
 
 ## Page lifecycle
 
-Each tool's stable URL must load and refresh on static hosting. Select real directory entry documents or an explicit client-side routing scheme during the foundation milestone; do not assume server rewrites.
+Each implemented tool has a directory containing its own entry document. The Pages package preserves those directories and tests navigation under the project path.
 
 Keep a tool's engine outside its visible control components. Visual navigation must preserve or explicitly save the working session. Opening a plugin editor must not create a second processing instance; closing it must not stop that instance.
 

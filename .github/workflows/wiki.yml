@@ -1,0 +1,48 @@
+name: Publish user guide to Wiki
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/wiki/**'
+      - '.github/workflows/wiki.yml'
+  workflow_dispatch:
+  gollum:
+permissions:
+  contents: read
+concurrency:
+  group: publish-user-guide-wiki
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    # Saving the Wiki's first Home page enables the initial sync automatically.
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'gollum' || (contains(github.event.pages.*.action, 'created') && contains(github.event.pages.*.page_name, 'Home')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Publish the five maintained pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          pages=(Home.md Installation-and-Setup.md Features-and-Architecture.md Usage-Guide.md Troubleshooting-and-FAQ.md)
+          for page in "${pages[@]}"; do test -s "docs/wiki/$page"; done
+          gh auth setup-git --hostname github.com
+          wiki="$RUNNER_TEMP/daewaeb-wiki"
+          if ! git clone --quiet "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.wiki.git" "$wiki"; then
+            echo "::error::Cannot clone the Wiki. In the repository Wiki tab, create and save the first Home page, then rerun this workflow if needed."
+            exit 1
+          fi
+          for page in "${pages[@]}"; do
+            cp --remove-destination -- "docs/wiki/$page" "$wiki/$page"
+          done
+          git -C "$wiki" add -- "${pages[@]}"
+          if git -C "$wiki" diff --cached --quiet; then exit 0; fi
+          git -C "$wiki" -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Sync user guide from $(git rev-parse --short HEAD)"
+          git -C "$wiki" push origin HEAD

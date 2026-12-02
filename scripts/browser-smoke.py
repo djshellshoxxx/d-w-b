@@ -16,6 +16,8 @@ import wave
 
 from playwright.sync_api import expect, sync_playwright
 
+from workstation_checks import check_workstation_files
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -116,7 +118,13 @@ def check_piano_export(browser, origin):
             assert audio.getnframes() >= 44100 * 4
             pcm = audio.readframes(audio.getnframes())
             assert any(abs(value[0]) > 100 for value in struct.iter_unpack('<h', pcm)), 'Rendered note is silent'
-        print('Piano Roll composition, portable project roundtrip and non-silent stereo PCM export: passed', flush=True)
+        with page.expect_download() as midi_info:
+            page.get_by_role('button', name='Export MIDI').click()
+        assert midi_info.value.suggested_filename == 'Piano-export-fixture.mid'
+        midi = Path(midi_info.value.path()).read_bytes()
+        assert midi[:14] == b'MThd' + struct.pack('>IHHH', 6, 1, 3, 480)
+        assert bytes([0x90, 60, 102]) in midi and bytes([0x80, 60, 0]) in midi
+        print('Piano Roll composition, portable roundtrip, stereo PCM and MIDI downloads: passed', flush=True)
     finally:
         context.close()
 
@@ -395,6 +403,27 @@ def check_media_mixer(browser, origin):
             assert (audio.getnchannels(), audio.getsampwidth(), audio.getframerate(), audio.getnframes()) == (2, 2, 8000, 16000)
             left, right = struct.unpack('<hh', audio.readframes(1))
             assert abs(left - 16383) <= 1 and abs(right - 8191) <= 1, (left, right)
+        # Removing the final track and reopening an empty session can both be undone.
+        for name in ('Left.wav', 'Right.wav'):
+            page.get_by_role('button', name='Remove ' + name).click()
+        expect(tracks).to_have_count(0)
+        expect(page.locator('#media-export')).to_be_disabled()
+        for count in (1, 2):
+            page.locator('#media-undo').click()
+            expect(tracks).to_have_count(count)
+        with page.expect_download() as restored:
+            page.locator('#media-save').click()
+        assert restored.value.path().read_bytes() == saved
+        page.locator('#media-undo').click()
+        expect(tracks).to_have_count(0)
+        expect(page.locator('#media-undo')).to_be_disabled()
+        page.locator('#media-redo').click()
+        expect(tracks).to_have_count(2)
+        tracks.first.get_by_role('slider', name='Gain', exact=True).press('Home')
+        expect(page.locator('#media-redo')).to_be_disabled()
+        page.locator('#media-undo').click()
+        expect(tracks.first.get_by_role('slider', name='Gain', exact=True)).to_have_value('1')
+        print('Imported mixer history: remove to empty, exact portable undo, redo and branched gain edit: passed', flush=True)
         assert not errors, errors
         print('Imported mixer: two WAVs, pan, malformed import preservation, preview start/stop, automatic recovery, exact media roundtrip and stereo export: passed', flush=True)
     finally:
@@ -659,8 +688,11 @@ def check_audio_editor(browser, origin):
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))
         page.goto(origin + '/bridge/', wait_until='domcontentloaded')
-        expect(page.get_by_role('link', name='Audio editor (standalone)')).to_be_visible()
-        page.get_by_role('link', name='Audio editor (standalone)').click()
+        editor_link = page.get_by_role('link', name='Open Audio editor in a new tab')
+        with page.expect_popup() as opened:
+            editor_link.click()
+        page = opened.value
+        page.on('pageerror', lambda error: errors.append(str(error)))
         expect(page.locator('#editor-file')).to_be_visible()
         expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery ready.')
         assert page.locator('#editor-controls').evaluate('(el) => el.disabled'), 'Editor fieldset must be disabled before import'
@@ -831,6 +863,16 @@ def check_editor_recovery(browser, origin):
         expect(first.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.')
         first.locator('#editor-undo').click()
         expect(first.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.')
+        token = """async () => {
+            const {EditorRecoveryStore} = await import('/src/core/editor-recovery.js');
+            const store = new EditorRecoveryStore();
+            try { return (await store.read()).token; } finally { await store.close(); }
+        }"""
+        before_noop = first.evaluate(token)
+        first.locator('#editor-trim').click()
+        expect(first.locator('#editor-feedback')).to_have_text('The selection already covers the whole clip.')
+        expect(first.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.')
+        assert first.evaluate(token) == before_noop
         restored = context.new_page()
         restored.goto(origin + '/audio-editor/', wait_until='domcontentloaded')
         expect(restored.locator('#editor-recovery-state')).to_have_text('Local editor recovery restored.')
@@ -1299,6 +1341,53 @@ def check_arranger(browser, origin):
         expect(page.locator('#arr-redo')).to_be_enabled()
         page.locator('#arr-redo').click()
         expect(page.locator('#arr-start-1')).to_have_value('4000')
+        # One timeline lane can be mixed without altering the other clip or its source.
+        gain = page.get_by_role('slider', name='Gain for b.wav')
+        pan = page.get_by_role('slider', name='Pan for b.wav')
+        with page.expect_download() as dry_project:
+            page.locator('#arr-save').click()
+        gain.press('ArrowLeft')
+        pan.press('End')
+        page.get_by_role('button', name='Solo b.wav').click()
+        expect(gain).to_have_attribute('aria-valuetext', '99%')
+        expect(pan).to_have_attribute('aria-valuetext', '100% right')
+        with page.expect_download() as mixed_audio:
+            page.locator('#arr-export').click()
+        with wave.open(str(mixed_audio.value.path()), 'rb') as wav:
+            assert wav.getnframes() == 12000
+            assert wav.readframes(4000) == bytes(4 * 4000)
+            left, right = struct.unpack('<hh', wav.readframes(1))
+            assert (left, right) == (0, int(8192 * .99 * 32767 / 32768)), (left, right)
+        page.get_by_role('button', name='Mute b.wav').click()
+        with page.expect_download() as muted:
+            page.locator('#arr-export').click()
+        with wave.open(str(muted.value.path()), 'rb') as wav:
+            assert wav.readframes(12000) == bytes(4 * 12000)
+        with page.expect_download() as mixed_project:
+            page.locator('#arr-save').click()
+        expect(page.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
+        page.reload(wait_until='domcontentloaded')
+        expect(page.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.')
+        expect(gain).to_have_value('99')
+        expect(pan).to_have_value('100')
+        expect(page.get_by_role('button', name='Mute b.wav')).to_have_attribute('aria-pressed', 'true')
+        expect(page.get_by_role('button', name='Solo b.wav')).to_have_attribute('aria-pressed', 'true')
+        gain.press('End')
+        page.locator('#arr-undo').click()
+        expect(gain).to_have_value('99')
+        page.locator('#arr-redo').click()
+        expect(gain).to_have_value('100')
+        expect(page.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
+        page.locator('#arr-open').set_input_files(str(mixed_project.value.path()))
+        expect(gain).to_have_value('99')
+        expect(page.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
+        page.locator('#arr-open').set_input_files(str(dry_project.value.path()))
+        expect(gain).to_have_value('100')
+        expect(pan).to_have_value('0')
+        with page.expect_download() as reset_mix:
+            page.locator('#arr-export').click()
+        assert reset_mix.value.path().read_bytes() == original
+        print('Arranger clip mix: gain, pan, mute, solo, exact PCM, history, recovery and portable reopen: passed', flush=True)
         page.get_by_role('button', name='Remove b.wav').click()
         expect(page.locator('#arr-info')).to_contain_text('1 clip(s)')
         page.locator('#arr-undo').click()
@@ -1532,7 +1621,8 @@ def check_arranger(browser, origin):
             assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth + 1'), width
             for selector in ('#arr-start-1','#arr-trim-from-1','#arr-trim-to-1',
                              '#arr-split-frame-1','#arr-trim-apply-1','#arr-view',
-                             '#arr-view-start','#arr-export','#arr-save'):
+                             '#arr-view-start','#arr-export','#arr-save',
+                             '#arr-gain-1','#arr-pan-1','#arr-mute-1','#arr-solo-1'):
                 box=page.locator(selector).bounding_box()
                 assert box and box['width'] >= 44 and box['height'] >= 44, (width,selector,box)
                 assert box['x'] >= -1 and box['x']+box['width'] <= width+1, (width,selector,box)
@@ -1771,7 +1861,7 @@ def check_arranger(browser, origin):
         context.close()
 
 def check_bridge_portable_bundle(browser, origin):
-    """Exercise actual Bridge project-only download/open and fail-closed media handling."""
+    """Exercise Bridge bundle roundtrips, guarded attachment, locked reload and peer completeness."""
     context = browser.new_context(accept_downloads=True)
     try:
         errors = []
@@ -1828,12 +1918,74 @@ def check_bridge_portable_bundle(browser, origin):
         expect(page.locator('#latest-time')).to_contain_text('time unavailable')
         assert not errors, errors
         print('Bridge migration UI: cancel, confirm and combined authority indicator: passed', flush=True)
+
+        page.locator('#loop').click()
+        expect(page.locator('#attach-mix')).to_be_enabled()
+        mix = bytes(page.evaluate("""async () => {
+            const {bridgeMediaFixture} = await import('/tests/bridge-media-fixture.js');
+            return Array.from(new Uint8Array(await bridgeMediaFixture()));
+        }"""))
+        page.locator('#mix-file').set_input_files({
+            'name':'Imported.daewaeb-mix', 'mimeType':'application/octet-stream','buffer':mix})
+        expect(page.locator('#notice')).to_contain_text('Mix attached.')
+        expect(page.locator('#save')).to_be_disabled()
+        expect(page.locator('#loop')).to_be_disabled()
+        peer = context.new_page()
+        peer.goto(origin + '/mixer/?session=portable-bundle', wait_until='domcontentloaded')
+        expect(peer.locator('#connection-state')).to_have_text('Standalone')
+        peer.locator('#connect').click()
+        expect(peer.locator('#connection-state')).to_have_text('Bridge connected')
+        expect(peer.locator('#detach')).to_be_disabled()
+        expect(peer.locator('#save-project')).to_be_disabled()
+        expect(peer.locator('#export-wav')).to_be_disabled()
+        page.locator('#play').click()
+        expect(page.locator('#play')).to_have_attribute('aria-pressed','true')
+        page.locator('#stop').click()
+        with page.expect_download() as backup:
+            page.locator('#save-bundle').click()
+        attached = backup.value.path().read_bytes()
+        assert struct.unpack_from('<I', attached, 12)[0] == len(mix) and attached.endswith(mix)
+        with page.expect_download() as current_wav:
+            page.locator('#export-wav').click()
+        with page.expect_download() as bundle_wav:
+            page.locator('#render-bundle-file').set_input_files({
+                'name':'Saved.daewaeb-bridge', 'mimeType':'application/octet-stream','buffer':attached})
+        assert current_wav.value.path().read_bytes() == bundle_wav.value.path().read_bytes()
+
+        page.reload(wait_until='domcontentloaded')
+        expect(page.locator('#owner-label')).to_have_text('Session owner')
+        expect(page.locator('#detach-mix')).to_be_enabled()
+        expect(page.locator('#play')).to_have_attribute('aria-pressed','false')
+        with page.expect_download() as recovered:
+            page.locator('#save-bundle').click()
+        assert recovered.value.path().read_bytes() == attached
+        expect(peer.locator('#connection-state')).to_have_text('Bridge disconnected')
+        expect(peer.locator('#detach')).to_be_disabled()
+        peer.locator('#connect').click()
+        expect(peer.locator('#connection-state')).to_have_text('Bridge connected')
+        page.locator('#detach-mix').click()
+        expect(page.locator('#notice')).to_contain_text('Mix detached.')
+        expect(peer.locator('#detach')).to_be_enabled()
+        page.locator('#undo').click()
+        expect(peer.locator('#detach')).to_be_disabled()
+        page.locator('#redo').click()
+        expect(peer.locator('#detach')).to_be_enabled()
+        peer.locator('#detach').click()
+        expect(peer.locator('#connection-state')).to_have_text('Standalone')
+        page.locator('#bundle-file').set_input_files({
+            'name':'Saved.daewaeb-bridge', 'mimeType':'application/octet-stream','buffer':attached})
+        expect(page.locator('#notice')).to_contain_text('Media bundle loaded.')
+        with page.expect_download() as reopened:
+            page.locator('#save-bundle').click()
+        assert reopened.value.path().read_bytes() == attached
+        assert not errors, errors
+        print('Bridge media: attach, play, byte-exact portable and reload, WAV, peer guards, detach and undo/redo passed', flush=True)
     finally:
         context.close()
 
 
 def check_live_media_engine(browser, origin):
-    """Native engine only; this does not activate Bridge media adoption."""
+    """Exercise native one-pass media scheduling directly on the shared engine."""
     context = browser.new_context()
     try:
         page = context.new_page()
@@ -2037,7 +2189,7 @@ def check_standalone_export(browser, origin):
 
 
 def check_bridge_recovery_rescue(browser, origin):
-    """A blocked owner can download exact inspected media bundles, not edit or play."""
+    """A loop-enabled media recovery remains available for byte-exact rescue and offline render."""
     context = browser.new_context(accept_downloads=True)
     try:
         page = context.new_page()
@@ -2279,7 +2431,7 @@ def run(browser_name):
                         await Promise.allSettled([legacy.close(),combined.close(),mediaStore.close()]);
                     }
                 }"""), 'Existing combined project-only authority must support checkpoints, restore and reload without legacy writes; media is not stripped'
-                print('Bridge live combined project-only recovery and media refusal: passed', flush=True)
+                print('Bridge combined project recovery and loop-enabled media rescue guard: passed', flush=True)
                 assert page.evaluate("""async () => {
                     const {BridgeController} = await import('/src/core/bridge-controller.js');
                     const {BridgeCombinedStore} = await import('/src/core/bridge-combined-store.js');
@@ -2477,6 +2629,7 @@ def run(browser_name):
                 check_standalone_export(browser, origin)
                 check_standalone_instruments(browser, origin)
                 check_standalone_effects(browser, origin)
+                check_workstation_files(browser, origin)
                 check_live_media_engine(browser, origin)
                 check_attachment(browser, origin)
                 check_piano_export(browser, origin)

@@ -3,10 +3,11 @@ import { readMediaMix, encodeMediaMix } from './core/media-mix.js';
 import { mixPcmTracks } from './core/media.js';
 import { encodeWav } from './core/synthesis.js';
 import { resumePreviewContext } from './core/media-preview.js';
+import { MediaEditHistory } from './core/media-edit-history.js';
 import { MediaRecoveryStore } from './core/media-recovery.js';
 
 const app = document.getElementById('tool-app');
-app.innerHTML = '<div class="tool-shell media-shell"><header class="tool-topbar"><a class="brand" href="../">dæwæb<span class="brand-sub">DAW WEB</span></a><nav aria-label="Tools"><a href="./">Built-in mixer</a><a href="../piano-roll/">Piano Roll</a></nav></header><main class="tool-rack"><div class="tool-heading"><div><div class="rack-engraving">MX–03 / LOCAL MEDIA CONSOLE</div><h1>Imported audio mixer</h1><p>Standalone imported media. Bridge attachment is unavailable in this mode. Audio stays on this device.</p></div></div><section class="panel"><div class="tool-panel-head"><div><h2>Media project</h2><p>PCM16 mono/stereo WAV · common sample rate · up to eight tracks, 60 seconds each, 16 MiB total. Preview restarts from the beginning; edits stop playback.</p></div></div><fieldset id="media-controls" class="media-controls"><legend class="sr-only">Imported audio project controls</legend><label class="field">Project name<input id="media-name" type="text" maxlength="80" value="Imported mix"></label><label class="field">Import WAV files<input id="media-import" type="file" accept=".wav,audio/wav" multiple></label><label class="field">Open portable mix<input id="media-open" type="file" accept=".daewaeb-mix"></label><div class="media-actions"><button class="button" id="media-save" type="button">Save portable mix</button><button class="button" id="media-export" type="button">Export WAV</button><button class="button primary" id="media-play" type="button">Play preview</button></div><label class="field">Master gain<input id="media-master" aria-label="Master gain" type="range" min="0" max="1" step="0.01" value="1"><output id="media-master-value">100%</output></label><div id="media-tracks" class="media-tracks"></div></fieldset><div class="media-stop"><button class="button" id="media-stop" type="button">Stop preview</button><span id="media-play-state" role="status">Stopped</span></div></section><div class="tool-notice" id="media-feedback" role="status" aria-live="polite">Select WAV files to start. Download a portable mix for a separate backup.</div><div class="tool-notice" id="media-recovery-state" role="status" aria-live="polite">Checking local media recovery…</div></main></div>';
+app.innerHTML = '<div class="tool-shell media-shell"><header class="tool-topbar"><a class="brand" href="../">dæwæb<span class="brand-sub">DAW WEB</span></a><nav aria-label="Tools"><a href="./">Built-in mixer</a><a href="../piano-roll/">Piano Roll</a></nav></header><main class="tool-rack"><div class="tool-heading"><div><div class="rack-engraving">MX–03 / LOCAL MEDIA CONSOLE</div><h1>Imported audio mixer</h1><p>Standalone imported media. Bridge attachment is unavailable in this mode. Audio stays on this device.</p></div></div><section class="panel"><div class="tool-panel-head"><div><h2>Media project</h2><p>PCM16 mono/stereo WAV · common sample rate · up to eight tracks, 60 seconds each, 16 MiB total. Preview restarts from the beginning; edits stop playback.</p></div></div><fieldset id="media-controls" class="media-controls"><legend class="sr-only">Imported audio project controls</legend><label class="field">Project name<input id="media-name" type="text" maxlength="80" value="Imported mix"></label><label class="field">Import WAV files<input id="media-import" type="file" accept=".wav,audio/wav" multiple></label><label class="field">Open portable mix<input id="media-open" type="file" accept=".daewaeb-mix"></label><div class="media-actions"><button class="button" id="media-undo" type="button" disabled>Undo</button><button class="button" id="media-redo" type="button" disabled>Redo</button><button class="button" id="media-save" type="button">Save portable mix</button><button class="button" id="media-export" type="button">Export WAV</button><button class="button primary" id="media-play" type="button">Play preview</button></div><label class="field">Master gain<input id="media-master" aria-label="Master gain" type="range" min="0" max="1" step="0.01" value="1"><output id="media-master-value">100%</output></label><div id="media-tracks" class="media-tracks"></div></fieldset><div class="media-stop"><button class="button" id="media-stop" type="button">Stop preview</button><span id="media-play-state" role="status">Stopped</span></div></section><div class="tool-notice" id="media-feedback" role="status" aria-live="polite">Select WAV files to start. Download a portable mix for a separate backup.</div><div class="tool-notice" id="media-recovery-state" role="status" aria-live="polite">Checking local media recovery…</div></main></div>';
 const $ = id => document.getElementById(id);
 let mix = { name: 'Imported mix', masterGain: 1, tracks: [] };
 let busy = false;
@@ -14,6 +15,7 @@ let dirty = false;
 let context = null;
 let source = null;
 let generation = 0;
+const editHistory = new MediaEditHistory();
 const recovery = new MediaRecoveryStore();
 let recoveryToken = null;
 let recoveryReady = false;
@@ -37,6 +39,8 @@ function stopPreview() {
   $('media-play-state').textContent = 'Stopped';
 }
 function refreshButtons() {
+  $('media-undo').disabled = !editHistory.canUndo;
+  $('media-redo').disabled = !editHistory.canRedo;
   for (const id of ['media-save', 'media-export', 'media-play']) $(id).disabled = !mix.tracks.length;
 }
 function recoveryStatus(message, error = false) {
@@ -98,6 +102,17 @@ function changed() {
   feedback('Media mix updated. Download a portable mix for a separate backup.');
   refreshButtons();
 }
+function commit(next) {
+  editHistory.record({mix}, {mix: next});
+  mix = next;
+  changed();
+}
+function setTrackField(index, field, value) {
+  if (mix.tracks[index][field] === value) return;
+  const tracks = [...mix.tracks];
+  tracks[index] = {...tracks[index], [field]: value};
+  commit({...mix, tracks});
+}
 function range(label, value, min, max, update) {
   const wrap = document.createElement('label');
   wrap.className = 'field';
@@ -108,10 +123,10 @@ function range(label, value, min, max, update) {
   output.textContent = String(Math.round(value * 100)) + '%';
   wrap.append(label, input, output);
   input.addEventListener('input', () => {
-    update(Number(input.value));
+    stopPreview();
     output.textContent = String(Math.round(Number(input.value) * 100)) + '%';
-    changed();
   });
+  input.addEventListener('change', () => update(input.valueAsNumber));
   return wrap;
 }
 function render() {
@@ -131,14 +146,14 @@ function render() {
     details.className = 'channel-description';
     details.textContent = (track.audio.channels[0].length / track.audio.sampleRate).toFixed(2) + ' s · ' +
       track.audio.sampleRate + ' Hz · ' + (track.audio.channels.length === 1 ? 'Mono' : 'Stereo');
-    strip.append(heading, details, range('Gain', track.gain, 0, 1, value => { track.gain = value; }),
-      range('Pan (left −100%, right 100%)', track.pan, -1, 1, value => { track.pan = value; }));
+    strip.append(heading, details, range('Gain', track.gain, 0, 1, value => setTrackField(index, 'gain', value)),
+      range('Pan (left −100%, right 100%)', track.pan, -1, 1, value => setTrackField(index, 'pan', value)));
     for (const field of ['mute', 'solo']) {
       const label = document.createElement('label');
       const input = document.createElement('input');
       input.type = 'checkbox';
       input.checked = track[field];
-      input.addEventListener('change', () => { track[field] = input.checked; changed(); });
+      input.addEventListener('change', () => setTrackField(index, field, input.checked));
       label.append(input, field === 'mute' ? ' Mute' : ' Solo');
       label.className = 'media-check';
       strip.append(label);
@@ -149,8 +164,7 @@ function render() {
     remove.textContent = 'Remove track';
     remove.setAttribute('aria-label', 'Remove ' + track.name);
     remove.addEventListener('click', () => {
-      mix.tracks = mix.tracks.filter(item => item !== track);
-      changed();
+      commit({...mix, tracks: mix.tracks.filter((_, i) => i !== index)});
       render();
       // Rendering replaces the strips; restore a useful keyboard focus position.
       const strips = $('media-tracks').children;
@@ -188,8 +202,9 @@ function download(blob, extension) {
   }
 }
 $('media-import').addEventListener('change', event => runFile(event.target, async files => {
-  mix = await appendMediaFiles(mix, files);
-  changed();
+  const imported = await appendMediaFiles(mix, files);
+  // Keep old assets shared with history. Only appended files own new buffers.
+  commit({...mix, tracks: [...mix.tracks, ...imported.tracks.slice(mix.tracks.length)]});
   render();
 }));
 $('media-open').addEventListener('change', event => runFile(event.target, async ([file]) => {
@@ -198,8 +213,7 @@ $('media-open').addEventListener('change', event => runFile(event.target, async 
     feedback('Open cancelled. Existing mix retained.');
     return;
   }
-  mix = candidate;
-  markDirty();
+  commit(candidate);
   render();
   feedback('Portable mix opened. Original media and controls restored.');
 }));
@@ -210,13 +224,29 @@ $('media-name').addEventListener('change', event => {
     feedback('Enter a valid project name.', true);
     return;
   }
-  if (name !== mix.name) { mix.name = name; changed(); }
+  if (name !== mix.name) commit({...mix, name});
 });
 $('media-master').addEventListener('input', event => {
-  mix.masterGain = Number(event.target.value);
-  $('media-master-value').textContent = Math.round(mix.masterGain * 100) + '%';
-  changed();
+  stopPreview();
+  $('media-master-value').textContent = Math.round(event.target.valueAsNumber * 100) + '%';
 });
+$('media-master').addEventListener('change', event => {
+  const masterGain = event.target.valueAsNumber;
+  if (masterGain !== mix.masterGain) commit({...mix, masterGain});
+});
+for (const direction of ['undo', 'redo']) {
+  const button = $('media-' + direction);
+  button.addEventListener('click', () => {
+    if (busy) return;
+    const next = editHistory[direction]({mix});
+    if (!next) return;
+    mix = next.mix;
+    changed();
+    render();
+    if (button.disabled) $(direction === 'undo' ? 'media-redo' : 'media-undo').focus();
+    feedback(direction === 'undo' ? 'Mix edit undone.' : 'Mix edit redone.');
+  });
+}
 $('media-save').addEventListener('click', () => {
   try {
     download(new Blob([encodeMediaMix(mix)], { type: 'application/octet-stream' }), '.daewaeb-mix');

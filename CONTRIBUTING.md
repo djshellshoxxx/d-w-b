@@ -9,7 +9,7 @@ Start with [the roadmap](docs/ROADMAP.md) and [tool contracts](docs/TOOLS.md).
 5. Record exact results, limitations, and remaining work in the ledger.
 6. Commit coherent changes and provide a concise handoff.
 
-Check existing branches and handoffs before duplicating work. Use isolated branches/worktrees for parallel workers and coordinate overlapping files.
+Check existing branches and handoffs before duplicating work. Coordinate file ownership for parallel work and reuse existing branches or detached worktrees.
 
 ## Product requirements
 
@@ -23,4 +23,4 @@ Check existing branches and handoffs before duplicating work. Use isolated branc
 
 ## Current scope
 
-GUI design is the current priority. Static native ES module prototypes and Node unit tests are present. Use `npm start` to serve locally and `npm test` for unit checks. A proposed Node/browser qualification workflow is included; actual CI execution, browser integration, visual review and deployment remain pending; do not infer compatibility from unit tests. Read docs/GUI_DESIGN.md before extending the feature set.
+The static browser app runs with `npm start`. Run `npm test` for project, media, session and recovery checks. CI also exercises real browser workflows in Chromium, Firefox and WebKit, then packages the app and tests it under the Pages project path. Changes to audio or recovery behavior need coverage through the relevant workspace. See the [user guide](docs/wiki/Usage-Guide.md), [qualification workflow](.github/workflows/qualification.yml), [deployment guide](docs/PAGES_DEPLOYMENT.md) and [GUI direction](docs/GUI_DESIGN.md).

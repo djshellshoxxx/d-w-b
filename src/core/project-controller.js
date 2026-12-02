@@ -124,7 +124,7 @@ export class ProjectController extends EventTarget {
     // Bound the delay from the first edit; continuous edits must not starve autosave.
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
-      this.checkpoint().catch(error => this.report(`Recovery save failed: ${error.message} Download a project file.`));
+      this.checkpoint().catch(error => this.report(`Recovery save failed: ${error.message} Download a portable backup.`));
     }, this.project.settings.autosaveMs);
   }
 
@@ -225,7 +225,7 @@ export class ProjectController extends EventTarget {
     } catch (error) {
       // The replacement has already happened; report its actual state and
       // leave the project dirty instead of implying that the load failed.
-      this.report(`${message} Browser recovery unavailable: ${error.message} Download a project file to keep your work.`);
+      this.report(`${message} Browser recovery unavailable: ${error.message} Download a portable backup to keep your work.`);
       return;
     }
     if (backupError) {

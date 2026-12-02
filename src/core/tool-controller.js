@@ -99,6 +99,8 @@ export class ToolController extends ProjectController {
     if (this._closedTool) throw new Error('This tool has been closed.');
     super.assertWritable();
   }
+  get hasAttachedMix() { return this.#mediaAttached; }
+
   assertCompleteProject() {
     if (this.#mediaAttached || this.engine.hasMedia)
       throw new Error('This project has attached audio that the tool cannot preserve. Use the Bridge for a complete backup or export.');

@@ -1,5 +1,7 @@
 import { ToolController } from './core/controller.js';
 import { createProject, formatPosition } from './core/project.js';
+import { downloadBlob } from './core/project-controller.js';
+import { encodePatternMidi } from './core/midi-export.js';
 import { renderTrackPreview } from './core/engine.js';
 import { bindWorkspaceLink, workspaceTarget } from './workspace-navigation.js';
 import { safeSession } from './core/session.js';
@@ -93,7 +95,7 @@ function mixerMarkup() {
 app.innerHTML = `<div class="tool-shell">
   <header class="tool-topbar"><a class="brand" id="brand-link" target="daewaeb-bridge" rel="noopener">dæwæb<span class="brand-sub">DAW WEB</span></a><nav aria-label="Tools"><a id="other-tool-link" target="_blank" rel="noopener">${isPiano ? 'Mixer' : 'Piano Roll'} ↗</a><a id="bridge-link" target="daewaeb-bridge" rel="noopener">Open Bridge ↗</a></nav></header>
   <main class="tool-rack"><div class="tool-heading"><div><div class="rack-engraving">DÆWÆB / MODULAR STUDIO</div><h1>${isPiano ? 'Piano Roll' : 'Mixer'}</h1><p>${isPiano ? 'Write a pattern. Hear it immediately. Bring it into your session.' : 'Shape the levels, place your sound, and hear the whole picture.'}</p></div><div class="tool-connection"><span class="connection-copy"><span class="tool-state-dot" id="connection-dot"></span><span id="connection-state">Starting…</span></span><button class="button primary" id="connect">Connect to Bridge</button><button class="button" id="detach" hidden>Use standalone</button></div></div>
-  <section class="panel transport-panel" aria-label="Project and transport"><div class="tool-projectbar"><label class="field project-name" for="project-name">Project<input type="text" maxlength="80" id="project-name" autocomplete="off"></label><button class="button" id="save-project">Save project</button><button class="button" id="load-project">Load project</button><input type="file" id="project-file" accept=".json,.daewaeb,application/json" hidden><button class="button" id="export-wav">Export WAV</button></div>
+  <section class="panel transport-panel" aria-label="Project and transport"><div class="tool-projectbar"><label class="field project-name" for="project-name">Project<input type="text" maxlength="80" id="project-name" autocomplete="off"></label><button class="button" id="save-project">Save project</button><button class="button" id="load-project">Load project</button><input type="file" id="project-file" accept=".json,.daewaeb,application/json" hidden><button class="button" id="export-wav">Export WAV</button>${isPiano ? '<button class="button" id="export-midi" title="Download the keys and drums as a Standard MIDI File">Export MIDI</button>' : ''}</div>
     <div class="tool-transport"><div class="transport-buttons"><button class="button primary" id="play">▶ Play</button><button class="button" id="pause">Pause</button><button class="button" id="stop">Stop</button></div><div class="clock-display"><span class="transport-label">Bar · beat · tick</span><span id="position" class="tool-position mono">001.1.00</span></div><label class="field" for="bpm">Tempo · BPM<input id="bpm" type="number" min="40" max="240" step="1"></label><label class="transport-check"><input id="loop" type="checkbox">Loop</label><label class="transport-check"><input id="metronome" type="checkbox">Metronome</label><button class="button" id="panic">All notes off</button></div>
   </section>
   <section class="panel telemetry-panel" aria-label="Audio system monitor"><div class="telemetry-engraving"><span>SYSTEM<br>MONITOR</span><small>ENGINE TELEMETRY</small></div><div class="screen-housing telemetry-housing"><dl class="tool-stats"><div class="tool-stat"><dt>Audio engine</dt><dd id="engine-state" class="mono">Idle</dd></div><div class="tool-stat"><dt>Active voices</dt><dd id="active-voices" class="mono">0</dd></div><div class="tool-stat"><dt>Sample rate</dt><dd id="sample-rate" class="mono">Not started</dd></div><div class="tool-stat"><dt>Project revision</dt><dd id="revision" class="mono">0</dd></div></dl></div></section>
@@ -177,6 +179,8 @@ function updateRangeReadout(id, value) {
   else output.textContent = `${Math.round(value * 1000)} ms`;
 }
 
+let exportingWav = false;
+
 function syncStatus() {
   const mode = controller.mode;
   $('connection-dot').className = `tool-state-dot ${mode}`;
@@ -185,7 +189,11 @@ function syncStatus() {
   $('connect').disabled = mode === 'connecting';
   $('connect').textContent = mode === 'disconnected' ? 'Reconnect' : 'Connect to Bridge';
   $('detach').hidden = mode === 'standalone';
-  $('detach').disabled = mode === 'connecting';
+  const partial = controller.hasAttachedMix;
+  $('detach').disabled = mode === 'connecting' || partial;
+  $('save-project').disabled = mode === 'connecting' || partial;
+  $('export-wav').disabled = exportingWav || mode === 'connecting' || partial;
+  $('loop').disabled = partial;
   if (isPiano) {
     $('piano-undo').disabled = mode !== 'standalone' || !controller.history.length;
     $('piano-redo').disabled = mode !== 'standalone' || !controller.future.length;
@@ -194,7 +202,9 @@ function syncStatus() {
   }
   $('load-project').disabled = mode !== 'standalone';
   $('load-project').title = mode === 'standalone' ? '' : 'Load the connected project from the Bridge, or use standalone mode.';
-  $('mode-description').textContent = mode === 'connected'
+  $('mode-description').textContent = partial
+    ? 'Audio is attached in Bridge. Save the complete bundle or export the mix WAV there. Detach the mix in Bridge to take a standalone copy.'
+    : mode === 'connected'
     ? 'The Bridge owns audio, timing, and saving. Edits here update its project. Use standalone to take a stopped local copy with you.'
     : mode === 'disconnected'
       ? 'The Bridge stopped responding. Your last received project is kept here. Reconnect or use standalone to continue with a stopped local copy.'
@@ -490,11 +500,21 @@ $('project-file').addEventListener('change', event => {
   if (file) run(async () => { flushRanges(); await commandChain; await controller.load(file); });
   event.target.value = '';
 });
+if (isPiano) $('export-midi').addEventListener('click', () => run(async () => {
+  flushRanges();
+  await commandChain;
+  const project = controller.captureExportProject();
+  const stem = project.name.replace(/[^\p{L}\p{N}_-]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'daewaeb';
+  downloadBlob(new Blob([encodePatternMidi(project)], { type: 'audio/midi' }), `${stem}.mid`);
+}, 'MIDI pattern downloaded.'));
+
 $('export-wav').addEventListener('click', async () => {
-  $('export-wav').disabled = true;
+  exportingWav = true;
+  syncStatus();
   feedback('Rendering one eight-beat pass with its release tail…');
   await run(async () => { flushRanges(); await commandChain; await controller.exportWav(); }, 'WAV rendered and downloaded.');
-  $('export-wav').disabled = false;
+  exportingWav = false;
+  syncStatus();
 });
 
 if (isPiano) bindPiano(); else {

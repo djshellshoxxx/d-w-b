@@ -29,3 +29,7 @@ body:has(.effects-shell){background:radial-gradient(ellipse at 50% 0%,#343a38 0,
 @media(prefers-reduced-transparency:reduce){.display-screen::after,.crt-screen::after{display:none}}
 
 .fx-audio-panel{padding:16px;margin-block:16px;display:grid;gap:10px}.fx-audio-controls{display:flex;flex-wrap:wrap;align-items:center;gap:10px;min-width:0}.fx-audio-controls label{display:grid;gap:4px;max-width:100%;min-width:0}.fx-audio-controls input,.fx-audio-controls audio{max-width:100%;min-width:0}.fx-audio-controls button,.fx-audio-controls .button{min-height:44px;white-space:normal}
+
+.rack-notes .field { display: grid; gap: 4px; margin-top: 10px; }
+.rack-notes input[type=file] { width: 100%; min-width: 0; }
+#rack-save { margin-top: 8px; }

@@ -1,6 +1,6 @@
 # Plugin strategy
 
-Status: GUI and architecture specification. **WAM 2 and WebCLAP are both requested support targets. Neither adapter, plugin compatibility, nor the CRT editor housing is implemented or qualified in the current prototype.** Settle the GUI before integration work.
+The Effects rack includes CRT display housings for WebCLAP and WAM 2. Loading third-party processors and editors remains planned for both adapters. The qualification gates below define what a supported plugin build must pass.
 
 ## Two adapters, one rack
 

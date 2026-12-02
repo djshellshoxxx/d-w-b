@@ -1,41 +1,38 @@
 # Roadmap and engineering ledger
 
-This file is the initial authoritative task ledger. Allowed statuses: Planned, In progress, Implemented, Verified, Blocked, Deferred. Record evidence before marking a capability Verified.
+## Release inventory
 
-## Current GUI-first checkpoint
+The [user manual](wiki/Home.md) describes the workflows available in this tree. “Implemented” below means the named workflow has code, a user entry point, and automated coverage. “In progress” marks a broader deliverable with an outstanding capability or acceptance gate. GitHub Actions records browser and Pages results for individual commits. Physical audio devices and touch hardware require separate acceptance.
 
-The user has prioritized GUI design and approved a realistic Reason-like rack concept. FL Studio is the mixer/composition functionality reference. The canonical remote is `djshellshoxxx/d-w-b`; the historical GUI draft has been imported and the latest integrated baseline is recorded in the handoffs below.
-
-Bridge, Piano Roll and built-in two-track Mixer prototypes have hosted browser regression evidence; full workflow, visual and hardware acceptance remain open. The rack GUI now has a cabled Bridge overview, mounted screens for visual workspaces, and an Effects layout preview with individual devices and WebCLAP/WAM 2 CRT housings. Plugin hosting remains planned. These prototypes do not fulfill the broader feature gates below. See [validation](VALIDATION.md), [GUI brief](GUI_DESIGN.md), [Bridge rack behavior](BRIDGE_RACK_GUI.md), and [prototype contract](BRIDGE_IMPLEMENTATION.md). Prioritize standalone workflow completion and GUI qualification before speculative engine expansion.
-
-| ID | Deliverable | Status | Required evidence |
+| ID | Deliverable | Status | Implemented scope or remaining gate |
 | --- | --- | --- | --- |
-| DW-001 | Product brief and standalone contracts | Implemented | README and docs describe requirements without claiming working tools |
-| DW-010 | Stack and static page entry strategy | Planned | Direct load and refresh of each implemented tool URL |
-| DW-011 | Project model and edit commands | Planned | Versioned save/reopen, undo, and invalid-input behavior |
-| DW-012 | Engine and transport | Planned | Stable timing independent of visible controls |
-| DW-013 | Media persistence and portable projects | In progress | Media collection, missing assets, interrupted writes, quota handling |
-| DW-020 | Standalone mixer | In progress | Mix and export two imported tracks; save/reopen |
-| DW-021 | Standalone piano roll | In progress | Compose, hear, save/reopen, and export with bundled instrument |
-| DW-022 | Standalone editor | In progress | Select, edit, undo, export; preserve original media |
-| DW-023 | Standalone arranger | In progress | Multiple clips/tracks; accurate preview and rendered timing |
-| DW-024 | Standalone recorder | In progress | Record, audition, download; interruption/device checks |
-| DW-025 | Standalone instruments | In progress | Playable default instrument and saved presets |
-| DW-026 | Standalone effects | In progress | Audition and render a saved effect chain |
-| DW-027 | Standalone export | In progress | Supported input renders without another page |
-| DW-028 | Standalone plugin workbench | Planned | Instrument and effect independently auditioned |
-| DW-030 | Studio session coordinator | Planned | One authoritative session and playback owner |
-| DW-031 | Mixer/piano-roll attachment | In progress | Snapshots, shared edits/undo, no duplicate audio |
-| DW-032 | Attach/detach and disconnection recovery | Planned | Preserve standalone work and recover interrupted sessions |
-| DW-040 | WAM 2 adapter | Planned | Load, events, automation, state, delay, dispose, export |
-| DW-041 | WebCLAP adapter and qualification | Requested, planned | Exact plugins/builds and recorded compatibility results |
-| DW-050 | Recording overdubs | Planned | Measured recording alignment on qualified devices |
-| DW-051 | Buses, sends, automation | Planned | Preview/export agreement and predictable routing |
-| DW-052 | Mobile and accessibility qualification | In progress | Touch, keyboard, focus, resize, interruption/resume evidence |
-| DW-060 | Detachable windows | Deferred | Reliable independent tools and Studio attachment first |
-| DW-061 | Comping, stretching, freeze, stems | Deferred | Separate bounded feature definitions |
-| DW-070 | Native plugin hosting | Deferred | Separate product/architecture decision |
-| DW-071 | Collaboration and remote control | Deferred | Separate synchronization and product scope |
+| DW-001 | Product brief and standalone contracts | Implemented | User manual and workspace contracts describe available tools and extension goals. |
+| DW-010 | Static workspace entry points | Implemented | Direct tool URLs, Studio alias, prefix-aware Pages package and browser smoke checks. |
+| DW-011 | Composition model and commands | Implemented | Validated project files, revisioned edits, bounded history and recovery tests. |
+| DW-012 | Engine and transport | In progress | Shared synth/drum playback, metronome, loop and single-pass media. Physical timing and latency under sustained load remain to be measured. |
+| DW-013 | Recovery and portable projects | In progress | Composition, Bridge, imported mix, editor, arrangement and take recovery. Actual disk quota and interruption behavior varies by device and browser profile. |
+| DW-020 | Standalone mixer | Implemented | Built-in strips and waveform lanes, imported PCM mixing, session undo/redo, preview, portable backup and WAV export. |
+| DW-021 | Standalone piano roll | Implemented | Eight-beat pattern, synth audition, history, portable project, WAV and Standard MIDI export. |
+| DW-022 | Standalone editor | Implemented | Nondestructive trim, gain, fades, selection export and independent split projects. |
+| DW-023 | Standalone arranger | Implemented | Eight-clip timeline, waveform drag and zoom, frame edits, per-clip mix controls, portable source audio, preview and export. |
+| DW-024 | Standalone recorder | In progress | Capture, interruption handling, finalized and partial recovery and WAV download. Confirm real inputs, permission transitions and sample accuracy on physical devices. |
+| DW-025 | Standalone instruments | Implemented | Built-in synth, keyboard and onscreen audition over selectable octave ranges, sound preset files. |
+| DW-026 | Standalone effects | Implemented | Built-in serial EQ, compressor and delay, offline render and comparison, portable rack presets. Device audition and broader DSP parity remain acceptance work. |
+| DW-027 | Standalone export | Implemented | Native composition and media formats, WAV validation, channel conversion, cancellation and explicit download. |
+| DW-028 | Standalone plugin workbench | Planned | Supply and qualify an actual instrument and effect. |
+| DW-030 | Bridge session coordinator | Implemented | Named sessions, single-owner transport and shared project/recovery state. |
+| DW-031 | Mixer and Piano Roll attachment | In progress | Shared composition editing and single-pass playback with an attached portable mix. Imported Mixer exchanges files with Bridge. Direct stem control from connected tools and looping imported media remain outside the current workflow. |
+| DW-032 | Attach, detach and disconnect recovery | In progress | Standalone checkpointing, disconnect state and guarded project-only copies. Media-inclusive peer transfer and automatic ownership handoff remain open. |
+| DW-040 / DW-041 | WAM 2 / WebCLAP adapters | Planned | Real plugin loading, state, automation, latency, disposal, offline export and compatibility evidence for named builds. |
+| DW-050 | Aligned recording overdubs | Planned | Implement armed-track recording and measure capture alignment on qualified input/output devices. |
+| DW-051 | Buses, sends and automation | Planned | Shared routing model, controls, persistence, and preview/export agreement. |
+| DW-052 | Mobile and accessibility qualification | In progress | Automated keyboard, responsive layout and pointer workflows. Physical touch, target-browser accessibility and interruption/resume acceptance remain open. |
+| DW-060 | Detachable windows | Deferred | Independent windows with durable state ownership and lifecycle. |
+| DW-061 | Comping, stretching, freeze and stems | Deferred | Define and qualify each production workflow separately. |
+| DW-070 | Native plugin hosting | Deferred | Requires a separate host and architecture decision. |
+| DW-071 | Collaboration and remote control | Deferred | Requires an explicit synchronization model and product scope. |
+
+See the [workspace contracts](TOOLS.md), [design direction](GUI_DESIGN.md), [workflow runs](https://github.com/djshellshoxxx/d-w-b/actions/workflows/qualification.yml) and [deployment guide](PAGES_DEPLOYMENT.md). The dated handoffs below describe the implementation state and evidence at the time each was written.
 
 ## Ownership and handoffs
 

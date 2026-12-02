@@ -27,6 +27,11 @@ function availability() {
   const editable = ready && controller?.writable && !controller?.migrating && !replacing;
   document.querySelectorAll('[data-edit]').forEach(element => { element.disabled = !editable || pending.has(element); });
   for (const id of ['save', 'export-wav']) $(id).disabled = !ready || !controller?.writable || pending.has($(id));
+  const attached = controller?.hasAttachedMix;
+  $('save').disabled ||= Boolean(attached);
+  $('loop').disabled ||= Boolean(attached);
+  $('attach-mix').disabled ||= controller?.store !== controller?.combinedStore || controller?.project.transport.loop;
+  $('detach-mix').disabled ||= !attached;
   $('claim').disabled = !ready || controller?.migrating || pending.has($('claim'));
   $('render-bundle').disabled = !ready || pending.has($('render-bundle'));
   for (const which of ['latest', 'previous']) {
@@ -128,6 +133,9 @@ function renderProject() {
   pressed($('loop'), project.transport.loop); pressed($('metronome'), project.transport.metronome);
   text('master-value', percent(project.master.gain)); text('save-status', controller.saveStatus);
   text('autosave-label', project.settings.autosave ? 'Autosave on' : 'Autosave off');
+  text('mix-status', controller.hasAttachedMix ? 'Mix attached · Save bundle includes audio.' :
+    controller.store !== controller.combinedStore ? 'To attach a mixer file, save a checkpoint and choose Migrate recovery.' :
+    project.transport.loop ? 'Disable Loop to attach a mixer file.' : 'Choose a .daewaeb-mix file from the imported-audio mixer.');
   snapshot('latest', controller.snapshots.latest); snapshot('previous', controller.snapshots.previous);
   for (const track of project.tracks) {
     const view = trackView(track); view.name.textContent = track.name;
@@ -276,6 +284,13 @@ bindButton('migrate-recovery', async () => {
       '\nPrevious: ' + describe(reviewed.previous) + '\nLegacy recovery is retained. Playback stops; audio attachments are not included.')) return;
   await controller.migrateRecovery(reviewed);
 }, true);
+bindButton('detach-mix', () => controller.detachMix(), true);
+$('attach-mix').addEventListener('click', () => $('mix-file').click());
+$('mix-file').addEventListener('change', () => {
+  const file = $('mix-file').files?.[0];
+  $('mix-file').value = '';
+  if (file) perform(() => controller.attachMix(file), $('attach-mix'), true);
+});
 bindButton('restore', () => controller.restore('previous'), true);
 for (const which of ['latest', 'previous']) bindButton(`rescue-${which}`, () => controller.downloadRecoveryBackup(which));
 bindButton('export-wav', () => controller.exportWav());
