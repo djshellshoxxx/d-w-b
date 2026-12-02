@@ -2,6 +2,7 @@ import { applyCommand, createProject } from '../src/core/project.js';
 import { SnapshotStore, SNAPSHOT_DATABASE_NAME, SNAPSHOT_OBJECT_STORE } from '../src/core/persistence.js';
 
 import { BridgeCombinedStore } from '../src/core/bridge-combined-store.js';
+import { BridgeWholeStateRecoveryStore } from '../src/core/bridge-project-recovery.js';
 import { BridgeRecoveryAuthority } from '../src/core/bridge-recovery-authority.js';
 import { encodeBridgeBundle } from '../src/core/bridge-bundle.js';
 import { BridgeMediaStore } from '../src/core/bridge-media-store.js';
@@ -45,6 +46,7 @@ export async function runPersistenceBrowserTests() {
   const isolatedAttachment = new BridgeMediaStore(scope.slice(5), 'project-b');
   const combined = new BridgeCombinedStore(scope.slice(5));
   const combinedPeer = new BridgeCombinedStore(scope.slice(5));
+  const wholeRecovery = new BridgeWholeStateRecoveryStore(scope.slice(5));
   const isolatedCombined = new BridgeCombinedStore(scope.slice(5) + '-other');
   const authority = new BridgeRecoveryAuthority(scope.slice(5) + '-other');
   let attachmentToken;
@@ -190,9 +192,49 @@ export async function runPersistenceBrowserTests() {
       assert(repeated === next, 'Identical combined save must retain the committed token.');
       const pair = await combinedPeer.readPair();
       equal(Array.from(new Uint8Array(pair.previous.snapshot.bytes)), Array.from(new Uint8Array(expected)), 'Identical save must preserve the exact previous media-bearing bundle.');
+      const reviewed = await wholeRecovery.read();
+      assert(reviewed.token === next && reviewed.latest.mediaBytes === null, 'Whole-state adapter must read the existing detached authority.');
+      equal(Array.from(new Uint8Array(reviewed.previous.mediaBytes)), Array.from(new Uint8Array(media)), 'Adapter must expose exact previous media.');
+      const restored = await wholeRecovery.saveIfCurrent({project:first,mediaBytes:media},reviewed);
+      assert(restored.token !== next, 'Reattachment must advance the token.');
+      equal(Array.from(new Uint8Array(restored.latest.mediaBytes)), Array.from(new Uint8Array(media)), 'Committed whole-state result must retain original bytes.');
+      assert(restored.previous.mediaBytes === null, 'Previous detached generation must remain detached.');
+      await rejects(() => wholeRecovery.saveIfCurrent({project:second,mediaBytes:null},reviewed),'conflict');
+      const detached = await wholeRecovery.saveIfCurrent({project:second,mediaBytes:null},restored);
+      const unchanged = await wholeRecovery.saveIfCurrent({project:second,mediaBytes:null},detached);
+      assert(unchanged.token === detached.token, 'Whole-state duplicate must not rotate recovery.');
+      equal(Array.from(new Uint8Array(unchanged.previous.mediaBytes)), Array.from(new Uint8Array(media)), 'Whole-state duplicate must retain previous media.');
+      const reopenedWhole = await wholeRecovery.read();
+      assert(reopenedWhole.token === detached.token && reopenedWhole.latest.mediaBytes === null, 'Full adapter must persist detached state.');
+      equal(Array.from(new Uint8Array(reopenedWhole.previous.mediaBytes)), Array.from(new Uint8Array(media)), 'Reopened adapter must retain previous original media.');
     });
     await check('combined Bridge rollback and whole-snapshot fallback', async () => {
       const before = await combined.read();
+      const reviewedBeforeCorruption = await wholeRecovery.read();
+      const originalPrevious = (await combined.readPair()).previous.snapshot;
+      const mutatePrevious = async snapshot => {
+        const db = await combined.database();
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(combined.storeName, 'readwrite');
+          tx.oncomplete = resolve; tx.onabort = () => reject(tx.error);
+          const store = tx.objectStore(combined.storeName);
+          const request = store.get(combined.key);
+          request.onsuccess = () => {
+            const record = request.result;
+            record.previous = snapshot;
+            store.put(record, combined.key);
+          };
+        });
+      };
+      // Corruption of the prior generation does not advance the CAS token.
+      // Both duplicate and distinct saves must reject the stale reviewed pair.
+      await mutatePrevious({...originalPrevious,bytes:new ArrayBuffer(1)});
+      await rejects(() => wholeRecovery.saveIfCurrent({project:second,mediaBytes:null},reviewedBeforeCorruption),'conflict');
+      await rejects(() => wholeRecovery.saveIfCurrent({project:first,mediaBytes:null},reviewedBeforeCorruption),'conflict');
+      const afterPriorFault = await wholeRecovery.read();
+      assert(afterPriorFault.token === before.token && afterPriorFault.previous === null, 'Prior corruption must not be acknowledged as an intact checkpoint or overwrite current authority.');
+      equal(afterPriorFault.latest.project, second, 'Rejected stale review must leave latest project intact.');
+      await mutatePrevious(originalPrevious);
       const put = IDBObjectStore.prototype.put;
       IDBObjectStore.prototype.put = function(value, key) {
         const request = put.call(this, value, key);
@@ -216,6 +258,8 @@ export async function runPersistenceBrowserTests() {
           store.put(record, combined.key);
         };
       });
+      await rejects(() => wholeRecovery.read(),'review-required');
+      await rejects(() => wholeRecovery.saveIfCurrent({project:second,mediaBytes:null},reviewedBeforeCorruption),'review-required');
       const fallback = await combinedPeer.read();
       assert(fallback.recoveredPrevious && fallback.token === before.token, 'Fallback must be explicit and retain CAS token.');
       equal(fallback.bundle.project, first, 'Fallback must recover the previous whole project.');
@@ -276,7 +320,7 @@ export async function runPersistenceBrowserTests() {
         tx.objectStore(item.storeName).delete(item.key);
       });
     }));
-    await Promise.allSettled([attachment.close(), attachmentPeer.close(), isolatedAttachment.close(), combined.close(), combinedPeer.close(), isolatedCombined.close()]);
+    await Promise.allSettled([attachment.close(), attachmentPeer.close(), isolatedAttachment.close(), combined.close(), combinedPeer.close(), isolatedCombined.close(), wholeRecovery.close()]);
     await Promise.allSettled([store.clear(), other.clear(), authority.legacy.clear()]);
     await authority.close();
     await Promise.allSettled([store.close(), peer.close(), other.close()]);

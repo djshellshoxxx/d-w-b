@@ -91,7 +91,7 @@ export class SnapshotRecoveryStore {
     const db = await this.database();
     return transact(db, this.storeName, 'readonly', this.key, value => this.inspect(value));
   }
-  async save(value, expectedToken) {
+  async save(value, expectedToken, assertReviewed = null) {
     if (expectedToken !== null && !isToken(expectedToken)) throw new TypeError('Invalid expected recovery token.');
     // Snapshot the caller's exact original media bytes before any asynchronous operation.
     const latest = this.snapshot(value);
@@ -100,6 +100,9 @@ export class SnapshotRecoveryStore {
     return transact(db, this.storeName, 'readwrite', this.key, (value, store) => {
       const current = this.inspect(value);
       if (current.token !== expectedToken) throw new MediaRecoveryError(this.conflictMessage, 'conflict');
+      // An optional whole-state review guard runs inside the same transaction,
+      // before even a no-op save can acknowledge a changed recovery pair.
+      assertReviewed?.(current);
       // An explicitly configured store may preserve both generations on an
       // identical checkpoint. CAS still runs inside the write transaction.
       if (!current.recoveredPrevious && current.snapshot && this.sameSnapshot(latest, current.snapshot)) return current.token;
