@@ -232,12 +232,19 @@ export class SessionClient extends EventTarget {
     if (!snapshot || !Number.isSafeInteger(snapshot.revision)) throw new Error('Invalid Bridge snapshot.');
     if (snapshot.revision < this.revision) return;
     if (typeof snapshot.mediaAttached !== 'boolean') throw new Error('Bridge snapshot has no valid media completeness flag. Reload both pages.');
-    snapshot.project = validateProject(snapshot.project);
-    event(this, 'snapshot', snapshot);
+    const project = validateProject(snapshot.project);
+    // A repeated revision can arrive in a cached response. Once a revision
+    // is known to be incomplete, only a newer revision (or a new client
+    // handshake) can establish that it is safe to export a complete copy.
+    const mediaAttached = snapshot.mediaAttached ||
+      (snapshot.revision === this.revision && this.mediaAttached === true);
     this.revision = snapshot.revision;
-    this.timeout = snapshot.project.settings.heartbeatTimeoutMs;
+    this.mediaAttached = mediaAttached;
+    this.timeout = project.settings.heartbeatTimeoutMs;
     this.stats = snapshot.stats;
     this.lastSeen = now();
+    // Publish only after all client state agrees with the accepted snapshot.
+    event(this, 'snapshot', { ...snapshot, project, mediaAttached });
   }
 
   request(action, payload) {

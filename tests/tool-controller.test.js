@@ -166,3 +166,33 @@ test('connected media metadata blocks incomplete export, recovery and detach eve
     assert.deepEqual(controller.captureExportProject(),project);
   } finally { h.close(); }
 });
+
+test('same-revision peer replay cannot downgrade an incomplete project and newer complete state can recover', async () => {
+  const h = harness(), {controller} = h;
+  try {
+    controller.checkpoint = async () => {};
+    await controller.connect();
+    const client = controller.client;
+    const project = structuredClone(controller.project);
+    const observations = [];
+    client.addEventListener('snapshot', event => observations.push({
+      revision: client.revision, mediaAttached: client.mediaAttached,
+      delivered: event.detail.mediaAttached,
+    }));
+    client.accept({project,revision:5,stats:null,mediaAttached:true});
+    client.accept({project,revision:5,stats:null,mediaAttached:false});
+    client.accept({project,revision:4,stats:null,mediaAttached:false});
+    assert.deepEqual(observations, [
+      {revision:5,mediaAttached:true,delivered:true},
+      {revision:5,mediaAttached:true,delivered:true},
+    ]);
+    await assert.rejects(controller.save(),/attached audio/);
+    await assert.rejects(controller.exportWav(),/attached audio/);
+    assert.throws(() => controller.captureCheckpoint(controller.store),/attached audio/);
+    await assert.rejects(controller.detach(),/attached audio/);
+    client.accept({project,revision:6,stats:null,mediaAttached:false});
+    assert.deepEqual(controller.captureExportProject(),project);
+    await controller.detach();
+    assert.equal(controller.mode,'standalone');
+  } finally { h.close(); }
+});
