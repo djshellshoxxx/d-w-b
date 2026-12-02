@@ -1,6 +1,6 @@
 /* Physical rack furniture surrounds flat, usable displays and native controls. */
 body[data-tool] { background: radial-gradient(ellipse at 50% 0, #393b35 0, #1c2020 44%, #101314 85%); }
-.tool-shell { --accent: #b7e68c; max-width: 1480px; margin: 0 auto; padding: 0 26px 36px; color: #e8ece3; }
+.tool-shell { --accent:#E8532A; max-width: 1480px; margin: 0 auto; padding: 0 26px 36px; color: #e8ece3; }
 .tool-shell [hidden] { display: none !important; }
 .tool-shell *, .tool-shell *::before, .tool-shell *::after { box-sizing: border-box; }
 .tool-shell .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-variant-numeric: tabular-nums; }
