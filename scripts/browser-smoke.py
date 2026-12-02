@@ -688,8 +688,11 @@ def check_audio_editor(browser, origin):
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))
         page.goto(origin + '/bridge/', wait_until='domcontentloaded')
-        expect(page.get_by_role('link', name='Audio editor (standalone)')).to_be_visible()
-        page.get_by_role('link', name='Audio editor (standalone)').click()
+        editor_link = page.get_by_role('link', name='Open Audio editor in a new tab')
+        with page.expect_popup() as opened:
+            editor_link.click()
+        page = opened.value
+        page.on('pageerror', lambda error: errors.append(str(error)))
         expect(page.locator('#editor-file')).to_be_visible()
         expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery ready.')
         assert page.locator('#editor-controls').evaluate('(el) => el.disabled'), 'Editor fieldset must be disabled before import'
