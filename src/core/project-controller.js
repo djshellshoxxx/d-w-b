@@ -196,8 +196,14 @@ export class ProjectController extends EventTarget {
   }
 
   async replaceProject(project, message) {
-    const assertCurrent = this.captureReplacementGuard();
+    this.assertWritable();
     const validated = validateProject(project);
+    return this.replaceWithBackup(() => this.commitEdit(validated, { stop: true }), message);
+  }
+
+  // One backup/adoption transaction for project-only and explicit-state owners.
+  async replaceWithBackup(adopt, message) {
+    const assertCurrent = this.captureReplacementGuard();
     const wasDirty = this.dirty;
     let backupError = null;
     try {
@@ -210,7 +216,7 @@ export class ProjectController extends EventTarget {
     // Saving is asynchronous: a new local edit or lost ownership invalidates
     // the operation rather than allowing it to overwrite newer work.
     assertCurrent();
-    this.commitEdit(validated, { stop: true });
+    adopt();
     try {
       await this.checkpoint();
     } catch (error) {

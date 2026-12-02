@@ -185,3 +185,75 @@ test('live combined checkpoints capture explicit whole state at enqueue and adva
     else globalThis.document = previous;
   }
 });
+
+
+test('Bridge whole-state replacement requires explicit null and rejects media before any checkpoint', async () => {
+  const h = setup(), {bridge} = h;
+  try {
+    const original = structuredClone(bridge.project);
+    const target = {...original, name:'Whole state'};
+    await assert.rejects(bridge.replaceWholeState({project:target},'Loaded'), /explicit media/);
+    await assert.rejects(bridge.replaceWholeState({project:target,mediaBytes:undefined},'Loaded'), /not supported/);
+    await assert.rejects(bridge.replaceWholeState({project:target,mediaBytes:await bridgeMediaFixture()},'Loaded'), /not supported/);
+    assert.equal(h.writes(),0);
+    assert.equal(bridge.undoDepth,0);
+    assert.deepEqual(bridge.project,original);
+    await bridge.replaceWholeState({project:target,mediaBytes:null},'Loaded');
+    assert.equal(h.writes(),2);
+    assert.deepEqual(bridge.project,target);
+    await bridge.undo();
+    assert.deepEqual(bridge.project,original);
+  } finally { h.close(); }
+});
+
+test('Bridge restore requires explicit combined state but accepts legacy project-only snapshots', async () => {
+  const h = setup(), {bridge} = h;
+  try {
+    const original = structuredClone(bridge.project);
+    const target = {...original,name:'Recovered'};
+    bridge.store = bridge.combinedStore;
+    bridge.store.read = async () => ({previous:{project:target}});
+    await assert.rejects(bridge.restore(),/explicit media/);
+    const media = await bridgeMediaFixture();
+    bridge.store.read = async () => ({previous:{project:target,mediaBytes:media}});
+    await assert.rejects(bridge.restore(),/not supported/);
+    await assert.rejects(bridge.restore('token'),/Invalid recovery generation/);
+    assert.equal(h.writes(),0);
+    assert.deepEqual(bridge.project,original);
+    bridge.store.read = async () => ({previous:{project:target,mediaBytes:null}});
+    await bridge.restore();
+    assert.deepEqual(bridge.project,target);
+    assert.equal(h.writes(),2);
+    await bridge.undo();
+    assert.deepEqual(bridge.project,original);
+    bridge.store = bridge.legacyStore;
+    bridge.store.read = async () => ({previous:{project:target}});
+    await bridge.restore();
+    assert.deepEqual(bridge.project,target);
+    assert.equal(h.writes(),4);
+  } finally { h.close(); }
+});
+
+test('Bridge delayed combined restore cannot overwrite an edit or change recovery destination', async () => {
+  const h = setup(), {bridge} = h;
+  try {
+    const target = {...bridge.project,name:'Old recovery'};
+    bridge.store = bridge.combinedStore;
+    let finish;
+    bridge.store.read = () => new Promise(resolve => {finish = resolve;});
+    const pending = bridge.restore();
+    const rejected = assert.rejects(pending,/changed.*try again/i);
+    await bridge.dispatch({type:'project.rename',name:'New edit'});
+    finish({previous:{project:target,mediaBytes:null}});
+    await rejected;
+    assert.equal(bridge.project.name,'New edit');
+    assert.equal(h.writes(),0);
+    const second = bridge.restore();
+    const secondRejected = assert.rejects(second,/connection changed/);
+    bridge.store = bridge.legacyStore;
+    finish({previous:{project:target,mediaBytes:null}});
+    await secondRejected;
+    assert.equal(bridge.project.name,'New edit');
+    assert.equal(h.writes(),0);
+  } finally { h.close(); }
+});
