@@ -10,7 +10,9 @@
 <label class="field">Cutoff (Hz)<input id="instrument-cutoff" type="number" min="200" max="18000" step="1"></label>
 <button type="button" class="button" id="instrument-reset">Reset sound</button>
 </fieldset></section>
-<section class="panel transport-panel"><fieldset id="instrument-audition" disabled class="tool-projectbar"><legend>Audition keyboard · C4–C5</legend>
+<section class="panel transport-panel"><fieldset id="instrument-audition" disabled class="tool-projectbar"><legend>Audition keyboard</legend>
+<label class="field">Octave<select id="instrument-octave"><option value="2">C2–C3</option><option value="3">C3–C4</option><option value="4" selected>C4–C5</option><option value="5">C5–C6</option><option value="6">C6–C7</option></select></label>
+<p>Focus a note to play the letter printed on each key. Escape stops the sound.</p>
 <div id="instrument-keys" role="group" aria-label="Audition notes" class="tool-projectbar"></div>
 <button type="button" class="button" id="instrument-stop">Stop sound</button>
 <label class="field">Output peak <meter id="instrument-peak" min="0" max="1" value="0"></meter></label>

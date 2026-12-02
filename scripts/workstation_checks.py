@@ -29,6 +29,20 @@ def check_workstation_files(browser, origin):
         expect(page.locator('#layout-status')).to_contain_text('Preset rejected')
         expect(bypass).to_have_attribute('aria-pressed', 'false')
 
+        page.goto(origin + '/instruments/')
+        octave = page.locator('#instrument-octave')
+        octave.select_option('5')
+        expect(page.locator('#instrument-status')).to_contain_text('C5–C6')
+        keys = page.locator('#instrument-keys')
+        keys.get_by_role('button', name='C5', exact=True).press('w')
+        expect(page.locator('#instrument-status')).to_have_text('Audition: C♯5')
+        expect(keys.get_by_role('button', name='C♯5')).to_be_focused()
+        page.keyboard.press('Escape')
+        expect(page.locator('#instrument-status')).to_have_text('Sound stopped.')
+        octave.focus()
+        page.keyboard.press('k')
+        expect(page.locator('#instrument-status')).to_have_text('Sound stopped.')
+
         source = io.BytesIO()
         with wave.open(source, 'wb') as audio:
             audio.setparams((2, 2, 16000, 0, 'NONE', 'not compressed'))
@@ -55,6 +69,6 @@ def check_workstation_files(browser, origin):
             assert struct.unpack('<3h', audio.readframes(3)) == (-32768, 2, 37)
         page.locator('#export-channels').select_option('original')
         expect(page.locator('#export-download')).to_be_hidden()
-        print('Effects preset restore, undo and rejection; export cancel, retry and exact channels: passed', flush=True)
+        print('Effects preset restore, undo and rejection; instrument shortcuts and octave; export cancel, retry and exact channels: passed', flush=True)
     finally:
         context.close()

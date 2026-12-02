@@ -35,21 +35,66 @@ for (const field of fields) {
   });
 }
 $('instrument-reset').addEventListener('click', () => { adopt(defaults); status('Default sound restored.'); });
-const names = ['C4','C♯4','D4','D♯4','E4','F4','F♯4','G4','G♯4','A4','A♯4','B4','C5'];
-for (const [index, name] of names.entries()) {
-  const button = document.createElement('button');
-  button.type = 'button'; button.className = 'button'; button.textContent = name;
-  button.addEventListener('click', async () => {
-    const token = ++generation;
-    engine.panic();
-    try {
-      await engine.preview(60 + index, 0.8, 1);
-      if (token === generation) status('Audition: ' + name);
-    } catch (error) { if (token === generation) status('Audio unavailable: ' + error.message); }
-  });
-  $('instrument-keys').append(button);
+const pitchNames = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B', 'C'];
+const shortcuts = 'awsedftgyhujk';
+const keys = $('instrument-keys');
+const octaveControl = $('instrument-octave');
+let octave = Number(octaveControl.value);
+
+function noteName(index) {
+  return pitchNames[index] + (index === 12 ? octave + 1 : octave);
 }
-$('instrument-stop').addEventListener('click', () => { generation++; engine.panic(); status('Sound stopped.'); });
+function labelKeys() {
+  Array.from(keys.children).forEach((button, index) => {
+    const name = noteName(index);
+    button.firstChild.textContent = name;
+    button.setAttribute('aria-label', name);
+  });
+}
+async function audition(index) {
+  const name = noteName(index);
+  const token = ++generation;
+  engine.panic();
+  try {
+    await engine.preview(12 * (octave + 1) + index, 0.8, 1);
+    if (token === generation) status('Audition: ' + name);
+  } catch (error) { if (token === generation) status('Audio unavailable: ' + error.message); }
+}
+for (const [index, shortcut] of [...shortcuts].entries()) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'button';
+  button.setAttribute('aria-keyshortcuts', shortcut.toUpperCase());
+  const label = document.createElement('span');
+  const binding = document.createElement('kbd');
+  binding.textContent = shortcut.toUpperCase();
+  binding.setAttribute('aria-hidden', 'true');
+  button.append(label, document.createTextNode(' '), binding);
+  button.addEventListener('click', () => audition(index));
+  keys.append(button);
+}
+function stopSound() {
+  generation++;
+  engine.panic();
+  status('Sound stopped.');
+}
+keys.addEventListener('keydown', event => {
+  if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || event.isComposing || event.repeat) return;
+  if (event.key === 'Escape') { event.preventDefault(); stopSound(); return; }
+  const index = shortcuts.indexOf(event.key.toLowerCase());
+  if (event.key.length !== 1 || index === -1) return;
+  event.preventDefault();
+  keys.children[index].focus({ preventScroll: true });
+  audition(index);
+});
+octaveControl.addEventListener('change', () => {
+  stopSound();
+  octave = Number(octaveControl.value);
+  labelKeys();
+  status('Audition range: C' + octave + '–C' + (octave + 1) + '.');
+});
+labelKeys();
+$('instrument-stop').addEventListener('click', stopSound);
 $('instrument-save').addEventListener('click', () => {
   downloadBlob(new Blob([encodeInstrumentPreset(project.instrument)], { type: 'application/json' }), 'sound.daewaeb-instrument');
   status('Preset downloaded.');
