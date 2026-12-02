@@ -2253,12 +2253,14 @@ def run(browser_name):
                         await legacy.save(old);
                         const oldPair = JSON.stringify(await legacy.read());
                         const token = await combined.initializePair(encodeBridgeBundle(b,null),encodeBridgeBundle(a,null));
-                        if (!await owner.claim() || owner.project.name !== b.name || owner.snapshots.previous.project.name !== a.name) return false;
+                        if (!await owner.claim() || owner.project.name !== b.name || owner.snapshots.previous.project.name !== a.name ||
+                            owner.snapshots.latest.mediaBytes !== null || owner.snapshots.previous.mediaBytes !== null) return false;
                         await owner.checkpoint();
                         if ((await combined.read()).token !== token || owner.snapshots.previous.project.name !== a.name) return false;
                         await owner.dispatch({type:'project.rename',name:'Combined edit'});
                         await owner.checkpoint();
-                        if ((await combined.read()).bundle.project.name !== 'Combined edit') return false;
+                        if ((await combined.read()).bundle.project.name !== 'Combined edit' ||
+                            owner.snapshots.latest.mediaBytes !== null || owner.snapshots.previous.mediaBytes !== null) return false;
                         await owner.restore('previous');
                         if (owner.project.name !== b.name || (await combined.read()).bundle.project.name !== b.name) return false;
                         owner.close();
@@ -2306,6 +2308,7 @@ def run(browser_name):
                         const migrated = await combined.readPair();
                         if (!blocked || owner.store !== owner.combinedStore || owner.canMigrateRecovery() ||
                             migrated.latest.bundle.project.name !== b.name || migrated.previous.bundle.project.name !== a.name ||
+                            owner.snapshots.latest.mediaBytes !== null || owner.snapshots.previous.mediaBytes !== null ||
                             JSON.stringify(await legacy.read()) !== JSON.stringify(reviewed)) return false;
                         await owner.dispatch({type:'project.rename',name:'After migration'});
                         await owner.checkpoint();

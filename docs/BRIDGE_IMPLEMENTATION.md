@@ -186,3 +186,8 @@ The existing combined recovery database now has an opt-in whole-state controller
 ## DW-031 live project-only recovery integrity (candidate)
 
 The live project-only adapter shares the whole-state reviewed-pair comparison inside the existing atomic CAS. Snapshot the reviewed pair before awaiting storage; return a private committed pair even for a duplicate, without changing the project-only public shape or allowing any media-bearing generation. This closes the same-token corruption/changed-generation gap on the current Bridge save path while retaining fail-closed media adoption. Native migration-path fault injection and a Node regression are included; qualification pending.
+
+
+## DW-031 explicit live checkpoint state contract (candidate)
+
+The actual Bridge combined recovery path now uses the whole-state CAS adapter with its underlying project-only gate still enforced on both reads and writes. The generic controller captures its store-specific state synchronously before the serialized checkpoint queue; Bridge obtains independent project and explicit media from private history and rejects a divergent public project. Queued writes retain #53 destination/owner guards and advance the acknowledged reviewed pair in order. Legacy and standalone stores still receive project-only state. Explicit migration maps both reviewed generations to null media without touching legacy records. Media-bearing and fallback records still refuse live ownership and retain exact rescue bytes. Whole-state media restore, portable file and peer/export guards remain prerequisites for enabling actual media attachment. Two Node regressions and strengthened native workflow assertions are pending qualification.

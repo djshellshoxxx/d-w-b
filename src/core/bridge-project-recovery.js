@@ -33,7 +33,8 @@ export class BridgeProjectRecoveryStore {
 
 // Whole-state controller contract over the SAME combined database and token.
 // This adapter cannot silently migrate, initialize, or repair a fallback.
-// It is not selected by the live controller until media adoption is safe.
+// The live controller may select this contract with the project-only gate
+// retained at the storage boundary; media adoption is a separate decision.
 function wholeSnapshot(bundle) {
   return { project: bundle.project, mediaBytes: bundle.mediaBytes, savedAt: null };
 }
@@ -58,8 +59,8 @@ function assertReviewedPair(current, latest, previous) {
 }
 
 export class BridgeWholeStateRecoveryStore {
-  constructor(session) {
-    this.combined = new BridgeCombinedStore(session, { requireValidLatest: true });
+  constructor(session, {projectOnly = false} = {}) {
+    this.combined = new BridgeCombinedStore(session, { projectOnly, requireValidLatest: true });
   }
 
   async read() {

@@ -44,6 +44,8 @@ test('live migration requires review, freezes edits, and adopts only committed a
     assert.equal(bridge.requireRecoveryBackup,true);
     assert.equal(bridge.snapshots.previous.project.name,'Previous');
     assert.equal(bridge.snapshots.latest.savedAt,null);
+    assert.equal(bridge.snapshots.latest.mediaBytes,null);
+    assert.equal(bridge.snapshots.previous.mediaBytes,null);
     assert.equal(bridge.revision,1);
     assert.equal(bridge.canMigrateRecovery(),false);
     assert.equal(bridge.getStats().playing,false);

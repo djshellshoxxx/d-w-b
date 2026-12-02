@@ -2,7 +2,7 @@ import { ProjectController, downloadBlob } from './project-controller.js';
 import { encodeBridgeBundle, readBridgeBundle } from './bridge-bundle.js';
 import { validateProject } from './project.js';
 import { SessionHost, safeSession } from './session.js';
-import { BridgeProjectRecoveryStore } from './bridge-project-recovery.js';
+import { BridgeWholeStateRecoveryStore } from './bridge-project-recovery.js';
 import { BridgeRecoveryAuthority } from './bridge-recovery-authority.js';
 import { BridgeCombinedStore } from './bridge-combined-store.js';
 import { renderBridgeBundleWav } from './engine.js';
@@ -26,7 +26,8 @@ export class BridgeController extends ProjectController {
     // Recovery must not overwrite an unread or externally changed snapshot.
     this.guardRecovery = true;
     this.legacyStore = this.store;
-    this.combinedStore = new BridgeProjectRecoveryStore(id);
+    // Use the explicit state contract but retain the storage-level media gate.
+    this.combinedStore = new BridgeWholeStateRecoveryStore(id, {projectOnly: true});
     this.#stateHistory = new BridgeStateHistory(this.project);
   }
   async init() {
@@ -64,6 +65,18 @@ export class BridgeController extends ProjectController {
     const safe = name.replace(/[^\p{L}\p{N}_-]+/gu, '-').slice(0, 60) || 'daewaeb';
     downloadBlob(blob, safe + '-bundle-mix.wav');
     this.report('Bundle WAV exported. Current project and recovery are unchanged.');
+  }
+
+  captureCheckpoint(store) {
+    if (store === this.combinedStore) {
+      const project = this.#stateHistory.project;
+      if (JSON.stringify(project) !== JSON.stringify(this.project))
+        throw new Error('Bridge project state changed outside history; recovery was not written.');
+      return {project, mediaBytes: this.#stateHistory.readMedia()};
+    }
+    if (this.#stateHistory.hasMedia)
+      throw new Error('Project-only recovery cannot preserve attached audio.');
+    return super.captureCheckpoint(store);
   }
 
   get undoDepth() { return this.#stateHistory.undoDepth; }
@@ -171,8 +184,8 @@ export class BridgeController extends ProjectController {
         this.requireRecoveryBackup = true;
         this.snapshots = {
           token: committed.token,
-          latest: { project: committed.bundle.project, savedAt: null },
-          previous: expected.previous ? { project: expected.previous.project, savedAt: null } : null,
+          latest: { project: committed.bundle.project, mediaBytes: null, savedAt: null },
+          previous: expected.previous ? { project: expected.previous.project, mediaBytes: null, savedAt: null } : null,
         };
         // Invalidate reads and peer edits started against the old authority.
         this.revision++;

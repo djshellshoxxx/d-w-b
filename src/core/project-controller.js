@@ -128,15 +128,18 @@ export class ProjectController extends EventTarget {
     }, this.project.settings.autosaveMs);
   }
 
+  // Capture the selected store's explicit state contract before the write queue.
+  captureCheckpoint(store) { return copy(this.project); }
+
   async checkpoint() {
     this.assertWritable();
     clearTimeout(this.saveTimer); this.saveTimer = null;
-    const snapshot = copy(this.project);
     const revision = this.revision;
     // Capture the destination and ownership context, not the CAS baseline:
     // earlier queued writes must still advance that baseline in order.
     const { store, host, engine, client, guardRecovery } = this;
     const epoch = host?.epoch;
+    const snapshot = this.captureCheckpoint(store);
     const sameContext = () => this.store === store && this.host === host &&
       this.host?.epoch === epoch && this.engine === engine && this.client === client &&
       this.guardRecovery === guardRecovery;
