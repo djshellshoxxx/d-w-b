@@ -2007,8 +2007,14 @@ def check_bridge_portable_bundle(browser, origin):
         with page.expect_download() as recovered:
             page.locator('#save-bundle').click()
         assert recovered.value.path().read_bytes() == attached
-        expect(peer.locator('#connection-state')).to_have_text('Bridge disconnected')
+        # The closing document may not deliver its BroadcastChannel 'closed'
+        # message on reload (observed on Firefox). The client's default 8 s
+        # heartbeat timeout is checked every 1 s; a 5 s locator wait cannot
+        # qualify that supported fallback. Keep the disconnect assertion.
+        expect(peer.locator('#connection-state')).to_have_text('Bridge disconnected', timeout=12000)
         expect(peer.locator('#detach')).to_be_disabled()
+        expect(peer.locator('#save-project')).to_be_disabled()
+        expect(peer.locator('#export-wav')).to_be_disabled()
         peer.locator('#connect').click()
         expect(peer.locator('#connection-state')).to_have_text('Bridge connected')
         page.locator('#detach-mix').click()

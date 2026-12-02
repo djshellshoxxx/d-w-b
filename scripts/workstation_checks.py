@@ -29,6 +29,51 @@ def check_workstation_files(browser, origin):
         expect(page.locator('#layout-status')).to_contain_text('Preset rejected')
         expect(bypass).to_have_attribute('aria-pressed', 'false')
 
+        # A preset read started before a live slider gesture must not replace
+        # its DOM or discard the edit before the native change event.
+        page.evaluate("""() => {
+            const original = Blob.prototype.arrayBuffer;
+            File.prototype.arrayBuffer = function() {
+                if (this.name !== 'delayed.daewaeb-fx') return original.call(this);
+                return new Promise(resolve => {
+                    window.finishPresetRead = async () => resolve(await original.call(this));
+                });
+            };
+        }""")
+        page.locator('#rack-open').set_input_files({**preset, 'name': 'delayed.daewaeb-fx'})
+        page.wait_for_function("typeof window.finishPresetRead === 'function'")
+        assert page.evaluate("""async () => {
+            const slider = document.querySelector('[data-kind="eq"] input[data-parameter="low"]');
+            slider.value = '4';
+            slider.dispatchEvent(new Event('input', {bubbles: true}));
+            await window.finishPresetRead();
+            await new Promise(resolve => setTimeout(resolve, 0));
+            if (!slider.isConnected) return false;
+            slider.dispatchEvent(new Event('change', {bubbles: true}));
+            const saved = JSON.parse(localStorage.getItem('daewaeb:effects-layout:v1'));
+            return saved.devices.find(d => d.kind === 'eq').params.low === 4;
+        }""")
+        expect(bypass).to_have_attribute('aria-pressed', 'false')
+
+        # Pressing the existing thumb can emit pointerdown without input.
+        # Release a second pending preset during that interval, then edit.
+        page.evaluate("delete window.finishPresetRead")
+        page.locator('#rack-open').set_input_files({**preset, 'name': 'delayed.daewaeb-fx'})
+        page.wait_for_function("typeof window.finishPresetRead === 'function'")
+        assert page.evaluate("""async () => {
+            const slider = document.querySelector('[data-kind="eq"] input[data-parameter="low"]');
+            slider.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, pointerId: 1, button: 0}));
+            await window.finishPresetRead();
+            await new Promise(resolve => setTimeout(resolve, 0));
+            if (!slider.isConnected || slider.value !== '4') return false;
+            slider.value = '5';
+            slider.dispatchEvent(new Event('input', {bubbles: true}));
+            slider.dispatchEvent(new Event('change', {bubbles: true}));
+            const saved = JSON.parse(localStorage.getItem('daewaeb:effects-layout:v1'));
+            return saved.devices.find(d => d.kind === 'eq').params.low === 5;
+        }""")
+        expect(bypass).to_have_attribute('aria-pressed', 'false')
+
         page.goto(origin + '/instruments/')
         octave = page.locator('#instrument-octave')
         octave.select_option('5')

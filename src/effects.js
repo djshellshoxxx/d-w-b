@@ -234,6 +234,12 @@ $('device-rack').addEventListener('click', event => {
   }
 });
 
+// A press on the current thumb may not emit input until the pointer moves.
+// Protect that gesture from a pending preset before its first value change.
+$('device-rack').addEventListener('pointerdown', event => {
+  if (event.target.closest('input[data-parameter]')) layoutGeneration++;
+});
+
 $('device-rack').addEventListener('input', event => {
   const input = event.target.closest('input[data-parameter]');
   if (!input) return;
@@ -241,6 +247,9 @@ $('device-rack').addEventListener('input', event => {
   const device = state.devices.find(item => item.id === row.dataset.id);
   const definition = TYPES[device.kind].parameters[input.dataset.parameter];
   const next = Number(input.value);
+  // A live knob gesture supersedes an older asynchronous preset read, even
+  // before the browser emits change at pointer release.
+  layoutGeneration++;
   input.closest('.parameter').querySelector('output').textContent = valueLabel(next, definition);
   input.closest('.parameter').querySelector('.knob').style.setProperty('--knob-angle', `${-135 + (next - definition.min) / (definition.max - definition.min) * 270}deg`);
   invalidateAudio();
