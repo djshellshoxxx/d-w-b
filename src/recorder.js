@@ -74,7 +74,9 @@ function checkpointDraft(s){
 }
 function showDraft(take){
   draftTake=take;
-  draftStatus('Recovered active recording: '+take.frames+' frames. Download or explicitly discard before recording again. The finalized take is unchanged.');
+  draftStatus('Recovered active recording: '+take.frames+' frames. '+(draftAvailable
+    ? 'Download or explicitly discard before recording again.'
+    : 'Download this partial recording before reloading. Discard is unavailable in this page.')+' The finalized take is unchanged.');
 }
 async function persistFinished(s,take){
   saving=true;controls();
