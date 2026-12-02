@@ -36,8 +36,8 @@ function availability() {
   }
   $('rescue-note').hidden = $('rescue-latest').hidden && $('rescue-previous').hidden;
   $('migrate-recovery').disabled = !editable || !controller?.canMigrateRecovery() || pending.has($('migrate-recovery'));
-  $('undo').disabled = !editable || !controller?.history.length;
-  $('redo').disabled = !editable || !controller?.future.length;
+  $('undo').disabled = !editable || !controller?.undoDepth;
+  $('redo').disabled = !editable || !controller?.redoDepth;
   $('restore').disabled = !editable || !controller?.snapshots.previous || pending.has($('restore'));
   $('panic').disabled = !ready || !controller?.writable || controller?.migrating;
   for (const view of peers.values()) view.button.disabled = !editable || view.state === 'disconnected';

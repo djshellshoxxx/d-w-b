@@ -27,8 +27,10 @@ export class BridgeStateHistory {
   get project() { return structuredClone(this.#current.project); }
   get hasMedia() { return this.#current.media !== null; }
   readMedia() { return this.#current.media?.slice(0) ?? null; }
-  get canUndo() { return this.#past.length > 0; }
-  get canRedo() { return this.#future.length > 0; }
+  get undoDepth() { return this.#past.length; }
+  get redoDepth() { return this.#future.length; }
+  get canUndo() { return this.undoDepth > 0; }
+  get canRedo() { return this.redoDepth > 0; }
   get historyMediaBytes() {
     const seen = new Set([this.#current.media, null]);
     let total = 0;

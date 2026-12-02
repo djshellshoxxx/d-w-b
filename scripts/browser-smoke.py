@@ -2445,12 +2445,17 @@ def run(browser_name):
                             text:() => { entered(); return delayed; }
                         }).then(() => false, error => /changed.*try again/i.test(error.message));
                         await boundary;
+                        const beforePeer = JSON.stringify(bridge.project);
                         await client.request('command',{type:'project.rename',name:'New peer edit'});
                         const revision = bridge.revision;
-                        const history = JSON.stringify(bridge.history);
+                        const undoDepth = bridge.undoDepth, redoDepth = bridge.redoDepth;
                         release(incoming);
                         if (!await pending || bridge.project.name !== 'New peer edit' ||
-                            bridge.revision !== revision || JSON.stringify(bridge.history) !== history) return false;
+                            bridge.revision !== revision || bridge.undoDepth !== undoDepth || bridge.redoDepth !== redoDepth) return false;
+                        await bridge.undo();
+                        if (JSON.stringify(bridge.project) !== beforePeer || bridge.redoDepth !== redoDepth + 1) return false;
+                        await bridge.redo();
+                        if (bridge.project.name !== 'New peer edit' || bridge.undoDepth !== undoDepth || bridge.redoDepth !== redoDepth) return false;
                         await bridge.checkpoint();
                         const stored = await bridge.store.read();
                         if (stored.latest?.project.name !== 'New peer edit') return false;

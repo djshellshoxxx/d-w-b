@@ -6,10 +6,14 @@ import { BridgeProjectRecoveryStore } from './bridge-project-recovery.js';
 import { BridgeRecoveryAuthority } from './bridge-recovery-authority.js';
 import { BridgeCombinedStore } from './bridge-combined-store.js';
 import { renderBridgeBundleWav } from './engine.js';
+import { BridgeStateHistory } from './bridge-state-history.js';
 
 const emit = (target, type) => target.dispatchEvent(new Event(type));
 
 export class BridgeController extends ProjectController {
+  #stateHistory;
+  #engineEvents = null;
+
   constructor(session = 'main') {
     const id = safeSession(session);
     super(`bridge:${id}`);
@@ -23,6 +27,7 @@ export class BridgeController extends ProjectController {
     this.guardRecovery = true;
     this.legacyStore = this.store;
     this.combinedStore = new BridgeProjectRecoveryStore(id);
+    this.#stateHistory = new BridgeStateHistory(this.project);
   }
   async init() {
     // Do not display a legacy snapshot before the locked authority decision.
@@ -61,8 +66,70 @@ export class BridgeController extends ProjectController {
     this.report('Bundle WAV exported. Current project and recovery are unchanged.');
   }
 
+  get undoDepth() { return this.#stateHistory.undoDepth; }
+  get redoDepth() { return this.#stateHistory.redoDepth; }
+
+  forwardEngineEvent(type, detail) {
+    // setProject/stop emit synchronously. Defer MIDI cancellation messages
+    // and coalesce status until the project, revision and history agree.
+    if (this.#engineEvents !== null) {
+      if (type === 'midi') this.#engineEvents.push(detail);
+      return;
+    }
+    super.forwardEngineEvent(type, detail);
+  }
+
+  #withEngineEvents(operation) {
+    const midi = [];
+    this.#engineEvents = midi;
+    try {
+      operation();
+    } finally {
+      this.#engineEvents = null;
+      for (const detail of midi) super.forwardEngineEvent('midi', detail);
+      super.forwardEngineEvent('status', this.statusText);
+    }
+  }
+
+  #commitStage(stage, stop = false) {
+    this.assertWritable();
+    if (!stage) {
+      if (stop) this.engine.stop();
+      return;
+    }
+    this.#withEngineEvents(() => {
+      if (stop) this.engine.stop();
+      // Media activation remains intentionally disabled until recovery,
+      // portable files and peer/export guards can preserve the same state.
+      this.engine.setProject(stage.project);
+      stage.commit();
+      this.project = stage.project;
+      this.revision++;
+      this.dirty = true;
+      this.queueSave();
+      emit(this, 'change');
+      this.host?.publish();
+    });
+  }
+
+  commitEdit(project, { stop = false } = {}) {
+    this.assertWritable();
+    this.#commitStage(this.#stateHistory.prepareReplace(project), stop);
+  }
+
+  async undo() {
+    this.assertWritable();
+    this.#commitStage(this.#stateHistory.prepareUndo());
+  }
+
+  async redo() {
+    this.assertWritable();
+    this.#commitStage(this.#stateHistory.prepareRedo());
+  }
+
   assertWritable() {
     super.assertWritable();
+    if (this.#engineEvents !== null) throw new Error('Bridge project adoption is in progress. Retry after it finishes.');
     if (this.migrating) throw new Error('Recovery migration is in progress. Retry after it finishes.');
   }
 
@@ -225,13 +292,21 @@ export class BridgeController extends ProjectController {
         }
         if (this.bridgeClosed || host.closed || this.host !== host) return;
         const snapshot = stored.latest || stored.previous;
-        if (snapshot) {
-          this.project = validateProject(snapshot.project);
-          this.engine.setProject(this.project);
-        }
-        this.snapshots = stored;
-        this.saveStatus = snapshot ? (stored.token ? 'Recovered combined checkpoint · time unavailable' : 'Recovered browser checkpoint') : 'Not yet saved';
-        this.recoveryBaselineKnown = true;
+        this.#withEngineEvents(() => {
+          if (snapshot) {
+            const recovered = validateProject(snapshot.project);
+            const history = new BridgeStateHistory(recovered);
+            this.engine.setProject(recovered);
+            this.project = recovered;
+            this.#stateHistory = history;
+          } else {
+            // A new ownership epoch cannot retain undo from a prior owner.
+            this.#stateHistory = new BridgeStateHistory(this.project);
+          }
+          this.snapshots = stored;
+          this.saveStatus = snapshot ? (stored.token ? 'Recovered combined checkpoint · time unavailable' : 'Recovered browser checkpoint') : 'Not yet saved';
+          this.recoveryBaselineKnown = true;
+        });
       });
       if (this.bridgeClosed || host.closed || this.host !== host) return false;
       this.writable = started && host.active;
