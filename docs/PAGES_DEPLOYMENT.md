@@ -1,28 +1,22 @@
-# GitHub Pages deployment
+# Publishing the web DAW
 
-Status: preparation only; publication and live HTTPS acceptance are separate gates.
+The project site opens directly in Bridge. Studio is a compatibility entry point for the same workspace. All runtime JavaScript, styles and audio processing are served from this project. A Node server is only needed for local development.
 
-Repository: https://github.com/djshellshoxxx/d-w-b
+[Web DAW](https://djshellshoxxx.github.io/d-w-b/) · [Circuit Drift Labs](https://djshellshoxxx.github.io/circuitdriftlabs/) · [Qualification and publication runs](https://github.com/djshellshoxxx/d-w-b/actions/workflows/qualification.yml)
 
-Candidate baseline: a38c500deb6b0567abf17df2b68891541c63a589.
-The November 30, 2026 [main qualification run](https://github.com/djshellshoxxx/d-w-b/actions/runs/46384018443) passed Node, Chromium, Firefox and WebKit. Those results do not apply to later commits or prove a Pages deployment. Main subsequently advanced to `63e88f1eb321d5b3e5bd9d5b87c564e3086fbb10` (merged recorder recovery #19); its [main qualification run](https://github.com/djshellshoxxx/d-w-b/actions/runs/46412817096) succeeded. Requalification of the synchronized Pages candidate is still required.
+## Release flow
 
-## Deployment contract
+1. A push to `main` or an open pull request runs the Node tests and browser workflows in Chromium, Firefox and WebKit. Firefox uses a virtual audio output.
+2. Once all four jobs pass, the workflow archives the tested commit's runtime routes, `src/`, `index.html`, `.nojekyll` and the MIT license. It rejects unexpected routes or links in the package. Developer files, screenshots, recordings and browser recovery data are outside the deployed package.
+3. Chromium loads the packaged site under `/d-w-b/`, checks each workspace, both redirect paths, the Bridge rack links and the Circuit Drift Labs link, and checks the Bridge layout at three widths.
+4. A successful push to `main` uploads that tested directory and deploys it through the `github-pages` environment. Deployments are serialized. After taking its place in the queue, each release verifies that its commit still matches `main`. Pull request runs only qualify the package.
 
-- Expected project URL: https://djshellshoxxx.github.io/d-w-b/ (confirm configured Pages URL and any custom domain).
-- No production npm build or backend required; publish the checked-out commit's static runtime only. Preserve the directory layout, relative URLs, .nojekyll and LICENSE.
-- Reuse DAW qualification. Node and all three browser jobs must succeed; package only tracked runtime routes and src; run an actual Chromium smoke test on the packaged site at /d-w-b/.
-- Pull requests, push events, and ordinary workflow dispatches must not publish. Only an explicit main-branch workflow dispatch with publish_pages enabled uploads and deploys the tested artifact. The deploy job alone has pages:write and id-token:write permissions.
-- The standalone recorder is now integrated in main; package it when its page exists in the dispatch commit. Require initialized controls and completed recovery startup in its packaged-site smoke check. Recorder interruption improvements in #20 are not part of this candidate unless independently qualified and merged. New tool routes must be reviewed and added to the package contract.
-- Do not upload personal audio, recordings, backups, test fixtures or development files.
+For a manual qualification, open **DAW qualification → Run workflow**. Select **main** and enable **Publish the qualified main commit to GitHub Pages** to request publication as well. The deployment job links to the resulting site. A completed browser job alone establishes only its own test result.
 
-## Operator checklist
+## Repository settings and recovery
 
-1. Review this change and verify every qualification and package job passes on the exact candidate. Merge only after review and a current-main integration check.
-2. Review repository Settings > Pages (https://github.com/djshellshoxxx/d-w-b/settings/pages); record the current source, URL, custom domain and last successful deployment before changing anything. Pages is reported enabled; source and live status were not accessible to the preparer.
-3. For this workflow choose GitHub Actions as Pages source. Restrict the github-pages environment to main and enable HTTPS. Do not change custom DNS without separate approval. The existing MIT LICENSE must remain in the deployment artifact; resolve any third-party asset rights before publication.
-4. From Actions > DAW qualification > Run workflow, select main, enable publish_pages and run. Record exact SHA, run URL, resulting deployment URL and status. A passing qualification alone is not a deployment.
-5. Verify live HTTPS root and Studio redirect, Bridge, Mixer (both modes), Piano Roll, Audio Editor, Recorder and Effects preview; no script or stylesheet failures, no unexpected third-party requests, successful local WAV import/export, portable save/reopen and cross-tab Bridge attach/detach. Treat browser storage as origin-wide: do not test with personal projects on a shared GitHub Pages origin. Verify Recorder initializes without microphone permission and its explicit start action, permission handling, stop, WAV download and reload recovery with non-sensitive synthetic or test audio. Physical audio devices, microphone and mobile visual acceptance remain distinct; do not claim active-recording crash durability.
-6. If deployment fails, do not mark published or switch to branch publishing to bypass gates. If a release regresses, review the previous known-good deployment and revert the offending changes through normal Git history, qualify the new main commit, then dispatch again. Keep portable project backups; deployment rollback does not roll back browser storage.
+Set **Settings → Pages → Build and deployment → Source** to **GitHub Actions**. The deployment job uses the workflow token's Pages write and OIDC permissions. If a protected environment requires approval, approve the matching deployment in Actions. Preserve any configured domain. [Pages settings](https://github.com/djshellshoxxx/d-w-b/settings/pages)
 
-Public status: qualified prototype / preview, not a complete DAW. Effects remain a layout preview and plugin hosting is planned. Do not claim unqualified audio-device or browser support.
+If qualification fails, review the first failing job on the proposed commit. A new release cannot replace the currently published artifact until qualification succeeds. For a shipped regression, revert the affected change on `main` and let the same workflow qualify and publish the correction.
+
+To check a release, open the public site in a fresh browser profile. Open the WAV mixer from Bridge, import two short PCM16 WAV files, preview the mix and export it. Then open the Piano roll from Bridge and connect it to verify shared transport. Use synthetic or disposable audio for checks. Browser recovery belongs to the user's browser and origin. Keep a portable project backup before changing host or clearing site data.

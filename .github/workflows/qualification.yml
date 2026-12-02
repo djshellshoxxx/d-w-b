@@ -72,11 +72,7 @@ jobs:
         run: |
           site="$RUNNER_TEMP/daw-pages/d-w-b"
           mkdir -p "$site"
-          routes=(bridge studio piano-roll mixer audio-editor effects arranger export instruments)
-          # Recorder is included only when its actual page reaches this commit.
-          if git cat-file -e HEAD:recorder/index.html 2>/dev/null; then
-            routes+=(recorder)
-          fi
+          routes=(bridge studio piano-roll mixer audio-editor effects arranger export instruments recorder)
           # Fail rather than silently omit any new top-level tool route.
           while IFS= read -r dir; do
             if git cat-file -e "HEAD:$dir/index.html" 2>/dev/null; then
@@ -99,7 +95,7 @@ jobs:
       - name: Smoke test packaged site under its real project path
         run: python scripts/pages-smoke.py "$RUNNER_TEMP/daw-pages"
       - name: Upload the tested Pages artifact
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_pages
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.publish_pages)
         uses: actions/upload-pages-artifact@v3
         with:
           path: ${{ runner.temp }}/daw-pages/d-w-b
@@ -107,10 +103,11 @@ jobs:
   pages-deploy:
     name: Publish qualified main to Pages
     needs: pages-package
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_pages
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.publish_pages)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
+      contents: read
       pages: write
       id-token: write
     concurrency:
@@ -120,6 +117,18 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - name: Check that this release still matches main
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [[ "$current" == "$GITHUB_SHA" ]]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "A newer main commit superseded $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Deploy tested artifact
+        if: steps.release.outputs.current == 'true'
         id: deployment
         uses: actions/deploy-pages@v4
