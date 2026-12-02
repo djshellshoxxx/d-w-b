@@ -403,6 +403,27 @@ def check_media_mixer(browser, origin):
             assert (audio.getnchannels(), audio.getsampwidth(), audio.getframerate(), audio.getnframes()) == (2, 2, 8000, 16000)
             left, right = struct.unpack('<hh', audio.readframes(1))
             assert abs(left - 16383) <= 1 and abs(right - 8191) <= 1, (left, right)
+        # Removing the final track and reopening an empty session can both be undone.
+        for name in ('Left.wav', 'Right.wav'):
+            page.get_by_role('button', name='Remove ' + name).click()
+        expect(tracks).to_have_count(0)
+        expect(page.locator('#media-export')).to_be_disabled()
+        for count in (1, 2):
+            page.locator('#media-undo').click()
+            expect(tracks).to_have_count(count)
+        with page.expect_download() as restored:
+            page.locator('#media-save').click()
+        assert restored.value.path().read_bytes() == saved
+        page.locator('#media-undo').click()
+        expect(tracks).to_have_count(0)
+        expect(page.locator('#media-undo')).to_be_disabled()
+        page.locator('#media-redo').click()
+        expect(tracks).to_have_count(2)
+        tracks.first.get_by_role('slider', name='Gain', exact=True).press('Home')
+        expect(page.locator('#media-redo')).to_be_disabled()
+        page.locator('#media-undo').click()
+        expect(tracks.first.get_by_role('slider', name='Gain', exact=True)).to_have_value('1')
+        print('Imported mixer history: remove to empty, exact portable undo, redo and branched gain edit: passed', flush=True)
         assert not errors, errors
         print('Imported mixer: two WAVs, pan, malformed import preservation, preview start/stop, automatic recovery, exact media roundtrip and stereo export: passed', flush=True)
     finally:
