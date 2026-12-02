@@ -1,32 +1,31 @@
-# Draft validation and handoff
+# Release qualification
 
-Status at GUI-first checkpoint: **prototype; browser and visual qualification incomplete**.
+## December 2 browser DAW
 
-## Evidence
+The combined app incorporated PR #56 and the Circuit Drift Labs styling on `8bb2962`. PR #56 merged at `f923bef` after independent local checks on the same tree as the GitHub merge.
 
-- `npm test`: 31 passed, 0 failed. Includes 18 project/persistence interface tests, 7 audio scheduler/PCM tests with fake audio nodes, 3 rack connection-state tests and 3 workspace-navigation logic tests with fake windows.
-- JavaScript syntax checks passed for the changed Bridge, rack-display, Effects, tool and navigation modules and local server. Earlier checks also cover session/controller modules, engine and browser persistence test module.
-- Static HTML checks passed for Bridge, Effects, Mixer and Piano Roll: unique IDs and existing local links/assets. All original Bridge control IDs remain, with eight matching source/destination socket pairs. Whitespace checks passed.
-- Native IndexedDB browser checks are authored but have not executed.
-- Browser audio, cross-page integration, responsive layouts, waveform display and actual sound quality are not verified.
+| Check | Result |
+| --- | --- |
+| Node.js 24 | 198/198 tests passed. |
+| Chromium 143, Firefox 144.0.2 and WebKit 26.0 on Linux | Each completed the full Playwright journey suite. Coverage includes native IndexedDB, cross-tab Bridge ownership, media-inclusive backup and recovery, WAV/MIDI downloads, Effects presets, editing, mixing and synthetic recording. |
+| Packaged GitHub Pages artifact | Chromium opened all 12 entry paths at `/d-w-b/`, loaded the CDL logo, followed the workspace links, and checked the Bridge layout at 375, 768 and 1440 pixels. |
+| Source and documentation | Tracked JavaScript passed Node syntax checks, Python scripts parsed, and the README/Wiki test resolved local links and validated the screenshot files. |
 
-The bundled headless browser was absent. System Chromium could not launch because the environment rejected a socket operation. The available cloud browser could not reach the local preview server; attempts stopped at that restriction. Do not treat these as application test failures or as evidence of browser compatibility.
+The tested product source is represented by tree `b9009404b7455643efdf6db6a3e3035d493d8934`, including the final screenshots. Browser sessions used generated audio, synthetic capture and a virtual audio sink. Real microphone/driver combinations, touch hardware and round-trip recording latency remain open.
 
-## Current boundaries
+[Run the same checks](wiki/Installation-and-Setup.md) · [GitHub Actions](https://github.com/djshellshoxxx/d-w-b/actions/workflows/qualification.yml) · [Release inventory](ROADMAP.md)
 
-Bridge, Piano Roll and Mixer have audio/project prototypes; Effects has a standalone GUI layout preview. Bridge now has a physical controller and cabled equipment rack with real note/peak readouts for the two existing tools. Piano Roll and both Mixer orientations use mounted screens, metal panels and physical control styling. Effects offers individual rack devices, layout editing and planned WebCLAP/WAM 2 CRT host slots. The new rendering, drag controls and window focus behavior still require real browser qualification.
+To regenerate the three documentation screenshots in an isolated browser profile, install the test browser and Pillow, then run the capture script. It generates its own audio fixtures.
 
-Mixer audio is the two built-in synth/drum tracks. There is no imported-audio mixing, WAM/WebCLAP/native plugin hosting, bus routing, external MIDI, recorder or arranger. Effects controls and serial routing are a layout preview, with separate local storage; they do not process audio or join Bridge. Generated concept images show explicitly labeled example data and future devices, not browser screenshots or verified plugin output.
+```sh
+python -m pip install playwright==1.57.0 Pillow
+python -m playwright install chromium
+python scripts/capture-docs.py
+```
 
-The Bridge draft uses Web Locks for a single owner and BroadcastChannel for same-origin state/telemetry. It requires a user gesture in Bridge to enable connected playback. A duplicate Bridge shows a read-only saved snapshot, not a live subscriber. Connected views retain the last received state when the owner disappears; automatic engine takeover is not implemented.
+## Historical engineering evidence
 
-Recovery stores two validated note/mix/instrument/settings snapshots in IndexedDB. It cannot reconstruct edits that were never saved, unsaved recordings, unavailable media or cleared browser storage. Downloaded project files provide a separate portable backup.
-
-The scheduler uses AudioContext.currentTime with timer-driven lookahead. It is not an AudioWorklet scheduler. Note/transport edits reanchor scheduling and can interrupt sounding notes. Render/export is one eight-beat sequence with a bounded tail. Meter values are mono monitoring peaks, not true-peak or CPU measurements.
-
-## Next work after GUI decisions
-
-Qualify standalone input/playback/save/export; cross-page handshake/edit/conflict/disconnection; duplicate ownership; snapshot rollback and storage failures; keyboard and touch interactions; waveform calculations; and real browser/device interruption behavior. Do not mark a whole DAW capability verified from these unit tests.
+The following entries record early prototype checkpoints from November 29.
 
 ## Local follow-up — Bridge note screen (2026-11-29)
 
