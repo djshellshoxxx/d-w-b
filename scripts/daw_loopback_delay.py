@@ -61,11 +61,12 @@ def measure(samples, rate, start, duration, max_delay, min_corr=.8, min_gap=.08)
     absolute = np.abs(corr)
     best = int(np.argmax(absolute))
     peak = float(absolute[best])
-    # Do not treat adjacent samples of the same correlation peak as competing matches.
-    exclusion = max(1, round(rate*.002))
-    alternatives = absolute.copy()
-    alternatives[max(0,best-exclusion):best+exclusion+1] = 0
-    rival = float(np.max(alternatives))
+    # Compare distinct local maxima, including search endpoints. A fixed exclusion
+    # radius can hide periodic aliases when the search is shorter than that radius.
+    # Equal-height plateaus are ambiguous rather than evidence of sample accuracy.
+    peaks = (absolute >= np.r_[-np.inf, absolute[:-1]]) & (absolute >= np.r_[absolute[1:], -np.inf])
+    peaks[best] = False
+    rival = float(np.max(absolute[peaks])) if np.any(peaks) else 0.0
     selected = raw_search[best:best+n]
     clipped = bool(np.any((raw_ref == -32768)|(raw_ref == 32767)) or np.any((selected == -32768)|(selected == 32767)))
     checks = {'correlation': peak >= min_corr,
@@ -139,6 +140,24 @@ def self_test():
     case('silent return',mode='silent',expected=False)
     case('unrelated return',mode='unrelated',expected=False)
     case('ambiguous periodic signal',mode='periodic',expected=False)
+    # A 2 kHz periodic capture has multiple equally valid signed lags within 1 ms.
+    # Shift by one sample so the first maximum is not a search endpoint.
+    narrow = np.zeros((rate*2, 2), dtype=np.int16)
+    radius_frames = rate//1000
+    t = np.arange(n+2*radius_frames)
+    periodic = np.rint(3000*np.sin(2*np.pi*2000*t/rate)).astype(np.int16)
+    narrow[j-radius_frames:j+n+radius_frames,1] = periodic
+    narrow[j:j+n,0] = periodic[radius_frames+1:radius_frames+1+n]
+    result = measure(narrow,rate,start,duration,.001)
+    assert not result['pass'] and not result['checks']['unique_match'], result
+    results.append('narrow-radius periodic aliases rejected')
+    # A genuine broadband delay in the same narrow window remains measurable.
+    narrow[:] = 0
+    narrow[j:j+n,0] = x
+    narrow[j+17:j+17+n,1] = x
+    result = measure(narrow,rate,start,duration,.001)
+    assert result['pass'] and result['delay_frames']==17, result
+    results.append('narrow-radius broadband delay accepted')
     case('clipped return',offset=120,scale=6,expected=False)
     case('search boundary',offset=4800,expected=False)
     for name,args in [('incomplete search window',(.01,.2,.1)),('nonfinite parameter',(.5,float('nan'),.1)),('zero search radius',(.5,.2,0))]:
