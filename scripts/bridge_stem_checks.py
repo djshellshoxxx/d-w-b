@@ -7,6 +7,8 @@ import wave
 
 from playwright.sync_api import expect
 
+from bridge_loop_checks import expect_bridge_connected
+
 
 def check_bridge_stem_controls(browser, origin):
     context = browser.new_context(accept_downloads=True)
@@ -105,14 +107,39 @@ def check_bridge_stem_controls(browser, origin):
                 assert audio.getnframes() >= 2 * 44100
                 audio.setpos(4410)
                 pcm = list(struct.iter_unpack('<hh', audio.readframes(4410)))
-            expected = [int(value * (32768 if value < 0 else 32767)) for value in (left, right)]
-            # Constant source interiors avoid resampling boundary transients.
-            # Two PCM16 codes cover native float rounding, not audible mistakes.
+            # Build the independently calculated stereo signal at its original
+            # sample rate. Native resampling can produce phase-dependent ripple
+            # even on a constant source (Firefox observed 16 PCM16 codes).
+            # Compare every exported frame to a separate native reference,
+            # not to the pre-resampling constant; retain the two-code limit.
+            reference = page.evaluate("""async ([left, right]) => {
+                const context = new OfflineAudioContext(2, 105840, 44100);
+                const buffer = context.createBuffer(2, 8000, 8000);
+                buffer.getChannelData(0).fill(left);
+                buffer.getChannelData(1).fill(right);
+                const source = context.createBufferSource();
+                source.buffer = buffer;
+                source.connect(context.destination);
+                source.start(0);
+                const rendered = await context.startRendering();
+                return [0, 1].map(channel => Array.from(
+                    rendered.getChannelData(channel).slice(4410, 8820), value => {
+                        const bounded = Math.max(-1, Math.min(1, value));
+                        return Math.trunc(bounded * (bounded < 0 ? 32768 : 32767));
+                    }));
+            }""", [left, right])
+            assert len(pcm) == 4410 and all(len(channel) == len(pcm) for channel in reference)
             for channel in (0, 1):
-                assert all(abs(frame[channel] - expected[channel]) <= 2 for frame in pcm), {
-                    'channel': channel, 'expected': expected[channel],
-                    'range': (min(frame[channel] for frame in pcm), max(frame[channel] for frame in pcm)),
-                }
+                nominal = int((left, right)[channel] * (32768 if (left, right)[channel] < 0 else 32767))
+                # Bound the reference's resampling error independently (0.1%
+                # full scale). Exact mute remains exact in the reference.
+                assert all(abs(code - nominal) <= 32 for code in reference[channel])
+                if nominal == 0:
+                    assert all(code == 0 for code in reference[channel])
+                error = max(abs(frame[channel] - expected) for frame, expected in zip(pcm, reference[channel]))
+                assert error <= 2, {'channel': channel, 'max_pcm_error': error,
+                    'actual_range': (min(frame[channel] for frame in pcm), max(frame[channel] for frame in pcm)),
+                    'reference_range': (min(reference[channel]), max(reference[channel]))}
 
         def drag_slider(target, selector, fraction, wait=True):
             control = target.locator(selector)
@@ -157,7 +184,7 @@ def check_bridge_stem_controls(browser, origin):
         expect(peer.locator('#connection-state')).to_have_text('Standalone')
         expect(peer.locator('#media-controls')).to_be_hidden()
         peer.locator('#connect').click()
-        expect(peer.locator('#connection-state')).to_have_text('Bridge connected')
+        expect_bridge_connected(page, peer, page_errors=errors)
         expect(peer.locator('#media-track-0-name')).to_have_text(fixture['assets'][0]['name'])
         expect(peer.locator('#media-track-0-gain')).to_be_enabled()
         for control in ['save-project', 'export-wav', 'detach']:
@@ -306,7 +333,7 @@ def check_bridge_stem_controls(browser, origin):
         expect(peer.locator('#media-track-0-gain')).to_be_disabled()
         expect(peer.locator('#detach')).to_be_disabled()
         peer.locator('#connect').click()
-        expect(peer.locator('#connection-state')).to_have_text('Bridge connected')
+        expect_bridge_connected(page, peer, page_errors=errors)
         expect(peer.locator('#media-track-0-gain')).to_be_enabled()
         expect(peer.locator('#media-track-0-gain')).to_have_value('0.2')
         page.locator('#detach-mix').click()
@@ -340,7 +367,10 @@ def check_bridge_stem_controls(browser, origin):
         # An older v2 host can declare attached media without the optional
         # control metadata. The newer client must expose no fabricated controls.
         old_host = context.new_page()
-        old_host.goto(origin + '/', wait_until='domcontentloaded')
+        # Root redirects to Bridge; use a stable same-origin document that
+        # does not acquire a session or start another workspace owner.
+        old_host.goto(origin + '/export/', wait_until='domcontentloaded')
+        expect(old_host.locator('h1')).to_have_text('Export audio')
         assert old_host.evaluate("""async () => {
             const {SessionHost} = await import('/src/core/session.js');
             const {createProject} = await import('/src/core/project.js');
@@ -354,7 +384,7 @@ def check_bridge_stem_controls(browser, origin):
         old_peer.goto(origin + '/mixer/?session=stem-old-host', wait_until='domcontentloaded')
         expect(old_peer.locator('#connection-state')).to_have_text('Standalone')
         old_peer.locator('#connect').click()
-        expect(old_peer.locator('#connection-state')).to_have_text('Bridge connected')
+        expect_bridge_connected(old_host, old_peer, page_errors=errors)
         expect(old_peer.locator('#media-controls-status')).to_contain_text('unavailable from this Bridge')
         expect(old_peer.locator('.media-controls-body')).to_be_hidden()
         for control in ['save-project', 'export-wav', 'detach']:

@@ -18,7 +18,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from workstation_checks import check_workstation_files
 from media_loop_checks import check_media_loop_engine
-from bridge_loop_checks import check_bridge_media_loop
+from bridge_loop_checks import check_bridge_media_loop, expect_bridge_connected
 from bridge_stem_checks import check_bridge_stem_controls
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -58,7 +58,7 @@ def check_attachment(browser, origin):
         mixer.locator('#project-name').press('Tab')
         expect(mixer.locator('#revision')).to_have_text('1')
         mixer.locator('#connect').click()
-        expect(mixer.locator('#connection-state')).to_have_text('Bridge connected', timeout=15000)
+        expect_bridge_connected(bridge, mixer, timeout=15000)
         expect(mixer.locator('#project-name')).to_have_value(bridge_name)
         mixer.locator('#project-name').fill('Connected fixture')
         mixer.locator('#project-name').press('Tab')
