@@ -935,6 +935,74 @@ def check_editor_recovery(browser, origin):
         denied.close()
 
 
+def check_recorder_preview_interruption(browser, origin):
+    """Native audition interruption with a long synthetic saved take, not hardware."""
+    context=browser.new_context(accept_downloads=True)
+    try:
+        page=context.new_page()
+        page.add_init_script("""(() => {
+          const C=globalThis.AudioContext||globalThis.webkitAudioContext;
+          const create=C.prototype.createBufferSource;
+          window.previewProbe=[];
+          C.prototype.createBufferSource=function(...args){
+            const source=create.apply(this,args);
+            window.previewProbe.push({context:this,source});
+            return source;
+          };
+        })()""")
+        page.goto(origin+'/recorder/',wait_until='domcontentloaded')
+        expect(page.locator('#rec-state')).to_contain_text('Ready.')
+        digest=page.evaluate("""async () => {
+          const {RecorderRecoveryStore}=await import('/src/core/recorder-recovery.js');
+          const {RecorderTake}=await import('/src/core/recorder-take.js');
+          const store=new RecorderRecoveryStore(), before=await store.read();
+          const take=new RecorderTake(8000);
+          for(let i=0;i<80;i++)take.append([new Float32Array(2000).fill(.125)]);
+          const wav=await take.finish().wav.arrayBuffer();
+          await store.save(wav,before.token);await store.close();
+          return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',wav)),
+            b=>b.toString(16).padStart(2,'0')).join('');
+        }""")
+        page.reload(wait_until='domcontentloaded')
+        expect(page.locator('#rec-recovery')).to_contain_text('Recovered last locally saved take.')
+        expect(page.locator('#rec-take')).to_contain_text('160000 frames')
+        page.locator('#rec-play').click()
+        expect(page.locator('#rec-feedback')).to_have_text('Auditioning last take.')
+        assert page.evaluate('window.previewProbe.length===1 && window.previewProbe[0].context.state==="running"')
+        page.evaluate("""async () => {
+          window.oldPreview=window.previewProbe[0];
+          window.oldHandler=window.oldPreview.context.onstatechange;
+          await window.oldPreview.context.suspend();
+        }""")
+        page.wait_for_function('window.oldPreview.context.state==="closed"',timeout=10000)
+        expect(page.locator('#rec-pause')).to_be_disabled()
+        expect(page.locator('#rec-feedback')).to_contain_text('Audio preview interrupted.')
+        assert page.evaluate("""async () => {
+          const {context,source}=window.oldPreview;
+          return context.onstatechange===null && source.onended===null &&
+            await context.resume().then(()=>false,()=>true);
+        }""")
+        page.locator('#rec-play').click()
+        expect(page.locator('#rec-feedback')).to_have_text('Auditioning last take.')
+        assert page.evaluate("""() => {
+          const next=window.previewProbe[1];
+          window.oldHandler();
+          return window.previewProbe.length===2 && next.context!==window.oldPreview.context &&
+            next.source!==window.oldPreview.source && next.context.state==='running';
+        }""")
+        expect(page.locator('#rec-pause')).to_be_enabled()
+        page.locator('#rec-pause').click()
+        page.wait_for_function('window.previewProbe[1].context.state==="closed"',timeout=10000)
+        expect(page.locator('#rec-pause')).to_be_disabled()
+        with page.expect_download() as downloaded:
+            page.locator('#rec-save').click()
+        import hashlib
+        assert hashlib.sha256(downloaded.value.path().read_bytes()).hexdigest()==digest
+        print('Recorder native audition interruption, explicit restart, stale callback isolation and exact retained WAV: passed',flush=True)
+    finally:
+        context.close()
+
+
 def check_recorder(browser, origin):
     """Native AudioWorklet graph using synthetic MediaStream input, not physical microphone."""
     context=browser.new_context(accept_downloads=True)
@@ -2807,6 +2875,7 @@ def run(browser_name):
                 check_editor_recovery(browser, origin)
                 check_editor_effects(browser, origin)
                 check_recorder(browser, origin)
+                check_recorder_preview_interruption(browser, origin)
                 check_arranger(browser, origin)
                 # Separate deliberate failure injection from genuine native IDB tests.
                 denied = browser.new_context()

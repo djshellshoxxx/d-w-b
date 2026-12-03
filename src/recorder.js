@@ -233,7 +233,7 @@ async function start(){
 function stopPreview(){
   previewGeneration++; const c=preview,source=previewSource;preview=null;previewSource=null;
   if(source){source.onended=null;try{source.stop();}catch{}source.disconnect();}
-  c?.close().catch(()=>{});controls();
+  if(c){c.onstatechange=null;c.close().catch(()=>{});}controls();
 }
 async function play(){
   if(active||!last)return;stopPreview();
@@ -245,7 +245,13 @@ async function play(){
     take.channels.forEach((x,i)=>buffer.copyToChannel(x,i));
     const source=previewSource=c.createBufferSource();source.buffer=buffer;
     source.connect(c.destination);source.onended=()=>{if(token===previewGeneration)stopPreview();};
+    const checkPreviewContext=()=>{
+      if(token!==previewGeneration||preview!==c||c.state==='running')return;
+      stopPreview();feedback('Audio preview interrupted. Press Play again when the device is available.');
+    };
+    c.onstatechange=checkPreviewContext;
     source.start();feedback('Auditioning last take.');
+    checkPreviewContext();
   }catch(e){if(token===previewGeneration){stopPreview();feedback(e.message);}}
 }
 $('devices').onclick=devices;$('start').onclick=start;$('stop').onclick=()=>stopCapture();
