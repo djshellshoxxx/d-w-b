@@ -13,8 +13,8 @@
 
 1. In [Imported audio mixer](https://djshellshoxxx.github.io/d-w-b/mixer/?media=1), choose **Import WAV files**. Import same-rate PCM16 stems. Set per-track gain, pan, mute and solo, then check the master level during **Play preview**. **Undo** and **Redo** can recover recent edits and track removals during this session.
 2. Choose **Save portable mix** to create a `.daewaeb-mix`. In Bridge, choose **Save checkpoint**. If **Migrate recovery** appears, review the current checkpoints and confirm migration. This enables checkpoints that can hold composition and media together.
-3. Turn **Loop** off, choose **Attach mix…**, and select the mix. Press **Play** for one pass of composition and stems. To change the stem balance, edit the mix in Imported audio mixer, save it, then load the revised mix into Bridge.
-4. Use **Save bundle** for an editable `.daewaeb-bridge` with media or **Export mix WAV** for the combined audio. **Detach mix** removes it from the composition and can be undone. Use **Open bundle** to resume from a saved bundle.
+3. Choose **Attach mix…** and select the mix. With **Loop** off, **Play** runs the complete composition and stems once. With Loop on, it repeats the region set under **Advanced control → Loop region**; connected Piano Roll and Mixer can also toggle Loop. Media keeps its original speed, and short stems leave silence through the loop end. Changing tempo with attached media stops playback at zero. To change the stem balance, edit the mix in Imported audio mixer, save it, then load the revised mix into Bridge.
+4. Use **Save bundle** for an editable `.daewaeb-bridge` with the complete media and loop settings. **Export mix WAV** always renders the full composition and attached audio once, including audio outside the loop region. **Detach mix** removes the audio and can be undone. **Open bundle** and local recovery restore the saved settings with playback stopped.
 
 ## Capture, trim and sequence a take
 

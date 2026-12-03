@@ -29,8 +29,7 @@ function availability() {
   for (const id of ['save', 'export-wav']) $(id).disabled = !ready || !controller?.writable || pending.has($(id));
   const attached = controller?.hasAttachedMix;
   $('save').disabled ||= Boolean(attached);
-  $('loop').disabled ||= Boolean(attached);
-  $('attach-mix').disabled ||= controller?.store !== controller?.combinedStore || controller?.project.transport.loop;
+  $('attach-mix').disabled ||= controller?.store !== controller?.combinedStore;
   $('detach-mix').disabled ||= !attached;
   $('claim').disabled = !ready || controller?.migrating || pending.has($('claim'));
   $('render-bundle').disabled = !ready || pending.has($('render-bundle'));
@@ -133,9 +132,11 @@ function renderProject() {
   pressed($('loop'), project.transport.loop); pressed($('metronome'), project.transport.metronome);
   text('master-value', percent(project.master.gain)); text('save-status', controller.saveStatus);
   text('autosave-label', project.settings.autosave ? 'Autosave on' : 'Autosave off');
-  text('mix-status', controller.hasAttachedMix ? 'Mix attached · Save bundle includes audio.' :
+  text('mix-status', controller.hasAttachedMix ?
+    `Mix attached · ${project.transport.loop ? 'Loop region repeats at original audio speed' : 'Single-pass playback'}. Save bundle includes audio. WAV export plays the complete mix once.` :
     controller.store !== controller.combinedStore ? 'To attach a mixer file, save a checkpoint and choose Migrate recovery.' :
-    project.transport.loop ? 'Disable Loop to attach a mixer file.' : 'Choose a .daewaeb-mix file from the imported-audio mixer.');
+    'Choose a .daewaeb-mix file from the imported-audio mixer.');
+  $('export-wav').title = 'Export the complete composition and audio once, including audio outside the loop region.';
   snapshot('latest', controller.snapshots.latest); snapshot('previous', controller.snapshots.previous);
   for (const track of project.tracks) {
     const view = trackView(track); view.name.textContent = track.name;

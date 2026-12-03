@@ -46,7 +46,8 @@ class Node extends EventTarget {
   starts = [];
   stops = [];
   connect() {}
-  disconnect() {}
+  disconnected = false;
+  disconnect() { this.disconnected = true; }
   offsets = [];
   start(time, offset) { this.starts.push(time); this.offsets.push(offset); }
   stop(time) { this.stops.push(time); }
@@ -67,7 +68,10 @@ class FakeContext extends EventTarget {
   createBiquadFilter() { return new Node(); }
   createOscillator() { const source = new Node(); this.sources.push(source); return source; }
   createBufferSource() { return this.createOscillator(); }
-  createBuffer(_channels, length) { return { getChannelData: () => new Float32Array(length) }; }
+  createBuffer(channels, length, sampleRate) {
+    const data = Array.from({length: channels}, () => new Float32Array(length));
+    return {length, sampleRate, getChannelData: channel => data[channel]};
+  }
   async resume() { this.state = 'running'; }
   async close() { this.state = 'closed'; }
 }
@@ -312,7 +316,7 @@ test('one-pass media extends live transport, resumes at original PCM seconds and
   } finally { await engine.close(); globalThis.AudioContext = previous; }
 });
 
-test('live media rejects loop and malformed replacements atomically and stops on tempo changes', async () => {
+test('live media rejects malformed replacements atomically and stops on tempo changes', async () => {
   const previous = globalThis.AudioContext;
   globalThis.AudioContext = FakeContext;
   const engine = new AudioEngine();
@@ -325,7 +329,7 @@ test('live media rejects loop and malformed replacements atomically and stops on
     new Uint8Array(bytes).fill(0);
     await engine.start();
     const prior = engine.project;
-    assert.throws(() => engine.setProject({...project,transport:{...project.transport,loop:true}}), /Disable loop/);
+    assert.throws(() => engine.setProject({...project,transport:{...project.transport,loop:true,loopStart:4,loopEnd:2}}), /Loop end must be after loop start/);
     assert.throws(() => engine.setProject(project, bytes), /media mix/);
     assert.equal(engine.project, prior);
     assert.equal(engine.getStats().playing, true);
@@ -342,3 +346,194 @@ test('live media rejects loop and malformed replacements atomically and stops on
     assert.equal(engine.context.sources[1].stops.at(-1), 0.5);
   } finally { await engine.close(); globalThis.AudioContext = previous; }
 });
+
+test('looped media pads short audio to the musical loop while preserving the original mix', async () => {
+  const previous = globalThis.AudioContext;
+  globalThis.AudioContext = FakeContext;
+  const engine = new AudioEngine();
+  try {
+    const project = createProject();
+    project.notes = []; project.drums = [];
+    project.transport.metronome = false;
+    project.transport.loopStart = 0.25; project.transport.loopEnd = 1.75;
+    project.transport.bpm = 137;
+    engine.setProject(project, await bridgeMediaFixture());
+    const original = [0, 1].map(channel => Array.from(engine._media.getChannelData(channel)));
+    await engine.start();
+    const source = engine.context.sources[0];
+    assert.equal(source.loop, true);
+    assert.equal(source.loopStart, 0.25 * 60 / 137);
+    assert.equal(source.loopEnd, 1.75 * 60 / 137);
+    assert.equal(source.offsets[0], source.loopStart);
+    assert.equal(source.buffer.length, Math.ceil(source.loopEnd * 8000));
+    for (const channel of [0, 1]) {
+      assert.deepEqual(Array.from(source.buffer.getChannelData(channel).slice(0, 2)), original[channel]);
+      assert.ok(source.buffer.getChannelData(channel).slice(2).every(sample => sample === 0));
+      assert.deepEqual(Array.from(engine._media.getChannelData(channel)), original[channel]);
+    }
+    assert.equal(engine._media.length, 2, 'padding must not extend the owned original mix');
+    engine.context.currentTime = 30; engine._tick();
+    assert.equal(engine.getStats().playing, true);
+    assert.equal(engine._voices.size, 1, 'a looping source must not expire after one pass');
+    assert.equal(engine.context.sources.length, 1, 'native looping must not schedule a source per cycle');
+    assert.equal(engine.getStats().activeVoices, 1);
+  } finally { await engine.close(); globalThis.AudioContext = previous; }
+});
+
+test('media loop seek, pause, bounds and toggle replace only the active source and retain one-pass playback', async () => {
+  const previous = globalThis.AudioContext;
+  globalThis.AudioContext = FakeContext;
+  const engine = new AudioEngine();
+  try {
+    const project = createProject();
+    project.notes = []; project.drums = []; project.transport.metronome = false;
+    project.transport.loopStart = 2; project.transport.loopEnd = 4;
+    engine.setProject(project, await longMediaFixture());
+    await engine.start();
+    const ctx = engine.context;
+    const first = ctx.sources[0], buffer = first.buffer;
+    assert.equal(first.loopStart, 1); assert.equal(first.loopEnd, 2);
+    assert.equal(first.offsets[0], 1);
+    assert.equal(buffer.length, 48000, 'long audio is not cropped to the loop');
+    ctx.currentTime = 0.4;
+    engine.seek(3);
+    assert.equal(first.stops.at(-1), 0.4);
+    assert.equal(first.disconnected, true);
+    assert.equal(ctx.sources[1].offsets[0], 1.5);
+    assert.equal(ctx.sources[1].buffer, buffer);
+    assert.equal(engine._voices.size, 1);
+    ctx.currentTime = 0.675;
+    engine.pause();
+    assert.ok(Math.abs(engine.getStats().beat - 3.5) < 1e-8);
+    assert.equal(ctx.sources[1].stops.at(-1), 0.675);
+    await engine.start();
+    assert.ok(Math.abs(ctx.sources[2].offsets[0] - 1.75) < 1e-8);
+    const changed = {...project, transport: {...project.transport, loopStart: 4, loopEnd: 6}};
+    engine.setProject(changed);
+    assert.equal(ctx.sources[2].stops.at(-1), 0.675);
+    assert.equal(ctx.sources[3].offsets[0], 2, 'position outside new loop starts at its beginning');
+    assert.equal(ctx.sources[3].loopStart, 2); assert.equal(ctx.sources[3].loopEnd, 3);
+    engine.setProject({...changed, transport: {...changed.transport, loop: false}});
+    assert.equal(ctx.sources[3].stops.at(-1), 0.675);
+    assert.equal(ctx.sources[4].loop, false);
+    assert.equal(ctx.sources[4].offsets[0], 2);
+    assert.equal(ctx.sources[4].buffer, buffer);
+    assert.equal(engine._voices.size, 1);
+    ctx.currentTime = 4.8; engine._tick();
+    assert.equal(engine.getStats().playing, false);
+    assert.equal(engine.getStats().beat, 12);
+  } finally { await engine.close(); globalThis.AudioContext = previous; }
+});
+
+test('media loop padding cache follows bounds and tempo, and interruption or detach cancels it', async () => {
+  const previous = globalThis.AudioContext;
+  globalThis.AudioContext = FakeContext;
+  const engine = new AudioEngine();
+  try {
+    const project = createProject();
+    project.notes = []; project.drums = []; project.transport.metronome = false;
+    project.transport.loopEnd = 1;
+    engine.setProject(project, await bridgeMediaFixture());
+    await engine.start();
+    const ctx = engine.context;
+    assert.equal(ctx.sources[0].buffer.length, 4000);
+    engine.setProject({...project, name: 'Same audio buffer'});
+    assert.equal(ctx.sources.length, 1, 'a non-timing edit does not reschedule media');
+    const longer = {...project, transport: {...project.transport, loopEnd: 2}};
+    const allocate = ctx.createBuffer;
+    ctx.createBuffer = () => { throw new Error('Injected audio allocation failure'); };
+    assert.throws(() => engine.setProject(longer), /allocation failure/);
+    assert.equal(engine.project.transport.loopEnd, 1);
+    assert.equal(engine.getStats().playing, true);
+    assert.equal(ctx.sources.length, 1);
+    assert.equal(ctx.sources[0].stops.length, 0, 'failed padding allocation preserves active playback');
+    ctx.createBuffer = allocate;
+    engine.setProject(longer);
+    assert.equal(ctx.sources[1].buffer.length, 8000);
+    assert.equal(ctx.sources[0].stops.length, 1);
+    const slower = {...longer, transport: {...longer.transport, bpm: 60}};
+    engine.setProject(slower);
+    assert.equal(engine.getStats().playing, false);
+    assert.equal(engine.getStats().beat, 0);
+    assert.equal(ctx.sources[1].stops.length, 1);
+    await engine.start();
+    assert.equal(ctx.sources[2].buffer.length, 16000);
+    ctx.currentTime = 0.5;
+    ctx.state = 'suspended'; ctx.dispatchEvent(new Event('statechange'));
+    assert.equal(ctx.sources[2].stops.at(-1), 0.5);
+    assert.equal(engine._voices.size, 0);
+    assert.equal(engine.getStats().playing, false);
+    ctx.state = 'running'; ctx.dispatchEvent(new Event('statechange'));
+    assert.equal(engine.getStats().playing, false);
+    await engine.start();
+    engine.setProject(slower, null);
+    assert.equal(ctx.sources[3].stops.at(-1), 0.5);
+    assert.equal(engine._voices.size, 0);
+    assert.equal(engine.hasMedia, false);
+    assert.equal(engine._mediaBuffer, null);
+  } finally { await engine.close(); globalThis.AudioContext = previous; }
+});
+
+for (const boundary of ['source creation', 'source start']) {
+  test(`loop replacement failure at ${boundary} restores the prior state stopped and allows retry`, async () => {
+    const previous = globalThis.AudioContext;
+    globalThis.AudioContext = FakeContext;
+    const engine = new AudioEngine();
+    try {
+      const project = createProject();
+      project.notes = []; project.drums = []; project.master.gain = 0.6;
+      project.transport.metronome = false; project.transport.loopEnd = 1;
+      engine.setProject(project, await bridgeMediaFixture());
+      await engine.start();
+      const ctx = engine.context;
+      ctx.currentTime = 0.15;
+      const prior = {project:engine.project, media:engine._media, buffer:engine._mediaBuffer,
+        position:engine.getStats().beat, source:ctx.sources[0]};
+      const states = [];
+      engine.addEventListener('statechange', event => states.push({
+        project:engine.project, media:engine._media, buffer:engine._mediaBuffer,
+        playing:event.detail.playing, beat:event.detail.beat, voices:engine._voices.size,
+      }));
+      const create = ctx.createBufferSource;
+      const failure = new Error('Injected ' + boundary + ' failure');
+      ctx.createBufferSource = function () {
+        if (boundary === 'source creation') throw failure;
+        const source = create.call(this);
+        source.start = () => { throw failure; };
+        return source;
+      };
+      const next = {...project, master:{gain:0.3},
+        transport:{...project.transport,loopStart:1.25,loopEnd:2}};
+      assert.throws(() => engine.setProject(next), error => error === failure);
+      assert.equal(engine.project, prior.project);
+      assert.equal(engine._media, prior.media);
+      assert.equal(engine._mediaBuffer, prior.buffer);
+      assert.equal(engine.getStats().playing, false);
+      assert.equal(engine.getStats().beat, prior.position);
+      assert.equal(engine._voices.size, 0);
+      assert.equal(engine._midiQueue.length, 0);
+      assert.equal(prior.source.stops.at(-1), 0.15);
+      assert.ok(ctx.sources.every(source => source.disconnected), 'failed and replaced sources must be disconnected');
+      assert.equal(engine.graph.master.gain.value, project.master.gain);
+      assert.deepEqual(states, [{project:prior.project,media:prior.media,buffer:prior.buffer,
+        playing:false,beat:prior.position,voices:0}], 'observers receive the restored stopped state');
+
+      ctx.createBufferSource = create;
+      await engine.start();
+      assert.equal(engine.project, prior.project, 'the prior loop remains playable after failure');
+      const restarted = ctx.sources.at(-1);
+      assert.equal(restarted.buffer, prior.buffer);
+      engine.setProject(next);
+      assert.equal(engine.project.transport.loopStart, 1.25);
+      assert.equal(engine.project.transport.loopEnd, 2);
+      assert.equal(engine.getStats().playing, true);
+      assert.equal(engine.getStats().beat, 1.25);
+      assert.equal(engine._voices.size, 1);
+      assert.equal(ctx.sources.at(-1).buffer.length, 8000);
+      assert.equal(restarted.disconnected, true);
+      assert.equal(engine.graph.master.gain.value, 0.3);
+      assert.equal(states.at(-1).project, engine.project);
+      assert.equal(states.at(-1).playing, true);
+    } finally { await engine.close(); globalThis.AudioContext = previous; }
+  });
+}

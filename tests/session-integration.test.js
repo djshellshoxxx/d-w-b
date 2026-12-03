@@ -4,6 +4,7 @@ import { SessionHost, SessionClient } from '../src/core/session.js';
 import { BridgeController } from '../src/core/bridge-controller.js';
 import { ToolController } from '../src/core/tool-controller.js';
 import { createProject, applyCommand } from '../src/core/project.js';
+import { bridgeMediaFixture } from './bridge-media-fixture.js';
 
 // Real BroadcastChannel messages in Node, with only the browser lock and
 // recovery boundaries substituted. Native Web Locks/IndexedDB remain browser tests.
@@ -97,6 +98,67 @@ test('standalone checkpoint, Bridge edit, disconnect, and stopped detach over Br
 
 
 // Control the recovery boundary explicitly: no sleeps or fake success signals.
+test('looped combined recovery claims stopped ownership and accepts peer loop edits without transferring audio', async () => {
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const oldDocument = globalThis.document, oldLocation = globalThis.location;
+  globalThis.document = new EventTarget();
+  globalThis.location = {search:''};
+  Object.defineProperty(globalThis, 'navigator', {configurable:true, value:{
+    locks:{request:async (_name, _options, callback) => callback({name:'test lock'})},
+  }});
+  const bridge = new BridgeController('loop-recovery-' + crypto.randomUUID());
+  const tool = new ToolController('mixer');
+  const project = createProject(), mediaBytes = await bridgeMediaFixture();
+  const previous = {...project,transport:{...project.transport,loop:false}};
+  const pair = {token:'a'.repeat(32),latest:{project,mediaBytes,savedAt:null},
+    previous:{project:previous,mediaBytes:mediaBytes.slice(0),savedAt:null}};
+  bridge.combinedStore.read = async () => structuredClone(pair);
+  bridge.legacyStore.read = async () => assert.fail('Existing combined media must not consult legacy recovery');
+  bridge.queueSave = () => {};
+  tool.checkpoint = async () => {};
+  try {
+    assert.equal(await bridge.claim(), true);
+    assert.equal(bridge.store, bridge.combinedStore);
+    assert.equal(bridge.recoveryBaselineKnown, true);
+    assert.equal(bridge.getStats().playing, false);
+    assert.equal(bridge.engine.context, null);
+    assert.equal(bridge.hasAttachedMix, true);
+    assert.equal(bridge.undoDepth, 0);
+    assert.deepEqual(bridge.snapshots, pair);
+    assert.deepEqual(bridge.captureCheckpoint(bridge.combinedStore), {project,mediaBytes});
+    await tool.connect(bridge.session);
+    assert.equal(tool.mode, 'connected');
+    assert.equal(tool.project.transport.loop, true);
+    assert.equal(tool.hasAttachedMix, true);
+    assert.equal(tool.engine._closed, true);
+    await tool.dispatch({type:'transport.set',values:{loop:false}});
+    assert.equal(bridge.project.transport.loop, false);
+    assert.equal(tool.project.transport.loop, false);
+    await tool.dispatch({type:'transport.set',values:{loop:true,loopStart:1,loopEnd:3}});
+    assert.equal(bridge.project.transport.loop, true);
+    assert.deepEqual(tool.project, bridge.project);
+    assert.equal(bridge.undoDepth, 2);
+    assert.deepEqual(bridge.captureCheckpoint(bridge.combinedStore).mediaBytes, mediaBytes);
+    const snapshot = bridge.capturePeerSnapshot();
+    assert.equal(snapshot.mediaAttached, true);
+    assert.equal(Object.hasOwn(snapshot, 'mediaBytes'), false);
+    assert.equal(Object.hasOwn(tool.project, 'mediaBytes'), false);
+    await assert.rejects(tool.save(), /attached audio/);
+    await assert.rejects(tool.detach(), /attached audio/);
+    await bridge.undo();
+    assert.equal(bridge.project.transport.loop, false);
+    assert.deepEqual(bridge.captureCheckpoint(bridge.combinedStore).mediaBytes, mediaBytes);
+    assert.equal(bridge.getStats().playing, false);
+  } finally {
+    tool.close();
+    bridge.close();
+    await bridge._recoveryClose;
+    if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator); else delete globalThis.navigator;
+    if (oldDocument === undefined) delete globalThis.document; else globalThis.document = oldDocument;
+    if (oldLocation === undefined) delete globalThis.location; else globalThis.location = oldLocation;
+  }
+});
+
 test('Bridge claim withholds peer handshake and writes until locked recovery completes', async () => {
   const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   const oldDocument = globalThis.document;
