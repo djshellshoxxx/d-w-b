@@ -112,7 +112,15 @@ def verify_fixture(path, offset_frames=0, min_isolation_db=20.0):
         # Interior 0.8 s, away from the fixture's fades; matched silence window.
         start = RATE*(6+15*c)//10; end = start+RATE*8//10
         signal = rms(c,start,end); leakage = rms(1-c,start,end)
-        silence = max(rms(c,0,RATE//4),rms(c,7*RATE//2,4*RATE))
+        # Check all expected quiet regions, including the gap between tones.
+        # Leave 100 ms around each tone for fades and small alignment errors;
+        # short windows avoid diluting a transient across seconds of silence.
+        quiet_ranges = ((0, RATE*(4+15*c)//10),
+                        (RATE*(16+15*c)//10, RATE*DURATION))
+        window = RATE//10
+        silence = max(rms(c, a, min(a+window, end))
+                      for start, end in quiet_ranges
+                      for a in range(start, end, window))
         fundamental = tone(c,start,end,hz)
         other = tone(c,start,end,880 if c==0 else 440)
         required = 10**(min_isolation_db/20)
@@ -156,6 +164,14 @@ def fixture_test():
         clipped_result = verify_fixture(clipped)
         assert not clipped_result['pass']
         assert all(not row['checks']['no_full_scale_samples'] for row in clipped_result['channels'])
+        # Noise between the two tone windows previously escaped the silence check.
+        noisy = left[:]
+        for i in range(165*RATE//100, 185*RATE//100):
+            noisy[i] = 6000 if i % 2 else -6000
+        noise_result = verify_fixture(write('inter-tone-noise.wav', noisy, right))
+        assert not noise_result['pass']
+        assert not noise_result['channels'][0]['checks']['quiet_intervals']
+        assert noise_result['channels'][0]['checks']['expected_tone']
         assert verify_fixture(write('polarity.wav',[-v for v in left],[-v for v in right]))['pass']
         delayed=write('delay.wav',left,right,24000)
         assert verify_fixture(delayed,24000)['pass']
@@ -164,7 +180,7 @@ def fixture_test():
             try: verify_fixture(original,bad)
             except ValueError: pass
             else: raise AssertionError('Invalid offset accepted')
-        return {'fixture_tests':'passed','cases':['correct mapping','swapped channels rejected','25% leakage rejected','silence rejected','full-scale clipping rejected','polarity inversion accepted','known delay with explicit offset accepted','wrong offset rejected','negative offset rejected','out-of-range offset rejected']}
+        return {'fixture_tests':'passed','cases':['correct mapping','swapped channels rejected','25% leakage rejected','silence rejected','full-scale clipping rejected','inter-tone noise rejected','polarity inversion accepted','known delay with explicit offset accepted','wrong offset rejected','negative offset rejected','out-of-range offset rejected']}
 
 def self_test():
     with tempfile.TemporaryDirectory() as d:
