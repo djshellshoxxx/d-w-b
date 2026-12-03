@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Offline, dependency-free PCM16 fixture and inspection tool for DAW Web.
+Only synthetic audio is generated; no microphone, network or hardware access.
+"""
+import argparse
+import array
+import hashlib
+import json
+import math
+from pathlib import Path
+import sys
+import tempfile
+import wave
+
+RATE = 48000
+DURATION = 4
+
+def pcm_bytes(values):
+    out = array.array('h', values)
+    if sys.byteorder != 'little':
+        out.byteswap()
+    return out.tobytes()
+
+def fixture(path, channels):
+    # Distinct channel tones separated by quiet intervals; conservative peak -12 dBFS.
+    def samples():
+        for i in range(RATE * DURATION):
+            t = i / RATE
+            for c in range(channels):
+                start = 0.5 + c * 1.5
+                local = t - start
+                if 0 <= local < 1:
+                    envelope = min(1, local / .01, (1-local) / .01)
+                    yield round(8192 * envelope * math.sin(2 * math.pi * (440 if c == 0 else 880) * local))
+                else:
+                    yield 0
+    with Path(path).open('xb') as stream:
+        with wave.open(stream, 'wb') as w:
+            w.setparams((channels, 2, RATE, 0, 'NONE', 'not compressed'))
+            w.writeframes(pcm_bytes(samples()))
+
+def hash_file(path):
+    digest = hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def inspect(path):
+    p = Path(path)
+    with wave.open(str(p), 'rb') as w:
+        n, rate, frames, width = w.getnchannels(), w.getframerate(), w.getnframes(), w.getsampwidth()
+        if width != 2 or n not in (1, 2) or w.getcomptype() != 'NONE':
+            raise ValueError('Expected mono/stereo uncompressed PCM16 WAV')
+        if not 8000 <= rate <= 48000 or not 0 < frames <= rate * 60:
+            raise ValueError('Outside DAW Web supported recording bounds (8–48 kHz, 60 s)')
+        values = array.array('h'); values.frombytes(w.readframes(frames))
+        if sys.byteorder != 'little': values.byteswap()
+        if len(values) != n * frames:
+            raise ValueError('Truncated WAV payload')
+    metrics = []
+    for c in range(n):
+        x = values[c::n]
+        peak = max(abs(v) for v in x)
+        rms = math.sqrt(sum(v*v for v in x) / frames)
+        metrics.append({'channel': c+1, 'peak_dbfs': round(20*math.log10(peak/32768), 3) if peak else None,
+                        'rms_dbfs': round(20*math.log10(rms/32768), 3) if rms else None,
+                        'dc_normalized': round(sum(x)/(frames*32768), 8),
+                        'full_scale_samples': sum(v in (-32768,32767) for v in x),
+                        'nonzero_samples': sum(v != 0 for v in x)})
+    return {'file': str(p), 'sha256': hash_file(p), 'channels': n,
+            'sample_rate_hz': rate, 'frames': frames, 'seconds': frames/rate, 'channel_metrics': metrics}
+
+def generate(directory):
+    root = Path(directory); root.mkdir(parents=True, exist_ok=True)
+    paths = [root/'daw-mono-48k.wav', root/'daw-stereo-48k.wav']
+    # Refuse to overwrite user files.
+    if any(p.exists() or p.is_symlink() for p in paths): raise FileExistsError('Fixture output already exists; choose a new directory')
+    for p, n in zip(paths, (1,2)): fixture(p,n)
+    return [inspect(p) for p in paths]
+
+def verify_fixture(path, offset_frames=0, min_isolation_db=20.0):
+    """Measure known stereo fixture windows, not a physical device latency test."""
+    if not isinstance(offset_frames, int) or offset_frames < 0:
+        raise ValueError('Offset must be a nonnegative integer frame count')
+    if not math.isfinite(min_isolation_db) or not 0 <= min_isolation_db <= 100:
+        raise ValueError('Isolation threshold must be within 0–100 dB')
+    with wave.open(str(path), 'rb') as w:
+        if (w.getnchannels(), w.getsampwidth(), w.getframerate(), w.getcomptype()) != (2, 2, RATE, 'NONE'):
+            raise ValueError('Expected stereo PCM16 at 48 kHz; resampling is not supported by this check')
+        if not offset_frames + RATE*DURATION <= w.getnframes() <= RATE*60:
+            raise ValueError('Recording does not contain the complete four-second fixture at this offset')
+        w.setpos(offset_frames)
+        values = array.array('h'); values.frombytes(w.readframes(RATE*DURATION))
+        if sys.byteorder != 'little': values.byteswap()
+        if len(values) != 2*RATE*DURATION: raise ValueError('Truncated WAV payload')
+    def rms(channel, start, end):
+        x = values[2*start+channel:2*end+channel:2]
+        return math.sqrt(sum(v*v for v in x)/len(x))
+    def tone(channel, start, end, hz):
+        x = values[2*start+channel:2*end+channel:2]
+        # Direct quadrature projection at the expected exact frequency; phase-independent.
+        theta = 2*math.pi*hz/RATE
+        re = sum(v*math.cos(theta*i) for i,v in enumerate(x))
+        im = sum(v*math.sin(theta*i) for i,v in enumerate(x))
+        return 2*math.hypot(re,im)/len(x)
+    def ratio(a,b):
+        return round(20*math.log10(a/b),3) if a > 0 and b > 0 else None
+    results = []
+    for c, hz in enumerate((440,880)):
+        # Interior 0.8 s, away from the fixture's fades; matched silence window.
+        start = RATE*(6+15*c)//10; end = start+RATE*8//10
+        signal = rms(c,start,end); leakage = rms(1-c,start,end)
+        silence = max(rms(c,0,RATE//4),rms(c,7*RATE//2,4*RATE))
+        fundamental = tone(c,start,end,hz)
+        other = tone(c,start,end,880 if c==0 else 440)
+        required = 10**(min_isolation_db/20)
+        full_scale = sum(v in (-32768, 32767) for v in values[c::2])
+        checks = {'signal_present':signal >= 32,
+                  'no_full_scale_samples':full_scale == 0,
+                  'channel_isolation':signal >= 32 and signal >= required*leakage,
+                  'quiet_intervals':signal >= 32 and signal >= required*silence,
+                  'expected_tone':fundamental >= 32 and fundamental >= required*other and fundamental >= signal}
+        results.append({'channel':c+1,'expected_hz':hz,'signal_rms_pcm':round(signal,3),
+                        'other_channel_rms_pcm':round(leakage,3),'quiet_rms_pcm':round(silence,3),
+                        'isolation_db':ratio(signal,leakage),'quiet_ratio_db':ratio(signal,silence),
+                        'full_scale_samples':full_scale,
+                        'expected_tone_pcm':round(fundamental,3),'other_tone_pcm':round(other,3),
+                        'checks':checks})
+    return {'file':str(path),'offset_frames':offset_frames,'minimum_isolation_db':min_isolation_db,
+            'pass':all(all(x['checks'].values()) for x in results),'channels':results,
+            'note':'Null ratio means zero signal or zero denominator; see raw RMS. This is a fixture comparison, not a measured device latency.'}
+
+
+def fixture_test():
+    with tempfile.TemporaryDirectory() as d:
+        root=Path(d); original=root/'original.wav'; fixture(original,2)
+        with wave.open(str(original),'rb') as w:
+            raw=array.array('h'); raw.frombytes(w.readframes(w.getnframes()))
+        if sys.byteorder != 'little': raw.byteswap()
+        left,right=raw[::2],raw[1::2]
+        def write(name,a,b,delay=0):
+            out=root/name
+            with wave.open(str(out),'wb') as w:
+                w.setparams((2,2,RATE,0,'NONE','not compressed'))
+                w.writeframes(pcm_bytes([0]*(delay*2)))
+                w.writeframes(pcm_bytes(v for pair in zip(a,b) for v in pair))
+            return out
+        assert verify_fixture(original)['pass']
+        assert not verify_fixture(write('swap.wav',right,left))['pass']
+        assert not verify_fixture(write('leak.wav',left,[r+round(l*.25) for l,r in zip(left,right)]))['pass']
+        assert not verify_fixture(write('silent.wav',[0]*len(left),[0]*len(right)))['pass']
+        clipped = write('clipped.wav', [max(-32768,min(32767,v*5)) for v in left],
+                        [max(-32768,min(32767,v*5)) for v in right])
+        clipped_result = verify_fixture(clipped)
+        assert not clipped_result['pass']
+        assert all(not row['checks']['no_full_scale_samples'] for row in clipped_result['channels'])
+        assert verify_fixture(write('polarity.wav',[-v for v in left],[-v for v in right]))['pass']
+        delayed=write('delay.wav',left,right,24000)
+        assert verify_fixture(delayed,24000)['pass']
+        assert not verify_fixture(delayed)['pass']
+        for bad in (-1, RATE*60):
+            try: verify_fixture(original,bad)
+            except ValueError: pass
+            else: raise AssertionError('Invalid offset accepted')
+        return {'fixture_tests':'passed','cases':['correct mapping','swapped channels rejected','25% leakage rejected','silence rejected','full-scale clipping rejected','polarity inversion accepted','known delay with explicit offset accepted','wrong offset rejected','negative offset rejected','out-of-range offset rejected']}
+
+def self_test():
+    with tempfile.TemporaryDirectory() as d:
+        a = generate(Path(d)/'a'); b = generate(Path(d)/'b')
+        assert [x['sha256'] for x in a] == [x['sha256'] for x in b]
+        for n, x in enumerate(a, 1):
+            assert x['frames'] == RATE*DURATION and x['channels'] == n
+            assert all(m['full_scale_samples']==0 and m['nonzero_samples']>0 for m in x['channel_metrics'])
+        p = Path(a[1]['file']); broken = Path(d)/'truncated.wav'; broken.write_bytes(p.read_bytes()[:-4])
+        try: inspect(broken)
+        except ValueError: pass
+        else: raise AssertionError('Truncated WAV accepted')
+        try: generate(Path(d)/'a')
+        except FileExistsError: pass
+        else: raise AssertionError('Existing fixture overwritten')
+        existing = Path(a[0]['file']); prior = hash_file(existing)
+        try: fixture(existing, 1)
+        except FileExistsError: pass
+        else: raise AssertionError('Exclusive fixture creation failed')
+        assert hash_file(existing) == prior
+        return {'self_test': 'passed', 'cases': ['deterministic SHA-256', 'mono/stereo format and frames', 'non-silent unclipped channels', 'truncation rejection', 'overwrite protection', 'exclusive fixture creation'], 'fixture_sha256': [x['sha256'] for x in a]}
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__); sub=p.add_subparsers(dest='action',required=True)
+    g=sub.add_parser('generate'); g.add_argument('directory')
+    i=sub.add_parser('inspect'); i.add_argument('wav',nargs='+')
+    sub.add_parser('self-test')
+    v=sub.add_parser('verify-fixture'); v.add_argument('wav'); v.add_argument('--offset-frames',type=int,default=0); v.add_argument('--min-isolation-db',type=float,default=20.0)
+    sub.add_parser('fixture-test')
+    args=p.parse_args()
+    try:
+        if args.action=='verify-fixture': result=verify_fixture(args.wav,args.offset_frames,args.min_isolation_db)
+        elif args.action=='fixture-test': result=fixture_test()
+        else: result=generate(args.directory) if args.action=='generate' else ([inspect(x) for x in args.wav] if args.action=='inspect' else self_test())
+        print(json.dumps(result,indent=2))
+        if args.action=='verify-fixture' and not result['pass']: return 2
+    except (OSError,ValueError,wave.Error) as e:
+        p.exit(1,f'Error: {e}\n')
+if __name__=='__main__': sys.exit(main())
