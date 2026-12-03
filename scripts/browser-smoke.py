@@ -2173,8 +2173,50 @@ def check_bridge_portable_bundle(browser, origin):
         expect(peer.locator('#detach')).to_be_disabled()
         expect(peer.locator('#save-project')).to_be_disabled()
         expect(peer.locator('#export-wav')).to_be_disabled()
+        # Keep the native start path and the real playing assertion. Retain
+        # evidence if a headless audio device remains suspended, startup fails,
+        # or this short non-looping fixture finishes before the UI is observed.
+        page.evaluate("""async () => {
+            const {AudioEngine} = await import('/src/core/engine.js');
+            const start = AudioEngine.prototype.start;
+            AudioEngine.prototype.start = function (...args) {
+                AudioEngine.prototype.start = start;
+                const engine = window.bridgePlaybackEngine = this;
+                const events = window.bridgePlaybackEvents = [];
+                const record = (phase, error = null) => {
+                    const stats = engine.getStats();
+                    events.push({phase, error, at:performance.now(),
+                        contextState:engine.context?.state ?? null,
+                        currentTime:engine.context?.currentTime ?? null,
+                        playing:stats.playing, beat:stats.beat,
+                        scheduledEvents:stats.scheduledEvents});
+                    if (events.length > 32) events.shift();
+                };
+                engine.addEventListener('statechange', () => record('engine-statechange'));
+                record('start-requested');
+                const result = start.apply(this, args);
+                record('start-returned');
+                engine.context?.addEventListener('statechange', () => record('context-statechange'));
+                result.then(() => record('start-resolved'), error => record('start-rejected', error.message));
+                return result;
+            };
+        }""")
         page.locator('#play').click()
-        expect(page.locator('#play')).to_have_attribute('aria-pressed','true')
+        try:
+            expect(page.locator('#play')).to_have_attribute('aria-pressed','true')
+        except AssertionError:
+            diagnostics = page.evaluate("""() => ({
+                visibility:document.visibilityState, focused:document.hasFocus(),
+                fields:Object.fromEntries(['notice','owner-label','transport-state','engine-state',
+                    'sample-rate','active-voices','scheduled-events','late-ticks'].map(id =>
+                        [id,document.getElementById(id)?.textContent])),
+                play:{pressed:document.getElementById('play').getAttribute('aria-pressed'),
+                    disabled:document.getElementById('play').disabled},
+                stats:window.bridgePlaybackEngine?.getStats(),
+                events:window.bridgePlaybackEvents ?? []
+            })""")
+            print('Bridge native playback failure diagnostics: ' + json.dumps(diagnostics), flush=True)
+            raise
         page.locator('#stop').click()
         with page.expect_download() as backup:
             page.locator('#save-bundle').click()
