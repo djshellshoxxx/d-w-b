@@ -41,4 +41,12 @@ stops playback at zero. The portable bundle and recovery retain the loop setting
 and complete audio together. WAV export always renders the full composition and
 attached media once, with their normal tails, independently of the playback loop.
 
+**Attached stem balance.** Bridge and the connected Mixer expose each stem's
+gain, pan, mute and solo and a shared media submix level. A changed setting stops
+playback at zero and becomes one complete, undoable media edit while preserving
+the original WAV bytes. Connected tools receive control metadata without audio
+bytes. A gesture is tied to the revision and owner where it began; concurrent
+changes cancel the unfinished edit. Complete bundles, recovery and export remain
+managed from Bridge.
+
 [Source modules](https://github.com/djshellshoxxx/d-w-b/tree/main/src/core) · [Feature roadmap](https://github.com/djshellshoxxx/d-w-b/blob/main/docs/ROADMAP.md) · [Circuit Drift Labs](https://djshellshoxxx.github.io/circuitdriftlabs/)

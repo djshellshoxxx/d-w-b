@@ -3,6 +3,7 @@ import { formatPosition } from './core/project.js';
 import { safeSession } from './core/session.js';
 import { BridgeRackView } from './bridge-rack.js';
 import { bindWorkspaceLink, workspaceTarget } from './workspace-navigation.js';
+import { MediaControlsView } from './media-controls.js';
 
 const $ = id => document.getElementById(id);
 const session = safeSession(new URLSearchParams(location.search).get('session') || 'main');
@@ -14,6 +15,19 @@ const text = (id, value) => { $(id).textContent = value; };
 const pressed = (element, value) => element.setAttribute('aria-pressed', String(value));
 const percent = value => `${Math.round(value * 100)}%`;
 const panText = value => Math.abs(value) < 0.005 ? 'Centre' : `${Math.round(Math.abs(value) * 100)}% ${value < 0 ? 'L' : 'R'}`;
+
+const mediaView = new MediaControlsView($('media-controls'), {
+  read: () => ({
+    media: controller?.mediaControls ?? null,
+    attached: Boolean(controller?.hasAttachedMix),
+    revision: controller?.revision,
+    authority: controller?.host,
+    epoch: controller?.host?.epoch,
+    editable: Boolean(ready && !disposed && controller?.host?.active && controller?.writable && !controller?.migrating && !replacing),
+    reason: 'Stem controls are available on the active Bridge owner after pending recovery or file operations finish.',
+  }),
+  dispatch: command => controller.dispatch(command),
+});
 
 function notice(message, error = false) {
   text('notice', message);
@@ -45,6 +59,7 @@ function availability() {
   $('restore').disabled = !editable || !controller?.snapshots.previous || pending.has($('restore'));
   $('panic').disabled = !ready || !controller?.writable || controller?.migrating;
   for (const view of peers.values()) view.button.disabled = !editable || view.state === 'disconnected';
+  mediaView.render();
 }
 async function perform(action, button = null, exclusive = false) {
   if (!controller || disposed || (button && pending.has(button)) || (exclusive && replacing)) return;
@@ -341,6 +356,7 @@ $('freeze-midi').addEventListener('click', () => {
 
 window.addEventListener('pagehide', () => {
   disposed = true;
+  mediaView.close();
   clearInterval(timer);
   rackView.close();
   controller?.close();

@@ -5,6 +5,33 @@ Static ES modules, no production dependencies, real directory entry pages.
 
 ## Attached media and loop playback
 
+### Attached stem controls
+
+Bridge and a connected Mixer expose gain, pan, mute and solo for each attached
+stem, plus the media submix level before the composition's main Master. Solo is
+limited to the attached media submix; it does not mute the built-in instruments.
+Controls apply once when a range gesture is released or a button is activated.
+A changed control stops playback at zero. An unchanged value does not stop
+playback, consume undo/redo history or create another recovery generation.
+
+The shared view sends `media.track.set` or `media.master.set` through the existing
+controller command path. Each payload carries the `expectedRevision` captured at
+the start of the gesture, including while a connected request waits in a queue.
+Same-revision snapshots preserve the local draft. A changed revision, owner or
+connection cancels the unfinished gesture and restores authoritative controls;
+pending acknowledgement disables the stem panel. A rejected edit restores the
+current values and reports why it could not be applied.
+
+Connected snapshots may include copied control metadata (`name`, `masterGain`
+and each stem's `id`, `name`, `gain`, `pan`, `mute`, `solo`). They carry no media
+bytes. Missing metadata from an older host leaves stem editing unavailable and
+retains the incomplete-copy safeguards. Package labels are always rendered as
+literal text. Original WAV bytes remain unchanged inside the existing portable
+mix and whole-state history/recovery formats. Complete backup, export, undo and
+redo remain Bridge-owned.
+
+### Loop playback and complete export
+
 Attached media uses the composition's existing `loop`, `loopStart` and `loopEnd`
 transport fields. With Loop enabled, the selected region within the eight-beat
 sequence repeats at the media's original speed. Beat offsets map to original

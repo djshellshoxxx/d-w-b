@@ -19,6 +19,7 @@ from playwright.sync_api import expect, sync_playwright
 from workstation_checks import check_workstation_files
 from media_loop_checks import check_media_loop_engine
 from bridge_loop_checks import check_bridge_media_loop
+from bridge_stem_checks import check_bridge_stem_controls
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -2992,6 +2993,7 @@ def run(browser_name):
                 print('Bridge stale project read rejection and portable load: passed', flush=True)
                 check_bridge_portable_bundle(browser, origin)
                 check_bridge_media_loop(browser, origin)
+                check_bridge_stem_controls(browser, origin)
                 check_bridge_recovery_rescue(browser, origin)
                 check_standalone_export(browser, origin)
                 check_standalone_instruments(browser, origin)

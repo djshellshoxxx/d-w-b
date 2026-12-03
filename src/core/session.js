@@ -1,4 +1,5 @@
 import { validateProject } from './project.js';
+import { validateMediaControls } from './media-controls.js';
 
 const APP = 'daewaeb';
 // Version 1 clients would silently ignore completeness metadata. Require a
@@ -159,6 +160,8 @@ export class SessionHost extends EventTarget {
 }
 
 export class SessionClient extends EventTarget {
+  #mediaControls = null;
+
   constructor(kind, session = 'main') {
     super();
     this.kind = kind;
@@ -233,19 +236,33 @@ export class SessionClient extends EventTarget {
     if (snapshot.revision < this.revision) return;
     if (typeof snapshot.mediaAttached !== 'boolean') throw new Error('Bridge snapshot has no valid media completeness flag. Reload both pages.');
     const project = validateProject(snapshot.project);
+    // Additive v2 metadata: cached hosts omit this field, keeping their
+    // existing composition controls available. A present malformed field is
+    // never treated as absence or permission to export an incomplete copy.
+    const descriptor = Object.getOwnPropertyDescriptor(snapshot, 'mediaControls');
+    if ((descriptor && (!descriptor.enumerable || !Object.hasOwn(descriptor, 'value'))) ||
+        (!descriptor && 'mediaControls' in snapshot)) throw new TypeError('Invalid Bridge media controls property.');
+    let controls = descriptor && descriptor.value !== null ? validateMediaControls(descriptor.value) : null;
+    if (controls !== null && !snapshot.mediaAttached) throw new TypeError('Media controls require attached media.');
     // A repeated revision can arrive in a cached response. Once a revision
     // is known to be incomplete, only a newer revision (or a new client
     // handshake) can establish that it is safe to export a complete copy.
     const mediaAttached = snapshot.mediaAttached ||
       (snapshot.revision === this.revision && this.mediaAttached === true);
+    // Cached responses cannot rebase an active control view without a new
+    // revision. Retain the already accepted metadata on equal-revision replay.
+    if (snapshot.revision === this.revision && this.#mediaControls !== null) controls = this.#mediaControls;
     this.revision = snapshot.revision;
     this.mediaAttached = mediaAttached;
+    this.#mediaControls = mediaAttached ? controls : null;
     this.timeout = project.settings.heartbeatTimeoutMs;
     this.stats = snapshot.stats;
     this.lastSeen = now();
     // Publish only after all client state agrees with the accepted snapshot.
-    event(this, 'snapshot', { ...snapshot, project, mediaAttached });
+    event(this, 'snapshot', { ...snapshot, project, mediaAttached, mediaControls:this.mediaControls });
   }
+
+  get mediaControls() { return structuredClone(this.#mediaControls); }
 
   request(action, payload) {
     const operation = this.queue.then(() => new Promise((resolve, reject) => {

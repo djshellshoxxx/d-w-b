@@ -1,3 +1,4 @@
+@import url('./media-controls.css');
 /* Bridge is a physical studio overview. Telemetry and previews stay inside displays. */
 .bridge-page {
   --bg: #0e1116;

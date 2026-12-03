@@ -18,9 +18,9 @@ Compose a pattern, record a take, cut it into clips, and render a WAV in your br
 
 | Workspace | What you can do |
 | --- | --- |
-| [Bridge](https://djshellshoxxx.github.io/d-w-b/bridge/) | Run a shared session, adjust tempo, loop and transport, edit the synth and track controls, make checkpoints, restore a previous version, attach an imported media mix for one-pass or looped playback, and download complete portable bundles or combined audio. The Studio URL also opens Bridge. |
+| [Bridge](https://djshellshoxxx.github.io/d-w-b/bridge/) | Run a shared session, adjust tempo, loop and transport, edit the synth and track controls, make checkpoints, restore a previous version, attach an imported mix for one-pass or looped playback, adjust its stems, and download complete portable bundles or combined audio. The Studio URL also opens Bridge. |
 | [Piano Roll](https://djshellshoxxx.github.io/d-w-b/piano-roll/) | Compose an eight-beat pattern, change note length and velocity, audition the built-in synth, play the drum sequence, undo edits, save a project, or export MIDI and WAV. |
-| [Mixer](https://djshellshoxxx.github.io/d-w-b/mixer/) | Adjust synth, drum and master levels. Switch between channel strips and horizontal waveform lanes with pan, mute, solo and peak meters. |
+| [Mixer](https://djshellshoxxx.github.io/d-w-b/mixer/) | Adjust synth, drum and master levels. Switch between channel strips and horizontal waveform lanes with pan, mute, solo and peak meters. When connected, adjust Bridge's attached stems with gain, pan, mute, solo and a media submix level; changes stop playback at zero. |
 | [Imported audio mixer](https://djshellshoxxx.github.io/d-w-b/mixer/?media=1) | Import up to eight tracks, set gain and pan, mute or solo tracks, undo or redo changes, preview, and export a stereo WAV. A portable mix contains the original WAVs. |
 | [Audio Editor](https://djshellshoxxx.github.io/d-w-b/audio-editor/) | Make a waveform or exact frame selection, trim, apply gain and fades, undo and redo, export the selection or full edit, and save either side of a split as an editable project. |
 | [Arranger](https://djshellshoxxx.github.io/d-w-b/arranger/) | Drag waveform clips or enter exact start frames, zoom, trim, split shared sources, set per-clip gain/pan/mute/solo, undo and redo, preview, and save a portable arrangement or stereo WAV. |

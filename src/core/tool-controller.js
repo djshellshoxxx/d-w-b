@@ -2,10 +2,12 @@ import { ProjectController } from './project-controller.js';
 import { validateProject } from './project.js';
 import { AudioEngine } from './engine.js';
 import { SessionClient, safeSession } from './session.js';
+import { isMediaControlCommand, validateMediaCommand, assertMediaRevision } from './media-controls.js';
 const emit = (target, type, detail) => target.dispatchEvent(new CustomEvent(type, { detail }));
 
 export class ToolController extends ProjectController {
   #mediaAttached = false;
+  #mediaControls = null;
   constructor(kind) {
     super(`tool:${kind}`);
     this.kind = kind;
@@ -48,6 +50,7 @@ export class ToolController extends ProjectController {
         if (this.client !== client || this._closedTool) return;
         this.project = validateProject(event.detail.project);
         this.#mediaAttached = event.detail.mediaAttached !== false;
+        this.#mediaControls = client.mediaControls;
         this.revision = event.detail.revision;
         emit(this, 'change');
       });
@@ -100,6 +103,7 @@ export class ToolController extends ProjectController {
     super.assertWritable();
   }
   get hasAttachedMix() { return this.#mediaAttached; }
+  get mediaControls() { return structuredClone(this.#mediaControls); }
 
   assertCompleteProject() {
     if (this.#mediaAttached || this.engine.hasMedia)
@@ -129,7 +133,18 @@ export class ToolController extends ProjectController {
   }
   async dispatch(command) {
     if (this._closedTool) throw new Error('This tool has been closed.');
-    if (this.mode === 'connected') return this.client.request('command', command);
+    if (this.mode === 'connected') {
+      if (isMediaControlCommand(command)) {
+        const checked = validateMediaCommand(command);
+        assertMediaRevision(checked.expectedRevision, this.revision);
+        if (this.#mediaControls === null)
+          throw new Error('Attached media controls are unavailable. Reload Bridge and reconnect to use a supporting host.');
+        // The command retains the gesture revision even if earlier queued
+        // requests update the envelope revision before this request sends.
+        return this.client.request('command', checked);
+      }
+      return this.client.request('command', command);
+    }
     if (this.mode !== 'standalone') throw new Error('Reconnect or detach to a local copy before editing.');
     return super.dispatch(command);
   }

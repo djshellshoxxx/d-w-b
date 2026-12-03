@@ -2,7 +2,8 @@
 // side effects here; the owner must apply the staged engine state and commit
 // synchronously, then checkpoint/publish. Never send media to connected peers.
 import { validateProject } from './project.js';
-import { decodeMediaMix, MEDIA_MIX_LIMITS } from './media-mix.js';
+import { decodeMediaMix, encodeMediaMix, MEDIA_MIX_LIMITS } from './media-mix.js';
+import { applyMediaControlCommand, mediaControlsFromMix } from './media-controls.js';
 
 const equalBytes = (a, b) => a.byteLength === b.byteLength &&
   (() => { const right = new Uint8Array(b); return new Uint8Array(a).every((value, i) => value === right[i]); })();
@@ -26,6 +27,7 @@ export class BridgeStateHistory {
 
   get project() { return structuredClone(this.#current.project); }
   get hasMedia() { return this.#current.media !== null; }
+  get mediaControls() { return structuredClone(this.#current.controls); }
   readMedia() { return this.#current.media?.slice(0) ?? null; }
   get undoDepth() { return this.#past.length; }
   get redoDepth() { return this.#future.length; }
@@ -45,20 +47,26 @@ export class BridgeStateHistory {
   #state(project, mediaBytes) {
     const validated = validateProject(project);
     let media = mediaBytes;
-    if (mediaBytes === undefined) media = this.#current?.media ?? null;
+    let controls = null;
+    if (mediaBytes === undefined) {
+      media = this.#current?.media ?? null;
+      controls = this.#current?.controls ?? null;
+    }
     else if (mediaBytes !== null) {
       if (!(mediaBytes instanceof ArrayBuffer) || mediaBytes.byteLength > MEDIA_MIX_LIMITS.maxPackageBytes)
         throw new TypeError('Invalid Bridge history media.');
       const copy = mediaBytes.slice(0);
       // Reuse only private, already validated, exactly identical packages.
       const retained = [this.#current, ...this.#past, ...this.#future];
-      media = retained.find(entry => entry?.media && equalBytes(entry.media, copy))?.media;
-      if (!media) {
-        decodeMediaMix(copy);
+      const matching = retained.find(entry => entry?.media && equalBytes(entry.media, copy));
+      media = matching?.media;
+      if (matching) controls = matching.controls;
+      else {
+        controls = mediaControlsFromMix(decodeMediaMix(copy));
         media = copy;
       }
     }
-    return {project: validated, media};
+    return {project: validated, media, controls};
   }
 
   #trim() {
@@ -105,6 +113,16 @@ export class BridgeStateHistory {
     if (next.media === this.#current.media &&
         JSON.stringify(next.project) === JSON.stringify(this.#current.project)) return null;
     return this.#stage(next, 'replace');
+  }
+  prepareMediaCommand(command) {
+    // Validate/no-op against small cached metadata before copying or decoding
+    // any source bytes. Package replacement retains the existing history bound.
+    const controls = applyMediaControlCommand(this.#current.controls, command);
+    if (controls === null) return null;
+    const mix = decodeMediaMix(this.#current.media);
+    const tracks = mix.tracks.map((track, index) => ({...track, ...controls.tracks[index]}));
+    const media = encodeMediaMix({...mix, masterGain:controls.masterGain, tracks});
+    return this.prepareReplace(this.#current.project, media);
   }
   prepareUndo() { return this.canUndo ? this.#stage(this.#past.at(-1), 'undo') : null; }
   prepareRedo() { return this.canRedo ? this.#stage(this.#future.at(-1), 'redo') : null; }

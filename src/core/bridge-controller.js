@@ -8,6 +8,7 @@ import { BridgeRecoveryAuthority } from './bridge-recovery-authority.js';
 import { BridgeCombinedStore } from './bridge-combined-store.js';
 import { renderBridgeBundleWav } from './engine.js';
 import { BridgeStateHistory } from './bridge-state-history.js';
+import { isMediaControlCommand, validateMediaCommand, assertMediaRevision } from './media-controls.js';
 
 const emit = (target, type) => target.dispatchEvent(new Event(type));
 
@@ -54,6 +55,21 @@ export class BridgeController extends ProjectController {
   }
 
   get hasAttachedMix() { return this.#stateHistory.hasMedia; }
+  get mediaControls() { return this.#stateHistory.mediaControls; }
+
+  async dispatch(command) {
+    if (!isMediaControlCommand(command)) return super.dispatch(command);
+    this.assertWritable();
+    const checked = validateMediaCommand(command);
+    // A queued peer request may acquire a newer envelope revision before it
+    // sends. The gesture's pinned revision must still match before any decode.
+    assertMediaRevision(checked.expectedRevision, this.revision);
+    if (this.store !== this.combinedStore) throw new Error('Attached media controls require combined recovery.');
+    if (this.engine.hasMedia !== this.#stateHistory.hasMedia ||
+        JSON.stringify(this.project) !== JSON.stringify(this.#stateHistory.project))
+      throw new Error('Bridge audio or project state changed outside history; media edit was not applied.');
+    this.#commitStage(this.#stateHistory.prepareMediaCommand(checked));
+  }
 
   async attachMix(file) {
     const assertCurrent = this.captureReplacementGuard();
@@ -107,7 +123,8 @@ export class BridgeController extends ProjectController {
   capturePeerSnapshot() {
     // Peers receive composition and completeness metadata, never audio bytes.
     return { project: this.#stateHistory.project, revision: this.revision, stats: this.getStats(),
-      mediaAttached: this.#stateHistory.hasMedia || this.engine.hasMedia };
+      mediaAttached: this.#stateHistory.hasMedia || this.engine.hasMedia,
+      mediaControls: this.mediaControls };
   }
 
   captureCheckpoint(store) {
