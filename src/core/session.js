@@ -192,6 +192,13 @@ export class SessionClient extends EventTarget {
 
   receive(message) {
     if (!validEnvelope(message, this.session) || (message.to && message.to !== this.id)) return;
+    // A hello sent during locked owner recovery is not buffered by BroadcastChannel.
+    // A newly active owner's pulse is a bounded opportunity to repeat the
+    // handshake, without extending the original connection deadline.
+    if (message.type === 'pulse' && this.mode === 'connecting' && !message.to) {
+      this.send('hello', { kind: this.kind });
+      return;
+    }
     if (message.type === 'welcome' && this.mode === 'connecting') {
       this.host = message.sender;
       this.epoch = message.epoch;

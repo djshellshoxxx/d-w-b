@@ -294,3 +294,79 @@ for (const fail of [false, true]) {
     }
   });
 }
+
+
+// Real BroadcastChannel: a connecting tool can miss its first hello while the
+// owner channel is not yet active, or its first welcome. The existing deadline
+// and recovery gating must remain intact; a host pulse can prompt a new hello.
+for (const missed of ['hello', 'welcome']) {
+  test('Bridge handshake recovers after missed initial ' + missed, async () => {
+    const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
+      locks: { request: async (_name, _options, callback) => callback({ name: 'test lock' }) },
+    } });
+    const session = 'handshake-' + crypto.randomUUID();
+    const project = { ...createProject(), name: 'Recovered owner' };
+    const host = new SessionHost({
+      session,
+      getSnapshot: () => ({ project, revision: 7, stats: { playing: false }, mediaAttached: false }),
+      onCommand: async () => assert.fail('Unexpected edit during handshake'),
+      onAction: async () => assert.fail('Unexpected action during handshake'),
+    });
+    const client = new SessionClient('mixer', session);
+    const observer = new BroadcastChannel('daewaeb:session:' + session);
+    let connection, timer, helloCount = 0, dropped = false;
+    try {
+      const firstHello = new Promise((resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('Initial hello not observed')), 2000);
+        observer.onmessage = ({ data }) => {
+          if (data.sender === client.id && data.type === 'hello') {
+            helloCount++;
+            clearTimeout(timer);
+            resolve();
+          }
+        };
+      });
+      // Attach a rejection handler immediately, even if host startup fails.
+      firstHello.catch(() => {});
+      if (missed === 'welcome') {
+        const send = host.send.bind(host);
+        host.send = (type, ...args) => {
+          if (type === 'welcome' && !dropped) { dropped = true; return; }
+          return send(type, ...args);
+        };
+        assert.equal(await host.start(), true);
+      }
+      let received;
+      client.addEventListener('snapshot', event => { received = event.detail; });
+      connection = client.connect();
+      connection.catch(() => {});
+      await firstHello;
+      if (missed === 'hello') {
+        assert.equal(host.active, false);
+        assert.equal(received, undefined);
+        assert.equal(await host.start(), true);
+      }
+      await connection;
+      assert.equal(client.mode, 'connected');
+      assert.equal(client.host, host.id);
+      assert.equal(client.epoch, host.epoch);
+      assert.equal(client.revision, 7);
+      assert.deepEqual(received.project, project);
+      assert.equal(received.mediaAttached, false);
+      if (missed === 'welcome') assert.equal(dropped, true);
+      assert.equal(host.peers.size, 1);
+      // The successful handshake must have been prompted by a second hello.
+      assert.ok(helloCount >= 1);
+      assert.equal(client.resolveConnect, null);
+    } finally {
+      clearTimeout(timer);
+      observer.close();
+      client.close();
+      host.close();
+      await connection?.catch(() => {});
+      if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator);
+      else delete globalThis.navigator;
+    }
+  });
+}
