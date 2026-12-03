@@ -273,6 +273,23 @@ def check_bridge_media_loop(browser, origin):
         expect(reconnect).to_be_visible()
         expect(reconnect).to_be_enabled()
         expect(reconnect).to_have_text('Reconnect')
+        # A real input blur schedules syncProject. Unchanged reconnect state
+        # must not replace its text node during a native activation gesture.
+        stable = peer.evaluate("""async () => {
+            const input = document.getElementById('metronome');
+            const button = document.getElementById('connect');
+            input.focus();
+            if (document.activeElement !== input) return false;
+            const text = button.firstChild;
+            button.focus();
+            if (document.activeElement !== button) return false;
+            await new Promise(resolve => setTimeout(resolve, 0));
+            const unchanged = text !== null && button.firstChild === text;
+            // Restore the original focused input before the real pointer click.
+            input.focus();
+            return unchanged && document.activeElement === input;
+        }""")
+        assert stable, 'Unchanged reconnect label replaced during input blur'
         # Trace input on both documents: WebKit may route a gesture to a different page.
         for target in (page, peer):
             target.evaluate('window.__dawReconnectTrace = true')

@@ -185,9 +185,15 @@ function syncStatus() {
   const mode = controller.mode;
   $('connection-dot').className = `tool-state-dot ${mode}`;
   $('connection-state').textContent = { standalone: 'Standalone', connecting: 'Connecting…', connected: 'Bridge connected', disconnected: 'Bridge disconnected' }[mode] || mode;
-  $('connect').hidden = mode === 'connected';
-  $('connect').disabled = mode === 'connecting';
-  $('connect').textContent = mode === 'disconnected' ? 'Reconnect' : 'Connect to Bridge';
+  const connect = $('connect');
+  const connectHidden = mode === 'connected';
+  const connectDisabled = mode === 'connecting';
+  const connectLabel = mode === 'disconnected' ? 'Reconnect' : 'Connect to Bridge';
+  // Blur schedules syncProject during a native pointer gesture. Preserve the
+  // button's existing text node and attributes when its state is unchanged.
+  if (connect.hidden !== connectHidden) connect.hidden = connectHidden;
+  if (connect.disabled !== connectDisabled) connect.disabled = connectDisabled;
+  if (connect.textContent !== connectLabel) connect.textContent = connectLabel;
   $('detach').hidden = mode === 'standalone';
   const partial = controller.hasAttachedMix;
   $('detach').disabled = mode === 'connecting' || partial;
