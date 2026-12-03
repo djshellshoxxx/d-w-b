@@ -80,8 +80,9 @@ export class MediaControlsView {
       } else if (editKeys.has(event.key) && !event.repeat) this.begin(entry);
     });
     control.addEventListener('blur', () => {
-      this.gestures.delete(entry);
-      this.canceled.delete(entry);
+      // A held gesture can still emit input/change after focus moves. Only a
+      // fresh pointerdown or editing key may clear its cancellation marker.
+      if (this.gestures.has(entry)) this.cancel(entry, 'Stem edit canceled.');
       this.render();
     });
     if (entry.button) {

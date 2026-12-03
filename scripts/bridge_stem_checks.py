@@ -239,10 +239,24 @@ def check_bridge_stem_controls(browser, origin):
         page.locator('#media-track-1-solo').click()
         expect(peer.locator('#media-track-1-solo')).to_have_attribute('aria-pressed', 'true')
         expect(slider).to_have_value(str(gain))
+        # Moving focus must not clear cancellation while the old pointer is
+        # still held: any trailing native input belongs to the canceled drag.
+        expect(slider).to_be_focused()
+        peer.keyboard.press('Tab')
+        expect(slider).not_to_be_focused()
+        peer.mouse.move(box['x'] + box['width'] * 0.9, box['y'] + box['height'] / 2)
+        expect(slider).to_have_value(str(gain))
         peer.mouse.up()
         expect(peer.locator('#media-controls-status')).to_contain_text('unfinished stem edit was canceled')
         before_replacement, manifest = save_bundle()
         assert manifest['tracks'][0]['gain'] == gain
+
+        # A deliberate keyboard edit starts new intent after the cancellation.
+        slider.press('Home')
+        expect(page.locator('#media-track-0-gain')).to_have_value('0')
+        page.locator('#undo').click()
+        expect(slider).to_have_value(str(gain))
+        assert save_bundle()[0] == before_replacement
 
         # Delay the existing request boundary after UI intent is captured. A
         # replacement can reuse IDs; the pinned payload revision must still fail.

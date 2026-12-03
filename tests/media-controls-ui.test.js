@@ -116,6 +116,57 @@ test('new authority, lost connection and a changed revision cancel unfinished ra
   assert.match(ui.control('media-controls-status').textContent, /Bridge disconnected/);
 });
 
+test('blur after replacement cancellation cannot rebase trailing input onto the new media', async t => {
+  const ui = setup(t);
+  const id = 'media-track-0-gain';
+  ui.event(id, 'pointerdown');
+  ui.state.revision++;
+  ui.state.media.tracks[0].gain = 0.2;
+  ui.view.render();
+  ui.event(id, 'blur');
+  ui.control(id).value = '0.9';
+  ui.event(id, 'input');
+  ui.event(id, 'change');
+  assert.equal(ui.calls.length, 0, 'blur must not turn the canceled gesture tail into a new revision-pinned edit');
+  assert.equal(ui.control(id).value, '0.2');
+  assert.match(ui.control('media-controls-status').textContent, /unfinished stem edit was canceled/);
+  ui.draft(id, '0.3');
+  ui.event(id, 'change');
+  await flush();
+  assert.deepEqual(ui.calls, [{type: 'media.track.set', expectedRevision: 5, id: 'a', values: {gain: 0.3}}]);
+});
+
+test('blur cancels an active range gesture while a deliberate Arrow-key retry still works', async t => {
+  const ui = setup(t);
+  const id = 'media-track-0-gain';
+  ui.draft(id, '0.4');
+  ui.event(id, 'blur');
+  ui.control(id).value = '0.9';
+  ui.event(id, 'input');
+  ui.event(id, 'change');
+  assert.equal(ui.calls.length, 0, 'an unfocused drag must not restart from a trailing input event');
+  assert.equal(ui.control(id).value, '0.75');
+  ui.event(id, 'keydown', {key: 'ArrowLeft'});
+  ui.control(id).value = '0.74';
+  ui.event(id, 'input');
+  ui.event(id, 'change');
+  await flush();
+  assert.deepEqual(ui.calls, [{type: 'media.track.set', expectedRevision: 4, id: 'a', values: {gain: 0.74}}]);
+});
+
+test('blur cancels a button gesture while a deliberate Enter-key retry still works', async t => {
+  const ui = setup(t);
+  ui.event('media-track-0-mute', 'pointerdown');
+  ui.event('media-track-0-mute', 'blur');
+  ui.event('media-track-0-mute', 'click');
+  assert.equal(ui.calls.length, 0, 'a blurred button must not treat the old click as fresh intent');
+  assert.equal(ui.control('media-track-0-mute').getAttribute('aria-pressed'), 'false');
+  ui.event('media-track-0-mute', 'keydown', {key: 'Enter'});
+  ui.event('media-track-0-mute', 'click');
+  await flush();
+  assert.deepEqual(ui.calls, [{type: 'media.track.set', expectedRevision: 4, id: 'a', values: {mute: true}}]);
+});
+
 test('no-op, Escape and rejected stem changes retain authoritative values and allow a fresh retry', async t => {
   const ui = setup(t, async () => { throw new Error('Project changed; please retry.'); });
   const id = 'media-track-0-gain';
