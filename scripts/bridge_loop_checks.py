@@ -53,6 +53,31 @@ BRIDGE_TRACE_SCRIPT = r"""(() => {
         const button = event.target?.closest?.('#connect');
         if (button) trace('connect-click', {trusted: event.isTrusted, disabled: button.disabled});
     }, true);
+    // Enable only for the reconnect gesture to keep the bounded trace useful.
+    const targetSummary = target => target ? {id: target.id || null, tag: target.tagName || null,
+        connect: Boolean(target.closest?.('#connect'))} : null;
+    for (const type of ['pointermove', 'pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click']) {
+        document.addEventListener(type, event => {
+            if (!window.__dawReconnectTrace) return;
+            trace('reconnect-input', {type, trusted: event.isTrusted,
+                x: event.clientX, y: event.clientY, button: event.button, buttons: event.buttons,
+                target: targetSummary(event.target),
+                hit: targetSummary(document.elementFromPoint(event.clientX, event.clientY)),
+                focused: document.hasFocus(), active: targetSummary(document.activeElement)});
+        }, true);
+    }
+    window.__dawReconnectHitTest = () => {
+        const button = document.getElementById('connect');
+        if (!button) return null;
+        const rect = button.getBoundingClientRect();
+        const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+        const result = {x, y, width: rect.width, height: rect.height,
+            hit: targetSummary(document.elementFromPoint(x, y)),
+            focused: document.hasFocus(), active: targetSummary(document.activeElement),
+            disabled: button.disabled, hidden: button.hidden};
+        trace('reconnect-hit-test', result);
+        return result;
+    };
     for (const type of ['pagehide', 'pageshow']) {
         window.addEventListener(type, event => trace(type, {persisted: event.persisted}));
     }
@@ -244,12 +269,32 @@ def check_bridge_media_loop(browser, origin):
         # The owner download/reload can leave the peer without native input focus.
         # Activate the peer explicitly; still require a real pointer click and handshake.
         peer.bring_to_front()
+        reconnect = peer.locator('#connect')
+        expect(reconnect).to_be_visible()
+        expect(reconnect).to_be_enabled()
+        expect(reconnect).to_have_text('Reconnect')
+        # Trace input on both documents: WebKit may route a gesture to a different page.
+        for target in (page, peer):
+            target.evaluate('window.__dawReconnectTrace = true')
+        reconnect.scroll_into_view_if_needed()
+        hit = peer.evaluate('window.__dawReconnectHitTest()')
+        assert hit is not None, 'Reconnect control disappeared before native input'
         reconnect_clicks = sum('peer ' in entry and '"event":"connect-click"' in entry
                                and '"trusted":true' in entry for entry in connection_trace)
-        peer.locator('#connect').click()
+        # Position the real pointer before the same actionability-checked click.
+        # No force, synthetic click, fallback activation, or second attempt.
+        try:
+            peer.mouse.move(hit['x'], hit['y'])
+            reconnect.click()
+        except Exception:
+            for entry in connection_trace:
+                print('Bridge connection trace: ' + entry, flush=True)
+            raise
         expect_bridge_connected(page, peer, page_errors=errors, connection_trace=connection_trace)
         assert sum('peer ' in entry and '"event":"connect-click"' in entry
                    and '"trusted":true' in entry for entry in connection_trace) > reconnect_clicks, 'Missing trusted reconnect click'
+        for target in (page, peer):
+            target.evaluate('window.__dawReconnectTrace = false')
         expect(peer.locator('#loop')).to_be_enabled()
         expect(peer.locator('#loop')).to_be_checked()
         page.locator('#detach-mix').click()
