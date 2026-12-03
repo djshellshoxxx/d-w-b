@@ -27,6 +27,9 @@ function adopt(instrument) {
 }
 for (const field of fields) {
   const control = $('instrument-' + field);
+  // A slow preset read must not refresh a control underneath a gesture or
+  // typed draft before its change event commits the new sound.
+  for (const type of ['pointerdown', 'input']) control.addEventListener(type, () => { generation++; });
   control.addEventListener('change', () => {
     try {
       adopt({ ...project.instrument, [field]: field === 'waveform' ? control.value : control.valueAsNumber });

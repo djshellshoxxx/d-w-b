@@ -29,6 +29,51 @@ def check_workstation_files(browser, origin):
         expect(page.locator('#layout-status')).to_contain_text('Preset rejected')
         expect(bypass).to_have_attribute('aria-pressed', 'false')
 
+        # A preset read started before a live slider gesture must not replace
+        # its DOM or discard the edit before the native change event.
+        page.evaluate("""() => {
+            const original = Blob.prototype.arrayBuffer;
+            File.prototype.arrayBuffer = function() {
+                if (this.name !== 'delayed.daewaeb-fx') return original.call(this);
+                return new Promise(resolve => {
+                    window.finishPresetRead = async () => resolve(await original.call(this));
+                });
+            };
+        }""")
+        page.locator('#rack-open').set_input_files({**preset, 'name': 'delayed.daewaeb-fx'})
+        page.wait_for_function("typeof window.finishPresetRead === 'function'")
+        assert page.evaluate("""async () => {
+            const slider = document.querySelector('[data-kind="eq"] input[data-parameter="low"]');
+            slider.value = '4';
+            slider.dispatchEvent(new Event('input', {bubbles: true}));
+            await window.finishPresetRead();
+            await new Promise(resolve => setTimeout(resolve, 0));
+            if (!slider.isConnected) return false;
+            slider.dispatchEvent(new Event('change', {bubbles: true}));
+            const saved = JSON.parse(localStorage.getItem('daewaeb:effects-layout:v1'));
+            return saved.devices.find(d => d.kind === 'eq').params.low === 4;
+        }""")
+        expect(bypass).to_have_attribute('aria-pressed', 'false')
+
+        # Pressing the existing thumb can emit pointerdown without input.
+        # Release a second pending preset during that interval, then edit.
+        page.evaluate("delete window.finishPresetRead")
+        page.locator('#rack-open').set_input_files({**preset, 'name': 'delayed.daewaeb-fx'})
+        page.wait_for_function("typeof window.finishPresetRead === 'function'")
+        assert page.evaluate("""async () => {
+            const slider = document.querySelector('[data-kind="eq"] input[data-parameter="low"]');
+            slider.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, pointerId: 1, button: 0}));
+            await window.finishPresetRead();
+            await new Promise(resolve => setTimeout(resolve, 0));
+            if (!slider.isConnected || slider.value !== '4') return false;
+            slider.value = '5';
+            slider.dispatchEvent(new Event('input', {bubbles: true}));
+            slider.dispatchEvent(new Event('change', {bubbles: true}));
+            const saved = JSON.parse(localStorage.getItem('daewaeb:effects-layout:v1'));
+            return saved.devices.find(d => d.kind === 'eq').params.low === 5;
+        }""")
+        expect(bypass).to_have_attribute('aria-pressed', 'false')
+
         page.goto(origin + '/instruments/')
         octave = page.locator('#instrument-octave')
         octave.select_option('5')
@@ -42,6 +87,64 @@ def check_workstation_files(browser, origin):
         octave.focus()
         page.keyboard.press('k')
         expect(page.locator('#instrument-status')).to_have_text('Sound stopped.')
+
+        instrument_preset = {
+            'name': 'delayed.daewaeb-instrument', 'mimeType': 'application/json',
+            'buffer': json.dumps({'format': 'daewaeb.instrument', 'version': 1, 'instrument': {
+                'waveform': 'square', 'attack': 0.02, 'release': 0.4, 'cutoff': 3200,
+            }}).encode(),
+        }
+        page.evaluate("""() => {
+            const original = Blob.prototype.arrayBuffer;
+            File.prototype.arrayBuffer = function() {
+                if (this.name !== 'delayed.daewaeb-instrument') return original.call(this);
+                return new Promise(resolve => {
+                    window.finishInstrumentRead = async () => resolve(await original.call(this));
+                });
+            };
+        }""")
+        page.locator('#instrument-file').set_input_files(instrument_preset)
+        page.wait_for_function("typeof window.finishInstrumentRead === 'function'")
+        cutoff = page.locator('#instrument-cutoff')
+        cutoff.fill('6400')
+        page.evaluate("""async () => {
+            await window.finishInstrumentRead();
+            await new Promise(resolve => setTimeout(resolve, 0));
+        }""")
+        expect(cutoff).to_have_value('6400')
+        expect(page.locator('#instrument-waveform')).to_have_value('triangle')
+        cutoff.press('Tab')
+        with page.expect_download() as drafted:
+            page.locator('#instrument-save').click()
+        draft_preset = json.loads(drafted.value.path().read_bytes())
+        assert draft_preset['instrument']['cutoff'] == 6400
+        assert draft_preset['instrument']['waveform'] == 'triangle'
+
+        # A native pointer-down can precede input; a pending file must not
+        # replace the field while the user is beginning to edit it.
+        page.evaluate('delete window.finishInstrumentRead')
+        page.locator('#instrument-file').set_input_files(instrument_preset)
+        page.wait_for_function("typeof window.finishInstrumentRead === 'function'")
+        box = cutoff.bounding_box()
+        assert box is not None
+        page.mouse.move(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
+        page.mouse.down()
+        try:
+            page.evaluate("""async () => {
+                await window.finishInstrumentRead();
+                await new Promise(resolve => setTimeout(resolve, 0));
+            }""")
+            expect(cutoff).to_have_value('6400')
+            expect(page.locator('#instrument-waveform')).to_have_value('triangle')
+        finally:
+            page.mouse.up()
+        page.locator('#instrument-file').set_input_files({**instrument_preset, 'name': 'fresh.daewaeb-instrument'})
+        expect(cutoff).to_have_value('3200')
+        expect(page.locator('#instrument-waveform')).to_have_value('square')
+        page.locator('#instrument-reset').click()
+        expect(cutoff).to_have_value('8000')
+        expect(page.locator('#instrument-waveform')).to_have_value('triangle')
+        print('Instrument preset reads preserve numeric drafts and native pointer gestures; fresh preset and reset: passed', flush=True)
 
         source = io.BytesIO()
         with wave.open(source, 'wb') as audio:

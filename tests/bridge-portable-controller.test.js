@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BridgeController } from '../src/core/bridge-controller.js';
 import { encodeBridgeBundle, decodeBridgeBundle } from '../src/core/bridge-bundle.js';
+import { encodeMediaMix, decodeMediaMix } from '../src/core/media-mix.js';
 import { bridgeMediaFixture } from './bridge-media-fixture.js';
 
 // Real Bridge controller and codec; only the browser persistence boundary is
@@ -340,4 +341,59 @@ test('invalid or stale mixer attachments preserve the current state and do not c
     assert.equal(bridge.hasAttachedMix,false);
     assert.equal(bridge.project.name,'New edit');
   } finally { h.close(); }
+});
+
+test('concurrent whole-state replacements preserve only the winning media and one history entry', async () => {
+  // Exercise both backup completion orders with two distinct, valid packages.
+  // The controller, engine, history and codecs are real; checkpoint is deferred.
+  for (const winner of [0, 1]) {
+    const h = setup(), {bridge} = h;
+    const writes = [], releases = [];
+    let pending = [];
+    try {
+      bridge.store = bridge.combinedStore;
+      bridge.requireRecoveryBackup = true;
+      const original = structuredClone(bridge.project);
+      const first = await bridgeMediaFixture();
+      const second = encodeMediaMix({...decodeMediaMix(first), name:'Other fixture', masterGain:0.25});
+      assert.notDeepEqual(first, second);
+      const media = [first, second];
+      const targets = media.map((mediaBytes, i) => ({
+        project: {...original, name:`Concurrent mix ${i}`, transport:{...original.transport, loop:false}},
+        mediaBytes,
+      }));
+      bridge.checkpoint = async () => {
+        writes.push(bridge.captureCheckpoint(bridge.combinedStore));
+        if (writes.length <= 2) await new Promise(resolve => releases.push(resolve));
+      };
+      pending = targets.map(target => bridge.replaceWholeState(target, 'Loaded').then(() => null, error => error));
+      assert.equal(writes.length, 2);
+      assert.equal(bridge.revision, 0);
+      releases[winner]();
+      assert.equal(await pending[winner], null);
+      releases[1 - winner]();
+      const rejected = await pending[1 - winner];
+      assert.match(rejected?.message ?? '', /changed.*try again/i);
+      assert.equal(bridge.revision, 1);
+      assert.equal(bridge.undoDepth, 1);
+      assert.equal(bridge.redoDepth, 0);
+      assert.deepEqual(bridge.project, targets[winner].project);
+      assert.equal(bridge.engine.hasMedia, true);
+      assert.deepEqual(bridge.captureCheckpoint(bridge.combinedStore).mediaBytes, media[winner]);
+      assert.equal(writes.length, 3);
+      assert.deepEqual(writes[0], {project:original, mediaBytes:null});
+      assert.deepEqual(writes[1], {project:original, mediaBytes:null});
+      assert.deepEqual(writes[2], targets[winner]);
+      await bridge.undo();
+      assert.equal(bridge.hasAttachedMix, false);
+      assert.deepEqual(bridge.project, original);
+      await bridge.redo();
+      assert.deepEqual(bridge.captureCheckpoint(bridge.combinedStore), targets[winner]);
+    } finally {
+      for (const release of releases) release();
+      await Promise.allSettled(pending);
+      h.close();
+      await bridge._recoveryClose;
+    }
+  }
 });

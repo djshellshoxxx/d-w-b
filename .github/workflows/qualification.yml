@@ -95,7 +95,7 @@ jobs:
       - name: Smoke test packaged site under its real project path
         run: python scripts/pages-smoke.py "$RUNNER_TEMP/daw-pages"
       - name: Upload the tested Pages artifact
-        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.publish_pages)
+        if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish_pages == true
         uses: actions/upload-pages-artifact@v3
         with:
           path: ${{ runner.temp }}/daw-pages/d-w-b
@@ -103,7 +103,7 @@ jobs:
   pages-deploy:
     name: Publish qualified main to Pages
     needs: pages-package
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.publish_pages)
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish_pages == true
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

@@ -74,7 +74,9 @@ function checkpointDraft(s){
 }
 function showDraft(take){
   draftTake=take;
-  draftStatus('Recovered active recording: '+take.frames+' frames. Download or explicitly discard before recording again. The finalized take is unchanged.');
+  draftStatus('Recovered active recording: '+take.frames+' frames. '+(draftAvailable
+    ? 'Download or explicitly discard before recording again.'
+    : 'Download this partial recording before reloading. Discard is unavailable in this page.')+' The finalized take is unchanged.');
 }
 async function persistFinished(s,take){
   saving=true;controls();
@@ -127,6 +129,17 @@ async function restore(){
   }catch(error){draftStatus('Active recovery unavailable: '+error.message+' Recording and WAV download remain available.');}
   finally{restoring=false;state('Ready. Microphone permission is requested only when starting.');controls();devices();}
 }
+// Finalization can fail after a partial checkpoint has been queued. Keep the
+// start gate closed until that write settles, then expose the acknowledged draft
+// rather than allowing the next recording to replace it without review.
+async function retainFailedDraft(s){
+  saving=true;controls();
+  try{
+    await s.pendingDraft;
+    if(s.savedDraft)showDraft(s.savedDraft);
+    else draftStatus('No active recovery was acknowledged for the failed take.');
+  }finally{saving=false;controls();}
+}
 function finish(s,reason,keep=true){
   if(active!==s)return;
   active=null;release(s);
@@ -137,7 +150,7 @@ function finish(s,reason,keep=true){
       state(reason==='limit'?'Recording reached the 60 second limit.':reason==='stopped'?'Recording stopped.':'Recording interrupted; captured portion retained.');
       feedback((reason==='stopped'||reason==='limit'?'':reason+'. ')+'Download WAV to keep this take.');
       void persistFinished(s,take);
-    }catch(e){state('Recording could not be finalized.');feedback(e.message);}
+    }catch(e){state('Recording could not be finalized.');feedback(e.message);void retainFailedDraft(s);}
   }else{
     state(reason==='stopped'?'Recording canceled.':'Recording unavailable or interrupted.');
     feedback(reason==='stopped'?'Previous take preserved.':reason+' Previous take preserved.');
@@ -220,7 +233,7 @@ async function start(){
 function stopPreview(){
   previewGeneration++; const c=preview,source=previewSource;preview=null;previewSource=null;
   if(source){source.onended=null;try{source.stop();}catch{}source.disconnect();}
-  c?.close().catch(()=>{});controls();
+  if(c){c.onstatechange=null;c.close().catch(()=>{});}controls();
 }
 async function play(){
   if(active||!last)return;stopPreview();
@@ -232,7 +245,13 @@ async function play(){
     take.channels.forEach((x,i)=>buffer.copyToChannel(x,i));
     const source=previewSource=c.createBufferSource();source.buffer=buffer;
     source.connect(c.destination);source.onended=()=>{if(token===previewGeneration)stopPreview();};
+    const checkPreviewContext=()=>{
+      if(token!==previewGeneration||preview!==c||c.state==='running')return;
+      stopPreview();feedback('Audio preview interrupted. Press Play again when the device is available.');
+    };
+    c.onstatechange=checkPreviewContext;
     source.start();feedback('Auditioning last take.');
+    checkPreviewContext();
   }catch(e){if(token===previewGeneration){stopPreview();feedback(e.message);}}
 }
 $('devices').onclick=devices;$('start').onclick=start;$('stop').onclick=()=>stopCapture();

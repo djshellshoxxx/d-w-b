@@ -935,6 +935,74 @@ def check_editor_recovery(browser, origin):
         denied.close()
 
 
+def check_recorder_preview_interruption(browser, origin):
+    """Native audition interruption with a long synthetic saved take, not hardware."""
+    context=browser.new_context(accept_downloads=True)
+    try:
+        page=context.new_page()
+        page.add_init_script("""(() => {
+          const C=globalThis.AudioContext||globalThis.webkitAudioContext;
+          const create=C.prototype.createBufferSource;
+          window.previewProbe=[];
+          C.prototype.createBufferSource=function(...args){
+            const source=create.apply(this,args);
+            window.previewProbe.push({context:this,source});
+            return source;
+          };
+        })()""")
+        page.goto(origin+'/recorder/',wait_until='domcontentloaded')
+        expect(page.locator('#rec-state')).to_contain_text('Ready.')
+        digest=page.evaluate("""async () => {
+          const {RecorderRecoveryStore}=await import('/src/core/recorder-recovery.js');
+          const {RecorderTake}=await import('/src/core/recorder-take.js');
+          const store=new RecorderRecoveryStore(), before=await store.read();
+          const take=new RecorderTake(8000);
+          for(let i=0;i<80;i++)take.append([new Float32Array(2000).fill(.125)]);
+          const wav=await take.finish().wav.arrayBuffer();
+          await store.save(wav,before.token);await store.close();
+          return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',wav)),
+            b=>b.toString(16).padStart(2,'0')).join('');
+        }""")
+        page.reload(wait_until='domcontentloaded')
+        expect(page.locator('#rec-recovery')).to_contain_text('Recovered last locally saved take.')
+        expect(page.locator('#rec-take')).to_contain_text('160000 frames')
+        page.locator('#rec-play').click()
+        expect(page.locator('#rec-feedback')).to_have_text('Auditioning last take.')
+        assert page.evaluate('window.previewProbe.length===1 && window.previewProbe[0].context.state==="running"')
+        page.evaluate("""async () => {
+          window.oldPreview=window.previewProbe[0];
+          window.oldHandler=window.oldPreview.context.onstatechange;
+          await window.oldPreview.context.suspend();
+        }""")
+        page.wait_for_function('window.oldPreview.context.state==="closed"',timeout=10000)
+        expect(page.locator('#rec-pause')).to_be_disabled()
+        expect(page.locator('#rec-feedback')).to_contain_text('Audio preview interrupted.')
+        assert page.evaluate("""async () => {
+          const {context,source}=window.oldPreview;
+          return context.onstatechange===null && source.onended===null &&
+            await context.resume().then(()=>false,()=>true);
+        }""")
+        page.locator('#rec-play').click()
+        expect(page.locator('#rec-feedback')).to_have_text('Auditioning last take.')
+        assert page.evaluate("""() => {
+          const next=window.previewProbe[1];
+          window.oldHandler();
+          return window.previewProbe.length===2 && next.context!==window.oldPreview.context &&
+            next.source!==window.oldPreview.source && next.context.state==='running';
+        }""")
+        expect(page.locator('#rec-pause')).to_be_enabled()
+        page.locator('#rec-pause').click()
+        page.wait_for_function('window.previewProbe[1].context.state==="closed"',timeout=10000)
+        expect(page.locator('#rec-pause')).to_be_disabled()
+        with page.expect_download() as downloaded:
+            page.locator('#rec-save').click()
+        import hashlib
+        assert hashlib.sha256(downloaded.value.path().read_bytes()).hexdigest()==digest
+        print('Recorder native audition interruption, explicit restart, stale callback isolation and exact retained WAV: passed',flush=True)
+    finally:
+        context.close()
+
+
 def check_recorder(browser, origin):
     """Native AudioWorklet graph using synthetic MediaStream input, not physical microphone."""
     context=browser.new_context(accept_downloads=True)
@@ -1297,6 +1365,173 @@ def check_recorder(browser, origin):
         expect(recovered.locator('#rec-draft-status')).to_have_text('No active recovery pending.')
         expect(recovered.locator('#rec-start')).to_be_enabled()
         print('Recorder finalized recovery acknowledgement waits for partial cleanup: passed',flush=True)
+        # Fail final WAV creation while the first active checkpoint is in flight.
+        # The new recording gate must remain closed until its partial is visible.
+        recovered.evaluate(fixture)
+        with recovered.expect_download() as before_failure:
+            recovered.locator('#rec-save').click()
+        finalized_bytes=before_failure.value.path().read_bytes()
+        recovered.evaluate("""async () => {
+            const {RecorderDraftStore}=await import('/src/core/recorder-draft.js');
+            const {RecorderTake}=await import('/src/core/recorder-take.js');
+            const save=RecorderDraftStore.prototype.save;
+            RecorderDraftStore.prototype.save=async function(bytes,...args){
+                if(bytes!==null)await new Promise(resolve=>{window.releaseFailedDraft=resolve;});
+                return save.call(this,bytes,...args);
+            };
+            RecorderTake.prototype.finish=function(){throw new Error('Injected finalization failure');};
+        }""")
+        recovered.locator('#rec-start').click()
+        expect(recovered.locator('#rec-state')).to_have_text('Recording',timeout=15000)
+        recovered.wait_for_function("typeof window.releaseFailedDraft==='function'",timeout=15000)
+        recovered.locator('#rec-stop').click()
+        expect(recovered.locator('#rec-state')).to_have_text('Recording could not be finalized.',timeout=10000)
+        expect(recovered.locator('#rec-feedback')).to_have_text('Injected finalization failure')
+        expect(recovered.locator('#rec-start')).to_be_disabled()
+        assert recovered.evaluate('window.fixtureTracks.every(t=>t.readyState==="ended")')
+        recovered.evaluate('window.fixtureContext.close()')
+        recovered.evaluate('window.releaseFailedDraft()')
+        expect(recovered.locator('#rec-draft-status')).to_contain_text('Recovered active recording:',timeout=15000)
+        expect(recovered.locator('#rec-start')).to_be_disabled()
+        with recovered.expect_download() as failed_partial:
+            recovered.locator('#rec-draft-download').click()
+        partial_bytes=failed_partial.value.path().read_bytes()
+        with wave.open(str(failed_partial.value.path()),'rb') as audio:
+            assert audio.getnframes()>=audio.getframerate() and any(audio.readframes(audio.getnframes()))
+        with recovered.expect_download() as preserved_final:
+            recovered.locator('#rec-save').click()
+        assert preserved_final.value.path().read_bytes()==finalized_bytes
+        recovered.reload(wait_until='domcontentloaded')
+        expect(recovered.locator('#rec-draft-status')).to_contain_text('Recovered active recording:',timeout=15000)
+        with recovered.expect_download() as reopened_failed_partial:
+            recovered.locator('#rec-draft-download').click()
+        assert reopened_failed_partial.value.path().read_bytes()==partial_bytes
+        with recovered.expect_download() as reopened_final:
+            recovered.locator('#rec-save').click()
+        assert reopened_final.value.path().read_bytes()==finalized_bytes
+        recovered.locator('#rec-draft-discard').click()
+        expect(recovered.locator('#rec-start')).to_be_enabled()
+        print('Recorder finalization failure retains pending partial and exact finalized WAV: passed',flush=True)
+
+        # A later checkpoint can fail after an older draft was acknowledged.
+        # The available actions and instructions must agree, and reload must
+        # recover the exact acknowledged bytes, not the rejected newer draft.
+        recovered.evaluate(fixture)
+        recovered.evaluate("""async () => {
+            const {RecorderDraftStore}=await import('/src/core/recorder-draft.js');
+            const {RecorderTake}=await import('/src/core/recorder-take.js');
+            const save=RecorderDraftStore.prototype.save;
+            let writes=0;
+            RecorderDraftStore.prototype.save=async function(bytes,...args){
+                if(bytes!==null && ++writes>1)throw new Error('Injected later draft failure');
+                const token=await save.call(this,bytes,...args);
+                if(bytes!==null)window.acknowledgedDraftDigest=Array.from(
+                    new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),
+                    b=>b.toString(16).padStart(2,'0')).join('');
+                return token;
+            };
+            RecorderTake.prototype.finish=function(){throw new Error('Injected finalization failure');};
+        }""")
+        recovered.locator('#rec-start').click()
+        expect(recovered.locator('#rec-state')).to_have_text('Recording',timeout=15000)
+        expect(recovered.locator('#rec-draft-status')).to_contain_text('Active recovery saved:',timeout=15000)
+        expect(recovered.locator('#rec-draft-status')).to_contain_text('Injected later draft failure',timeout=20000)
+        recovered.locator('#rec-stop').click()
+        expect(recovered.locator('#rec-state')).to_have_text('Recording could not be finalized.',timeout=10000)
+        expect(recovered.locator('#rec-draft-status')).to_contain_text('Download this partial recording before reloading.')
+        expect(recovered.locator('#rec-draft-status')).to_contain_text('Discard is unavailable in this page.')
+        expect(recovered.locator('#rec-draft-discard')).to_be_disabled()
+        expect(recovered.locator('#rec-start')).to_be_disabled()
+        expect(recovered.locator('#rec-draft-download')).to_be_enabled()
+        assert recovered.evaluate('window.fixtureTracks.every(t=>t.readyState==="ended")')
+        recovered.evaluate('window.fixtureContext.close()')
+        import hashlib
+        with recovered.expect_download() as acknowledged:
+            recovered.locator('#rec-draft-download').click()
+        acknowledged_bytes=acknowledged.value.path().read_bytes()
+        assert hashlib.sha256(acknowledged_bytes).hexdigest()==recovered.evaluate('window.acknowledgedDraftDigest')
+        with recovered.expect_download() as unchanged_final:
+            recovered.locator('#rec-save').click()
+        assert unchanged_final.value.path().read_bytes()==finalized_bytes
+        recovered.reload(wait_until='domcontentloaded')
+        expect(recovered.locator('#rec-draft-status')).to_contain_text('Download or explicitly discard before recording again.')
+        expect(recovered.locator('#rec-draft-discard')).to_be_enabled()
+        with recovered.expect_download() as acknowledged_reopen:
+            recovered.locator('#rec-draft-download').click()
+        assert acknowledged_reopen.value.path().read_bytes()==acknowledged_bytes
+        recovered.locator('#rec-draft-discard').click()
+        expect(recovered.locator('#rec-start')).to_be_enabled()
+        print('Recorder later draft write failure: available actions, exact partial and finalized WAV, reload and discard: passed',flush=True)
+
+    finally:
+        context.close()
+
+
+def check_arranger_preview_interruption(browser, origin):
+    """Native Arranger interruption and explicit replay, with synthetic audio."""
+    import hashlib
+    import io
+    import struct
+    context = browser.new_context(accept_downloads=True)
+    try:
+        page = context.new_page()
+        page.add_init_script("""(() => {
+          const C=globalThis.AudioContext||globalThis.webkitAudioContext;
+          const create=C.prototype.createBufferSource;
+          window.arrPreviewProbe=[];
+          C.prototype.createBufferSource=function(...args){
+            const source=create.apply(this,args);
+            window.arrPreviewProbe.push({context:this,source});
+            return source;
+          };
+        })()""")
+        page.goto(origin + '/arranger/', wait_until='domcontentloaded')
+        output=io.BytesIO()
+        with wave.open(output, 'wb') as wav:
+            wav.setparams((1, 2, 8000, 0, 'NONE', 'not compressed'))
+            wav.writeframes(struct.pack('<h', 4096)*160000)
+        expect(page.locator('#arr-import')).to_be_enabled(timeout=15000)
+        page.locator('#arr-import').set_input_files({
+            'name':'preview.wav', 'mimeType':'audio/wav', 'buffer':output.getvalue(),
+        })
+        expect(page.locator('#arr-info')).to_contain_text('160000 frames')
+        expect(page.locator('#arr-recovery')).to_contain_text('Local recovery saved.',timeout=15000)
+        with page.expect_download() as before:
+            page.locator('#arr-export').click()
+        digest=hashlib.sha256(before.value.path().read_bytes()).hexdigest()
+        page.locator('#arr-play').click()
+        expect(page.locator('#arr-state')).to_have_text('Playing')
+        assert page.evaluate('window.arrPreviewProbe.length===1 && window.arrPreviewProbe[0].context.state==="running"')
+        page.evaluate("""async () => {
+          window.arrOld=window.arrPreviewProbe[0];
+          window.arrOldHandler=window.arrOld.context.onstatechange;
+          await window.arrOld.context.suspend();
+        }""")
+        page.wait_for_function('window.arrOld.context.state==="closed"',timeout=10000)
+        expect(page.locator('#arr-stop')).to_be_disabled()
+        expect(page.locator('#arr-state')).to_have_text('Stopped')
+        expect(page.locator('#arr-feedback')).to_contain_text('Audio preview interrupted.')
+        assert page.evaluate("""async () => {
+          const {context,source}=window.arrOld;
+          return context.onstatechange===null && source.onended===null &&
+            await context.resume().then(()=>false,()=>true);
+        }""")
+        page.locator('#arr-play').click()
+        expect(page.locator('#arr-state')).to_have_text('Playing')
+        assert page.evaluate("""() => {
+          const next=window.arrPreviewProbe[1];
+          window.arrOldHandler();
+          return window.arrPreviewProbe.length===2 && next.context!==window.arrOld.context &&
+            next.source!==window.arrOld.source && next.context.state==='running';
+        }""")
+        expect(page.locator('#arr-stop')).to_be_enabled()
+        page.locator('#arr-stop').click()
+        page.wait_for_function('window.arrPreviewProbe[1].context.state==="closed"',timeout=10000)
+        expect(page.locator('#arr-stop')).to_be_disabled()
+        with page.expect_download() as after:
+            page.locator('#arr-export').click()
+        assert hashlib.sha256(after.value.path().read_bytes()).hexdigest()==digest
+        print('Arranger native preview interruption, explicit restart, stale callback isolation and exact WAV: passed',flush=True)
     finally:
         context.close()
 
@@ -1938,8 +2173,50 @@ def check_bridge_portable_bundle(browser, origin):
         expect(peer.locator('#detach')).to_be_disabled()
         expect(peer.locator('#save-project')).to_be_disabled()
         expect(peer.locator('#export-wav')).to_be_disabled()
+        # Keep the native start path and the real playing assertion. Retain
+        # evidence if a headless audio device remains suspended, startup fails,
+        # or this short non-looping fixture finishes before the UI is observed.
+        page.evaluate("""async () => {
+            const {AudioEngine} = await import('/src/core/engine.js');
+            const start = AudioEngine.prototype.start;
+            AudioEngine.prototype.start = function (...args) {
+                AudioEngine.prototype.start = start;
+                const engine = window.bridgePlaybackEngine = this;
+                const events = window.bridgePlaybackEvents = [];
+                const record = (phase, error = null) => {
+                    const stats = engine.getStats();
+                    events.push({phase, error, at:performance.now(),
+                        contextState:engine.context?.state ?? null,
+                        currentTime:engine.context?.currentTime ?? null,
+                        playing:stats.playing, beat:stats.beat,
+                        scheduledEvents:stats.scheduledEvents});
+                    if (events.length > 32) events.shift();
+                };
+                engine.addEventListener('statechange', () => record('engine-statechange'));
+                record('start-requested');
+                const result = start.apply(this, args);
+                record('start-returned');
+                engine.context?.addEventListener('statechange', () => record('context-statechange'));
+                result.then(() => record('start-resolved'), error => record('start-rejected', error.message));
+                return result;
+            };
+        }""")
         page.locator('#play').click()
-        expect(page.locator('#play')).to_have_attribute('aria-pressed','true')
+        try:
+            expect(page.locator('#play')).to_have_attribute('aria-pressed','true')
+        except AssertionError:
+            diagnostics = page.evaluate("""() => ({
+                visibility:document.visibilityState, focused:document.hasFocus(),
+                fields:Object.fromEntries(['notice','owner-label','transport-state','engine-state',
+                    'sample-rate','active-voices','scheduled-events','late-ticks'].map(id =>
+                        [id,document.getElementById(id)?.textContent])),
+                play:{pressed:document.getElementById('play').getAttribute('aria-pressed'),
+                    disabled:document.getElementById('play').disabled},
+                stats:window.bridgePlaybackEngine?.getStats(),
+                events:window.bridgePlaybackEvents ?? []
+            })""")
+            print('Bridge native playback failure diagnostics: ' + json.dumps(diagnostics), flush=True)
+            raise
         page.locator('#stop').click()
         with page.expect_download() as backup:
             page.locator('#save-bundle').click()
@@ -1959,8 +2236,14 @@ def check_bridge_portable_bundle(browser, origin):
         with page.expect_download() as recovered:
             page.locator('#save-bundle').click()
         assert recovered.value.path().read_bytes() == attached
-        expect(peer.locator('#connection-state')).to_have_text('Bridge disconnected')
+        # The closing document may not deliver its BroadcastChannel 'closed'
+        # message on reload (observed on Firefox). The client's default 8 s
+        # heartbeat timeout is checked every 1 s; a 5 s locator wait cannot
+        # qualify that supported fallback. Keep the disconnect assertion.
+        expect(peer.locator('#connection-state')).to_have_text('Bridge disconnected', timeout=12000)
         expect(peer.locator('#detach')).to_be_disabled()
+        expect(peer.locator('#save-project')).to_be_disabled()
+        expect(peer.locator('#export-wav')).to_be_disabled()
         peer.locator('#connect').click()
         expect(peer.locator('#connection-state')).to_have_text('Bridge connected')
         page.locator('#detach-mix').click()
@@ -2028,10 +2311,67 @@ def check_live_media_engine(browser, origin):
             if (e._voices.size!==1) return false;
             e.stop();
             const ok=!e.getStats().playing && e.getStats().beat===0 && e._voices.size===0;
-            await e.close();
             return ok;
         }""")
-        print('Live media engine: native output after sequence EOF, pause/resume single source, stop: passed', flush=True)
+        # Interrupt an actual running AudioContext with both media and a live
+        # synth voice. Resuming the device must not resume the transport or MIDI.
+        page.evaluate("""async () => {
+            const e=window.testMediaEngine;
+            window.testMediaMidi=[];
+            e.addEventListener('midi',event=>window.testMediaMidi.push(event.detail.data));
+            await e.start();
+            await e.preview(60,0.8,5);
+            const button=document.createElement('button');
+            button.id='native-media-resume-context';
+            button.textContent='Resume test audio device';
+            button.onclick=()=>e.context.resume().catch(error=>window.testMediaResumeError=error.message);
+            document.body.prepend(button);
+        }""")
+        page.wait_for_function("""() => {
+            const e=window.testMediaEngine;
+            return e.playing && e._voices.size===2 && e.getStats().peak>0.05 &&
+                window.testMediaMidi.some(data=>data[0]===0x90 && data[1]===60);
+        }""",timeout=10000)
+        page.evaluate('window.testMediaEngine.context.suspend()')
+        page.wait_for_function("""() => {
+            const e=window.testMediaEngine;
+            return e.context.state==='suspended' && !e.playing &&
+                e._voices.size===0 && e._midiQueue.length===0;
+        }""",timeout=10000)
+        assert page.evaluate("""() => {
+            const e=window.testMediaEngine;
+            const panic=window.testMediaMidi.slice(-2);
+            window.interruptedBeat=e.getStats().beat;
+            window.interruptedTime=e.context.currentTime;
+            window.interruptedMidiCount=window.testMediaMidi.length;
+            return JSON.stringify(panic)===JSON.stringify([[0xb0,123,0],[0xb9,123,0]]);
+        }"""), 'interruption must send both all-notes-off messages'
+        page.locator('#native-media-resume-context').click()
+        page.wait_for_function("""() => {
+            const e=window.testMediaEngine;
+            return window.testMediaResumeError ||
+                (e.context.state==='running' && e.context.currentTime>=window.interruptedTime+0.25);
+        }""",timeout=10000)
+        assert page.evaluate("""() => {
+            const e=window.testMediaEngine,s=e.getStats();
+            return !window.testMediaResumeError && !s.playing &&
+                s.beat===window.interruptedBeat && e._voices.size===0 &&
+                e._midiQueue.length===0 && window.testMediaMidi.length===window.interruptedMidiCount &&
+                s.peak<0.00001;
+        }"""), 'resumed device must remain stopped and silent without replaying MIDI'
+        page.locator('#native-media-start').click()
+        page.wait_for_function("""() => {
+            const e=window.testMediaEngine;
+            return window.testMediaError || (e.playing && e.getStats().peak>0.05);
+        }""",timeout=10000)
+        assert page.evaluate("""async () => {
+            const e=window.testMediaEngine;
+            const ok=!window.testMediaError && e._voices.size===1;
+            e.stop();
+            await e.close();
+            return ok && !e.playing && e._voices.size===0 && e.getStats().state==='closed';
+        }"""), 'explicit restart must use one media source and cleanly close'
+        print('Live media engine: native output after sequence EOF, pause/resume single source, interruption, silent device resume, explicit restart and stop: passed', flush=True)
     finally:
         context.close()
 
@@ -2646,7 +2986,9 @@ def run(browser_name):
                 check_editor_recovery(browser, origin)
                 check_editor_effects(browser, origin)
                 check_recorder(browser, origin)
+                check_recorder_preview_interruption(browser, origin)
                 check_arranger(browser, origin)
+                check_arranger_preview_interruption(browser, origin)
                 # Separate deliberate failure injection from genuine native IDB tests.
                 denied = browser.new_context()
                 try:
