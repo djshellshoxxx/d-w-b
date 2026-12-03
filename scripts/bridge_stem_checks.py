@@ -278,10 +278,22 @@ def check_bridge_stem_controls(browser, origin):
         before_replacement, manifest = save_bundle()
         assert manifest['tracks'][0]['gain'] == gain
 
-        # A deliberate keyboard edit starts new intent after the cancellation.
-        slider.press('Home')
+        # A deliberate keyboard edit starts new intent after cancellation.
+        # Use the page keyboard after one explicit focus: locator.press would
+        # refocus the range and conceal focus lost during a pending command.
+        peer.bring_to_front()
+        slider.focus()
+        peer.keyboard.press('Home')
         expect(page.locator('#media-track-0-gain')).to_have_value('0')
-        page.locator('#undo').click()
+        expect(peer.locator('#media-controls')).to_have_attribute('aria-busy', 'false')
+        expect(slider).to_be_focused()
+        for value in ['0.01', '0.02']:
+            peer.keyboard.press('ArrowRight')
+            expect(page.locator('#media-track-0-gain')).to_have_value(value)
+            expect(peer.locator('#media-controls')).to_have_attribute('aria-busy', 'false')
+            expect(slider).to_be_focused()
+        for _ in range(3):
+            page.locator('#undo').click()
         expect(slider).to_have_value(str(gain))
         assert save_bundle()[0] == before_replacement
 

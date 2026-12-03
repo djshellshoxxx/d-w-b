@@ -12,6 +12,31 @@ function element(tag, className, text) {
   return node;
 }
 
+// Native disabled controls lose focus while awaiting a commit. Return focus only
+// when the user has not moved elsewhere and the same authority still owns it.
+function retainFocus(control, canRestore) {
+  const doc = control.ownerDocument;
+  if (!doc || doc.activeElement !== control) return () => {};
+  let abandoned = false;
+  const abandon = () => { abandoned = true; };
+  const onFocus = event => { if (event.target !== control) abandon(); };
+  const onKey = event => { if (event.key === 'Tab' || event.key === 'Escape') abandon(); };
+  doc.addEventListener('focusin', onFocus, true);
+  doc.addEventListener('pointerdown', abandon, true);
+  doc.addEventListener('keydown', onKey, true);
+  doc.defaultView?.addEventListener('blur', abandon);
+  return () => {
+    doc.removeEventListener('focusin', onFocus, true);
+    doc.removeEventListener('pointerdown', abandon, true);
+    doc.removeEventListener('keydown', onKey, true);
+    doc.defaultView?.removeEventListener('blur', abandon);
+    if (!abandoned && canRestore() && control.isConnected && !control.disabled && doc.hasFocus() &&
+        (doc.activeElement === doc.body || doc.activeElement === doc.documentElement)) {
+      control.focus({preventScroll: true});
+    }
+  };
+}
+
 export class MediaControlsView {
   constructor(root, {read, dispatch}) {
     this.root = root;
@@ -127,16 +152,22 @@ export class MediaControlsView {
       ? {type: 'media.master.set', expectedRevision: gesture.revision, values: {gain: value}}
       : {type: 'media.track.set', expectedRevision: gesture.revision, id: entry.trackId, values: {[entry.field]: value}};
     for (const other of this.gestures.keys()) this.cancel(other);
+    const restoreFocus = retainFocus(entry.control, () => {
+      if (this.closed || entry.retired || this.root.hidden) return false;
+      const state = this.read();
+      return state.editable && state.media && gesture.authority === state.authority &&
+        gesture.epoch === state.epoch;
+    });
     this.pending = true;
     this.message = '';
-    this.render();
     try {
+      this.render();
       await this.dispatch(command);
     } catch (error) {
       this.message = error?.message || 'The stem edit could not be applied. Please try again.';
     } finally {
       this.pending = false;
-      this.render();
+      try { this.render(); } finally { restoreFocus(); }
     }
   }
 
