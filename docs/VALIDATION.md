@@ -2,7 +2,7 @@
 
 ## Physical audio acceptance kit — DW-012 / DW-024
 
-Run these tools outside the browser on an authorized test workstation with disposable synthetic audio. They never open a microphone, driver or network connection. Python 3.10+ is recommended; only the optional differential delay analyzer requires NumPy (local synthetic tests used 2.3.5). Keep device settings and recordings local unless explicitly sharing evidence.
+Run these tools outside the browser on an authorized test workstation with disposable synthetic audio. They never open a microphone, driver or network connection. Python 3.10+ is sufficient for the standard-library probe; use Python 3.11+ for the optional differential delay analyzer with NumPy 2.3.5 (local synthetic tests used Python 3.13.5). Keep device settings and recordings local unless explicitly sharing evidence.
 
 From the repository root:
 
