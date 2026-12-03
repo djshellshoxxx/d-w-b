@@ -1,4 +1,5 @@
 """Native Bridge loop controls, complete portable state and one-pass exports."""
+from collections import deque
 import io
 import json
 import struct
@@ -7,7 +8,58 @@ import wave
 from playwright.sync_api import expect
 
 
-def expect_bridge_connected(owner, peer, timeout=5000, page_errors=()):
+# Test-only bounded wire/lifecycle trace, retaining old-document events across reload.
+# Never log project snapshots, commands or media. Print only on failure.
+BRIDGE_TRACE_SCRIPT = r"""(() => {
+    const NativeChannel = window.BroadcastChannel;
+    if (!NativeChannel) return;
+    const types = new Set(['hello', 'welcome', 'ready', 'closed', 'disconnect', 'bye', 'pulse', 'ping']);
+    const trace = (event, details = {}) => {
+        try {
+            console.debug('DAW_BRIDGE_TRACE ' + JSON.stringify({
+                event, path: location.pathname, documentStart: performance.timeOrigin,
+                time: Date.now(), ...details
+            }));
+        } catch (_) { /* Diagnostics cannot interrupt native operations. */ }
+    };
+    const envelope = (direction, channel, data) => {
+        if (!data || data.app !== 'daewaeb' || !types.has(data.type)) return;
+        const {type, sender, epoch, to, revision} = data;
+        trace(direction, {channel, type, sender, epoch, to, revision});
+    };
+    window.BroadcastChannel = new Proxy(NativeChannel, {
+        construct(target, args, newTarget) {
+            const channel = Reflect.construct(target, args, newTarget);
+            if (!channel.name.startsWith('daewaeb:session:')) return channel;
+            const name = channel.name;
+            trace('channel-open', {channel: name});
+            channel.addEventListener('message', event => envelope('receive', name, event.data));
+            const send = channel.postMessage;
+            channel.postMessage = function(data) {
+                const result = send.call(this, data);
+                envelope('send', name, data);
+                return result;
+            };
+            const close = channel.close;
+            channel.close = function() {
+                const result = close.call(this);
+                trace('channel-close', {channel: name});
+                return result;
+            };
+            return channel;
+        }
+    });
+    document.addEventListener('click', event => {
+        const button = event.target?.closest?.('#connect');
+        if (button) trace('connect-click', {trusted: event.isTrusted, disabled: button.disabled});
+    }, true);
+    for (const type of ['pagehide', 'pageshow']) {
+        window.addEventListener(type, event => trace(type, {persisted: event.persisted}));
+    }
+    document.addEventListener('visibilitychange', () => trace('visibility', {state: document.visibilityState}));
+})();"""
+
+def expect_bridge_connected(owner, peer, timeout=5000, page_errors=(), connection_trace=()):
     """Keep the existing assertion; report both pages' state only on failure."""
     try:
         expect(peer.locator('#connection-state')).to_have_text('Bridge connected', timeout=timeout)
@@ -28,14 +80,24 @@ def expect_bridge_connected(owner, peer, timeout=5000, page_errors=()):
             except Exception as diagnostic_error:
                 print(f'Bridge connection failure {role}: diagnostic unavailable: {diagnostic_error}', flush=True)
         print(f'Bridge connection page errors: {list(page_errors)}', flush=True)
+        for entry in connection_trace:
+            print('Bridge connection trace: ' + entry, flush=True)
         raise
 
 
 def check_bridge_media_loop(browser, origin):
     context = browser.new_context(accept_downloads=True)
     errors = []
+    connection_trace = deque(maxlen=256)
+
+    def collect_trace(role, message):
+        if message.text.startswith('DAW_BRIDGE_TRACE '):
+            connection_trace.append(role + ' ' + message.text.removeprefix('DAW_BRIDGE_TRACE '))
+
     try:
+        context.add_init_script(BRIDGE_TRACE_SCRIPT)
         page = context.new_page()
+        page.on('console', lambda message: collect_trace('owner', message))
         page.on('pageerror', lambda error: errors.append(str(error)))
         page.goto(origin + '/bridge/?session=media-loop-ui', wait_until='domcontentloaded')
         expect(page.locator('#owner-label')).to_have_text('Session owner')
@@ -100,11 +162,12 @@ def check_bridge_media_loop(browser, origin):
         assert project['transport']['loopEnd'] == 1
 
         peer = context.new_page()
+        peer.on('console', lambda message: collect_trace('peer', message))
         peer.on('pageerror', lambda error: errors.append(str(error)))
         peer.goto(origin + '/mixer/?session=media-loop-ui', wait_until='domcontentloaded')
         expect(peer.locator('#connection-state')).to_have_text('Standalone')
         peer.locator('#connect').click()
-        expect_bridge_connected(page, peer, page_errors=errors)
+        expect_bridge_connected(page, peer, page_errors=errors, connection_trace=connection_trace)
         expect(peer.locator('#loop')).to_be_enabled()
         expect(peer.locator('#loop')).to_be_checked()
         for control in ['detach', 'save-project', 'export-wav']:
@@ -179,7 +242,7 @@ def check_bridge_media_loop(browser, origin):
         expect(peer.locator('#loop')).to_be_disabled()
         expect(peer.locator('#detach')).to_be_disabled()
         peer.locator('#connect').click()
-        expect_bridge_connected(page, peer, page_errors=errors)
+        expect_bridge_connected(page, peer, page_errors=errors, connection_trace=connection_trace)
         expect(peer.locator('#loop')).to_be_enabled()
         expect(peer.locator('#loop')).to_be_checked()
         page.locator('#detach-mix').click()
