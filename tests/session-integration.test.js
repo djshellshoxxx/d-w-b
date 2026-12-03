@@ -316,12 +316,16 @@ for (const missed of ['hello', 'welcome']) {
     const client = new SessionClient('mixer', session);
     const observer = new BroadcastChannel('daewaeb:session:' + session);
     let connection, timer, helloCount = 0, dropped = false;
+    const sendHello = client.send.bind(client);
+    client.send = (type, ...args) => {
+      if (type === 'hello') helloCount++;
+      return sendHello(type, ...args);
+    };
     try {
       const firstHello = new Promise((resolve, reject) => {
         timer = setTimeout(() => reject(new Error('Initial hello not observed')), 2000);
         observer.onmessage = ({ data }) => {
           if (data.sender === client.id && data.type === 'hello') {
-            helloCount++;
             clearTimeout(timer);
             resolve();
           }
@@ -357,7 +361,7 @@ for (const missed of ['hello', 'welcome']) {
       if (missed === 'welcome') assert.equal(dropped, true);
       assert.equal(host.peers.size, 1);
       // The successful handshake must have been prompted by a second hello.
-      assert.ok(helloCount >= 1);
+      assert.ok(helloCount >= 2, 'A missed handshake must send a second hello');
       assert.equal(client.resolveConnect, null);
     } finally {
       clearTimeout(timer);
