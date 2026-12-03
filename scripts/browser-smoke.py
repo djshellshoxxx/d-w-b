@@ -1467,6 +1467,75 @@ def check_recorder(browser, origin):
         context.close()
 
 
+def check_arranger_preview_interruption(browser, origin):
+    """Native Arranger interruption and explicit replay, with synthetic audio."""
+    import hashlib
+    import io
+    import struct
+    context = browser.new_context(accept_downloads=True)
+    try:
+        page = context.new_page()
+        page.add_init_script("""(() => {
+          const C=globalThis.AudioContext||globalThis.webkitAudioContext;
+          const create=C.prototype.createBufferSource;
+          window.arrPreviewProbe=[];
+          C.prototype.createBufferSource=function(...args){
+            const source=create.apply(this,args);
+            window.arrPreviewProbe.push({context:this,source});
+            return source;
+          };
+        })()""")
+        page.goto(origin + '/arranger/', wait_until='domcontentloaded')
+        output=io.BytesIO()
+        with wave.open(output, 'wb') as wav:
+            wav.setparams((1, 2, 8000, 0, 'NONE', 'not compressed'))
+            wav.writeframes(struct.pack('<h', 4096)*160000)
+        expect(page.locator('#arr-import')).to_be_enabled(timeout=15000)
+        page.locator('#arr-import').set_input_files({
+            'name':'preview.wav', 'mimeType':'audio/wav', 'buffer':output.getvalue(),
+        })
+        expect(page.locator('#arr-info')).to_contain_text('160000 frames')
+        expect(page.locator('#arr-recovery')).to_contain_text('Local recovery saved.',timeout=15000)
+        with page.expect_download() as before:
+            page.locator('#arr-export').click()
+        digest=hashlib.sha256(before.value.path().read_bytes()).hexdigest()
+        page.locator('#arr-play').click()
+        expect(page.locator('#arr-state')).to_have_text('Playing')
+        assert page.evaluate('window.arrPreviewProbe.length===1 && window.arrPreviewProbe[0].context.state==="running"')
+        page.evaluate("""async () => {
+          window.arrOld=window.arrPreviewProbe[0];
+          window.arrOldHandler=window.arrOld.context.onstatechange;
+          await window.arrOld.context.suspend();
+        }""")
+        page.wait_for_function('window.arrOld.context.state==="closed"',timeout=10000)
+        expect(page.locator('#arr-stop')).to_be_disabled()
+        expect(page.locator('#arr-state')).to_have_text('Stopped')
+        expect(page.locator('#arr-feedback')).to_contain_text('Audio preview interrupted.')
+        assert page.evaluate("""async () => {
+          const {context,source}=window.arrOld;
+          return context.onstatechange===null && source.onended===null &&
+            await context.resume().then(()=>false,()=>true);
+        }""")
+        page.locator('#arr-play').click()
+        expect(page.locator('#arr-state')).to_have_text('Playing')
+        assert page.evaluate("""() => {
+          const next=window.arrPreviewProbe[1];
+          window.arrOldHandler();
+          return window.arrPreviewProbe.length===2 && next.context!==window.arrOld.context &&
+            next.source!==window.arrOld.source && next.context.state==='running';
+        }""")
+        expect(page.locator('#arr-stop')).to_be_enabled()
+        page.locator('#arr-stop').click()
+        page.wait_for_function('window.arrPreviewProbe[1].context.state==="closed"',timeout=10000)
+        expect(page.locator('#arr-stop')).to_be_disabled()
+        with page.expect_download() as after:
+            page.locator('#arr-export').click()
+        assert hashlib.sha256(after.value.path().read_bytes()).hexdigest()==digest
+        print('Arranger native preview interruption, explicit restart, stale callback isolation and exact WAV: passed',flush=True)
+    finally:
+        context.close()
+
+
 def check_arranger(browser, origin):
     import io
     import struct
@@ -2877,6 +2946,7 @@ def run(browser_name):
                 check_recorder(browser, origin)
                 check_recorder_preview_interruption(browser, origin)
                 check_arranger(browser, origin)
+                check_arranger_preview_interruption(browser, origin)
                 # Separate deliberate failure injection from genuine native IDB tests.
                 denied = browser.new_context()
                 try:

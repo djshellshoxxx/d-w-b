@@ -25,7 +25,8 @@ function controls(){
 function stop(){
   generation++;
   if(source){source.onended=null;try{source.stop();}catch{}source.disconnect();source=null;}
-  const old=context;context=null;old?.close().catch(()=>{});
+  const old=context;context=null;
+  if(old){old.onstatechange=null;old.close().catch(()=>{});}
   $('arr-state').textContent='Stopped';controls();
 }
 function recoveryStatus(message){$('arr-recovery').textContent=message;}
@@ -325,7 +326,13 @@ $('arr-play').onclick=async()=>{
     }
     const node=source=c.createBufferSource();node.buffer=buffer;node.connect(c.destination);
     node.onended=()=>{if(token===generation)stop();};
+    const checkPreviewContext=()=>{
+      if(token!==generation||context!==c||c.state==='running')return;
+      stop();feedback('Audio preview interrupted. Press Play again when the device is available.');
+    };
+    c.onstatechange=checkPreviewContext;
     node.start();$('arr-state').textContent='Playing';
+    checkPreviewContext();
   }catch(error){if(token===generation){stop();feedback(error.message);}}
 };
 $('arr-stop').onclick=stop;
