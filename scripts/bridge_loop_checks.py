@@ -241,8 +241,15 @@ def check_bridge_media_loop(browser, origin):
         expect(peer.locator('#connection-state')).to_have_text('Bridge disconnected', timeout=8000)
         expect(peer.locator('#loop')).to_be_disabled()
         expect(peer.locator('#detach')).to_be_disabled()
+        # The owner download/reload can leave the peer without native input focus.
+        # Activate the peer explicitly; still require a real pointer click and handshake.
+        peer.bring_to_front()
+        reconnect_clicks = sum('peer ' in entry and '"event":"connect-click"' in entry
+                               and '"trusted":true' in entry for entry in connection_trace)
         peer.locator('#connect').click()
         expect_bridge_connected(page, peer, page_errors=errors, connection_trace=connection_trace)
+        assert sum('peer ' in entry and '"event":"connect-click"' in entry
+                   and '"trusted":true' in entry for entry in connection_trace) > reconnect_clicks, 'Missing trusted reconnect click'
         expect(peer.locator('#loop')).to_be_enabled()
         expect(peer.locator('#loop')).to_be_checked()
         page.locator('#detach-mix').click()
