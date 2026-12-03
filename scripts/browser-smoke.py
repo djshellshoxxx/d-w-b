@@ -2785,10 +2785,13 @@ def run(browser_name):
                         const mediaBytes = await bridgeMediaFixture();
                         const bytes = encodeBridgeBundle(a,mediaBytes);
                         const mediaToken = await mediaStore.initializePair(bytes);
-                        const recovered = await mediaOwner.claim() && mediaOwner.writable && mediaOwner.host.active &&
+                        const claimed = await mediaOwner.claim();
+                        const restored = mediaOwner.captureCheckpoint(mediaOwner.combinedStore);
+                        const recovered = claimed && mediaOwner.writable && mediaOwner.host.active &&
                             mediaOwner.project.transport.loop && !mediaOwner.getStats().playing &&
-                            mediaOwner.getStats().beat === 0 && mediaOwner.mediaBytes?.byteLength === mediaBytes.byteLength &&
-                            new Uint8Array(mediaBytes).every((byte,i) => byte === new Uint8Array(mediaOwner.mediaBytes)[i]);
+                            mediaOwner.getStats().beat === 0 && mediaOwner.hasAttachedMix && mediaOwner.engine.hasMedia &&
+                            restored.mediaBytes?.byteLength === mediaBytes.byteLength &&
+                            new Uint8Array(mediaBytes).every((byte,i) => byte === new Uint8Array(restored.mediaBytes)[i]);
                         const retained = await mediaStore.read();
                         return recovered && retained.token === mediaToken &&
                             new Uint8Array(bytes).every((byte,i) => byte === new Uint8Array(retained.bytes)[i]);
