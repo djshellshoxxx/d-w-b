@@ -7,6 +7,30 @@ import wave
 from playwright.sync_api import expect
 
 
+def expect_bridge_connected(owner, peer, timeout=5000, page_errors=()):
+    """Keep the existing assertion; report both pages' state only on failure."""
+    try:
+        expect(peer.locator('#connection-state')).to_have_text('Bridge connected', timeout=timeout)
+    except AssertionError:
+        for role, target in [('owner', owner), ('peer', peer)]:
+            try:
+                details = target.locator('body').evaluate("""() => {
+                    const text = id => document.getElementById(id)?.textContent?.trim() ?? null;
+                    return {
+                        url: location.pathname, visibility: document.visibilityState,
+                        focused: document.hasFocus(), owner: text('owner-label'),
+                        peers: text('peer-list'), notice: text('notice'), feedback: text('feedback'),
+                        connection: text('connection-state'), revision: text('revision'),
+                        save: text('save-status'), connectDisabled: document.getElementById('connect')?.disabled,
+                    };
+                }""", timeout=2000)
+                print(f'Bridge connection failure {role}: {json.dumps(details)}', flush=True)
+            except Exception as diagnostic_error:
+                print(f'Bridge connection failure {role}: diagnostic unavailable: {diagnostic_error}', flush=True)
+        print(f'Bridge connection page errors: {list(page_errors)}', flush=True)
+        raise
+
+
 def check_bridge_media_loop(browser, origin):
     context = browser.new_context(accept_downloads=True)
     errors = []
@@ -80,7 +104,7 @@ def check_bridge_media_loop(browser, origin):
         peer.goto(origin + '/mixer/?session=media-loop-ui', wait_until='domcontentloaded')
         expect(peer.locator('#connection-state')).to_have_text('Standalone')
         peer.locator('#connect').click()
-        expect(peer.locator('#connection-state')).to_have_text('Bridge connected')
+        expect_bridge_connected(page, peer, page_errors=errors)
         expect(peer.locator('#loop')).to_be_enabled()
         expect(peer.locator('#loop')).to_be_checked()
         for control in ['detach', 'save-project', 'export-wav']:
@@ -155,7 +179,7 @@ def check_bridge_media_loop(browser, origin):
         expect(peer.locator('#loop')).to_be_disabled()
         expect(peer.locator('#detach')).to_be_disabled()
         peer.locator('#connect').click()
-        expect(peer.locator('#connection-state')).to_have_text('Bridge connected')
+        expect_bridge_connected(page, peer, page_errors=errors)
         expect(peer.locator('#loop')).to_be_enabled()
         expect(peer.locator('#loop')).to_be_checked()
         page.locator('#detach-mix').click()
