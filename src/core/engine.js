@@ -155,8 +155,18 @@ export class AudioEngine extends EventTarget {
     if (!this.context) {
       const Context = globalThis.AudioContext || globalThis.webkitAudioContext;
       if (!Context) throw new Error('Web Audio is unavailable in this browser.');
-      this.context = new Context({ latencyHint: 'interactive' });
-      this.graph = createGraph(this.context, this.project, true);
+      const context = new Context({ latencyHint: 'interactive' });
+      let graph;
+      try {
+        graph = createGraph(context, this.project, true);
+      } catch (error) {
+        // An incomplete graph is not a usable audio context. Release the
+        // failed allocation and leave the engine retryable.
+        try { await context.close(); } catch { /* Preserve initialization failure. */ }
+        throw error;
+      }
+      this.context = context;
+      this.graph = graph;
       this.context.addEventListener('statechange', () => {
         if (this.context.state !== 'running' && (this.playing || this._voices.size || this._midiQueue.length)) {
           this._position = this._currentPosition();

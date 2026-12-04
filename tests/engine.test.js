@@ -537,3 +537,50 @@ for (const boundary of ['source creation', 'source start']) {
     } finally { await engine.close(); globalThis.AudioContext = previous; }
   });
 }
+
+for (const failure of ['createGain', 'createAnalyser', 'createStereoPanner', 'secondPanner']) {
+  test(`failed audio graph initialization at ${failure} closes the context and permits retry`, async () => {
+    const previous = globalThis.AudioContext;
+    const contexts = [];
+    class FailingContext extends FakeContext {
+      constructor() { super(); this.first = contexts.length === 0; contexts.push(this); }
+      panners = 0;
+      createGain() {
+        if (this.first && failure === 'createGain') throw new Error('Injected graph failure');
+        return super.createGain();
+      }
+      createAnalyser() {
+        if (this.first && failure === 'createAnalyser') throw new Error('Injected graph failure');
+        return super.createAnalyser();
+      }
+      createStereoPanner() {
+        this.panners++;
+        if (this.first && (failure === 'createStereoPanner' ||
+          (failure === 'secondPanner' && this.panners === 2))) throw new Error('Injected graph failure');
+        return super.createStereoPanner();
+      }
+    }
+    globalThis.AudioContext = FailingContext;
+    const engine = new AudioEngine();
+    try {
+      engine.setProject(oneNoteProject());
+      await assert.rejects(engine.start(), /Injected graph failure/);
+      assert.equal(contexts.length, 1);
+      assert.equal(contexts[0].state, 'closed');
+      assert.equal(engine.context, null);
+      assert.equal(engine.graph, null);
+      assert.equal(engine._timer, null);
+      assert.equal(engine.getStats().playing, false);
+      await engine.start();
+      assert.equal(contexts.length, 2);
+      assert.equal(engine.context, contexts[1]);
+      assert.equal(engine.graph.channels.size, 2);
+      assert.equal(engine.getStats().playing, true);
+      assert.equal(engine.context.sources.length, 1);
+      assert.equal(engine.context.sources[0].starts.length, 1);
+    } finally {
+      await engine.close();
+      globalThis.AudioContext = previous;
+    }
+  });
+}
