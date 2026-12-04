@@ -222,3 +222,47 @@ test('cached v2 hosts without controls support ordinary edits and retain incompl
     assert.equal(tool.hasAttachedMix, true);
   } finally { host.close(); tool.close(); restore(); }
 });
+
+
+test('queued host commands and actions cannot outlive a replaced peer handshake', async () => {
+  for (const action of ['command', 'preview']) {
+    for (const [replace, disconnect] of [[false,false],[false,true],[true,false],[true,true]]) {
+      let effects = 0;
+      const host = new SessionHost({session:'queued-peer', getSnapshot:() => snapshot(0),
+        onCommand:() => { effects++; }, onAction:() => { effects++; }});
+      const responses = [];
+      host.active = true;
+      host.send = (type, values) => { if (type === 'response') responses.push(values); };
+      const receive = (type, values = {}) => host.receive({
+        app:'daewaeb',version:2,session:host.session,sender:'peer',
+        epoch:host.epoch,type,...values,
+      });
+      let release;
+      try {
+        receive('hello',{kind:'mixer'});
+        receive('ready');
+        host.queue = new Promise(resolve => { release = resolve; });
+        receive('request',{requestId:'queued',action,revision:0,payload:{}});
+        if (replace) {
+          receive('hello',{kind:'mixer'});
+          receive('ready');
+        }
+        if (disconnect) host.disconnect('peer');
+        release();
+        await host.queue;
+        const accepted = !replace && !disconnect;
+        const scenario = `${action}: replace=${replace}, disconnect=${disconnect}`;
+        assert.equal(effects, accepted ? 1 : 0, scenario);
+        assert.equal(responses.length, 1, scenario);
+        assert.equal(responses[0].ok, accepted, scenario);
+        if (!accepted) assert.match(responses[0].error, /connection ended/i, scenario);
+        if (replace && !disconnect) {
+          receive('request',{requestId:'fresh',action,revision:0,payload:{}});
+          await host.queue;
+          assert.equal(effects, 1, 'the current handshake can still act');
+          assert.equal(responses[1].ok, true);
+        }
+      } finally { release?.(); host.close(); }
+    }
+  }
+});
