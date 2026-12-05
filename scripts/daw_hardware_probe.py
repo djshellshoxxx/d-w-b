@@ -7,6 +7,7 @@ import array
 import hashlib
 import json
 import math
+import random
 from pathlib import Path
 import sys
 import tempfile
@@ -126,11 +127,15 @@ def verify_fixture(path, offset_frames=0, min_isolation_db=20.0):
         active_min = min(rms(c, a, a+active_window)
                          for a in range(start, end-active_window+1, active_window//2))
         fundamental = tone(c,start,end,hz)
+        # RMS alone cannot distinguish the expected tone from replacement noise.
+        active_tone_min = min(tone(c, a, a+active_window, hz)
+                              for a in range(start, end-active_window+1, active_window//2))
         other = tone(c,start,end,880 if c==0 else 440)
         required = 10**(min_isolation_db/20)
         full_scale = sum(v in (-32768, 32767) for v in values[c::2])
         checks = {'signal_present':signal >= 32,
                   'active_continuity':active_min >= max(32, signal/2),
+                  'active_tone_continuity':active_tone_min >= max(32, fundamental/2),
                   'no_full_scale_samples':full_scale == 0,
                   'channel_isolation':signal >= 32 and signal >= required*leakage,
                   'quiet_intervals':signal >= 32 and signal >= required*silence,
@@ -138,6 +143,7 @@ def verify_fixture(path, offset_frames=0, min_isolation_db=20.0):
         results.append({'channel':c+1,'expected_hz':hz,'signal_rms_pcm':round(signal,3),
                         'other_channel_rms_pcm':round(leakage,3),'quiet_rms_pcm':round(silence,3),
                         'minimum_active_50ms_rms_pcm':round(active_min,3),
+                        'minimum_active_50ms_tone_pcm':round(active_tone_min,3),
                         'isolation_db':ratio(signal,leakage),'quiet_ratio_db':ratio(signal,silence),
                         'full_scale_samples':full_scale,
                         'expected_tone_pcm':round(fundamental,3),'other_tone_pcm':round(other,3),
@@ -187,6 +193,25 @@ def fixture_test():
             assert not dropout['pass']
             assert not dropout['channels'][channel]['checks']['active_continuity']
             assert dropout['channels'][channel]['checks']['expected_tone']
+        # Noise can mask a dropout in RMS while the expected tone is absent.
+        for channel, start in ((0, 85*RATE//100), (1, 2375*RATE//1000)):
+            a,b = left[:],right[:]
+            target = (a,b)[channel]
+            rng = random.Random(136+channel)
+            target[start:start+RATE//5] = array.array('h', (rng.randint(-10000,10000) for _ in range(RATE//5)))
+            masked = verify_fixture(write(f'masked-dropout-{channel}.wav',a,b))
+            checks = masked['channels'][channel]['checks']
+            assert checks['active_continuity'] and checks['expected_tone']
+            assert not masked['pass'], f'Noise-masked dropout accepted on channel {channel+1}'
+            assert not checks['active_tone_continuity']
+        # Small amounts of noise must not cause a false failure.
+        rng = random.Random(137)
+        a,b = left[:],right[:]
+        for channel, target in enumerate((a,b)):
+            start = RATE*(6+15*channel)//10
+            for i in range(start,start+RATE*8//10):
+                target[i] += rng.randint(-300,300)
+        assert verify_fixture(write('continuous-with-noise.wav',a,b))['pass']
         # A uniformly attenuated but continuous signal must still qualify.
         assert verify_fixture(write('attenuated.wav',[round(v/8) for v in left],[round(v/8) for v in right]))['pass']
         assert verify_fixture(write('polarity.wav',[-v for v in left],[-v for v in right]))['pass']
@@ -197,7 +222,7 @@ def fixture_test():
             try: verify_fixture(original,bad)
             except ValueError: pass
             else: raise AssertionError('Invalid offset accepted')
-        return {'fixture_tests':'passed','cases':['correct mapping','swapped channels rejected','25% leakage rejected','silence rejected','full-scale clipping rejected','inter-tone noise rejected','left dropout rejected','right dropout rejected','uniform attenuation accepted','polarity inversion accepted','known delay with explicit offset accepted','wrong offset rejected','negative offset rejected','out-of-range offset rejected']}
+        return {'fixture_tests':'passed','cases':['correct mapping','swapped channels rejected','25% leakage rejected','silence rejected','full-scale clipping rejected','inter-tone noise rejected','left dropout rejected','right dropout rejected','left noise-masked dropout rejected','right noise-masked dropout rejected','continuous tone with small noise accepted','uniform attenuation accepted','polarity inversion accepted','known delay with explicit offset accepted','wrong offset rejected','negative offset rejected','out-of-range offset rejected']}
 
 def self_test():
     with tempfile.TemporaryDirectory() as d:
