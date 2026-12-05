@@ -52,6 +52,13 @@ function emit(target, type, detail) {
   target.dispatchEvent(new CustomEvent(type, { detail }));
 }
 
+function mediaBufferLength(mix, transport) {
+  // Native looping clamps loopEnd to the buffer duration. Silence-pad short
+  // media so its loop remains aligned with the composition's musical region.
+  const loopFrames = transport.loop ? Math.ceil(transport.loopEnd * 60 / transport.bpm * mix.sampleRate) : 0;
+  return Math.max(mix.length, loopFrames);
+}
+
 export class AudioEngine extends EventTarget {
   constructor() {
     super();
@@ -77,14 +84,16 @@ export class AudioEngine extends EventTarget {
 
   // Explicit bytes attach a validated, privately owned PCM mix; null detaches.
   // Omitted media preserves the current mix during ordinary composition edits.
-  // The session controller must guard adoption, recovery and history before using
-  // this API. No existing UI/peer command attaches media yet.
+  // The session controller guards adoption, recovery and history before using
+  // this API; connected peers never own a separate media playback source.
   get hasMedia() { return this._media !== null; }
 
   setProject(project, mediaBytes = undefined) {
     if (this._closed) throw new Error('This audio engine has been closed.');
     const next = validateProject(project);
     const prior = this.project;
+    const priorMedia = this._media;
+    const priorBuffer = this._mediaBuffer;
     const position = this._currentPosition();
     const replaceMedia = mediaBytes !== undefined && (mediaBytes !== null || this._media !== null);
     let media = this._media;
@@ -95,9 +104,11 @@ export class AudioEngine extends EventTarget {
         const decoded = decodeMediaMix(mediaBytes);
         media = mixPcmTracks(decoded.tracks, decoded.masterGain);
       }
-      buffer = media && this.context ? this._makeMediaBuffer(this.context, media) : null;
+      buffer = null;
     }
-    if (media && next.transport.loop) throw new Error('Disable loop playback before attaching audio media.');
+    if (media && this.context && (!buffer || buffer.length !== mediaBufferLength(media, next.transport))) {
+      buffer = this._makeMediaBuffer(this.context, media, next.transport);
+    }
     // Media replacement or tempo change invalidates pending audio starts as
     // well as live sources. Stop at zero rather than silently stretching PCM.
     if (replaceMedia || (media && prior && prior.transport.bpm !== next.transport.bpm)) {
@@ -112,7 +123,28 @@ export class AudioEngine extends EventTarget {
     const notesChanged = prior && (JSON.stringify(prior.notes) !== JSON.stringify(next.notes) || JSON.stringify(prior.drums) !== JSON.stringify(next.drums));
     this.project = next;
     if (this.context && this.graph) updateMix(this.context, this.graph, next);
-    if (this.playing && (timingChanged || notesChanged)) this._reanchor(position);
+    if (this.playing && (timingChanged || notesChanged)) {
+      try {
+        this._reanchor(position);
+      } catch (error) {
+        // Source allocation/start can fail after the old voice was canceled.
+        // Restore the authority the controller still owns, without restarting
+        // audio or exposing the uncommitted project through a status event.
+        this._operation++;
+        this.playing = false;
+        this.project = prior;
+        this._media = priorMedia;
+        this._mediaBuffer = priorBuffer;
+        this._position = position;
+        this._anchorBeat = position;
+        this._cursor = position;
+        this._anchorTime = this.context?.currentTime ?? 0;
+        this._cancelVoices();
+        if (this.context && this.graph) updateMix(this.context, this.graph, prior, false);
+        emit(this, 'statechange', this.getStats());
+        throw error;
+      }
+    }
     if (this.context && (!prior || prior.settings.schedulerIntervalMs !== next.settings.schedulerIntervalMs)) this._startTimer();
     emit(this, 'statechange', this.getStats());
   }
@@ -123,8 +155,18 @@ export class AudioEngine extends EventTarget {
     if (!this.context) {
       const Context = globalThis.AudioContext || globalThis.webkitAudioContext;
       if (!Context) throw new Error('Web Audio is unavailable in this browser.');
-      this.context = new Context({ latencyHint: 'interactive' });
-      this.graph = createGraph(this.context, this.project, true);
+      const context = new Context({ latencyHint: 'interactive' });
+      let graph;
+      try {
+        graph = createGraph(context, this.project, true);
+      } catch (error) {
+        // An incomplete graph is not a usable audio context. Release the
+        // failed allocation and leave the engine retryable.
+        try { await context.close(); } catch { /* Preserve initialization failure. */ }
+        throw error;
+      }
+      this.context = context;
+      this.graph = graph;
       this.context.addEventListener('statechange', () => {
         if (this.context.state !== 'running' && (this.playing || this._voices.size || this._midiQueue.length)) {
           this._position = this._currentPosition();
@@ -174,21 +216,27 @@ export class AudioEngine extends EventTarget {
     return positionAt(this._absoluteBeat(), this.project.transport, this._endBeat());
   }
 
-  _makeMediaBuffer(context, mix) {
-    const buffer = context.createBuffer(2, mix.length, mix.sampleRate);
+  _makeMediaBuffer(context, mix, transport = this.project.transport) {
+    const buffer = context.createBuffer(2, mediaBufferLength(mix, transport), mix.sampleRate);
     for (let channel = 0; channel < 2; channel++) buffer.getChannelData(channel).set(mix.getChannelData(channel));
     return buffer;
   }
 
   _scheduleMedia() {
     if (!this._media) return;
-    const offset = this._anchorBeat * 60 / this.project.transport.bpm;
+    const transport = this.project.transport;
+    const offset = this._anchorBeat * 60 / transport.bpm;
     const duration = this._media.length / this._media.sampleRate;
-    if (offset >= duration) return;
+    if (!transport.loop && offset >= duration) return;
     const context = this.context;
     this._mediaBuffer ??= this._makeMediaBuffer(context, this._media);
     const source = context.createBufferSource();
     source.buffer = this._mediaBuffer;
+    source.loop = transport.loop;
+    if (transport.loop) {
+      source.loopStart = transport.loopStart * 60 / transport.bpm;
+      source.loopEnd = transport.loopEnd * 60 / transport.bpm;
+    }
     source.connect(this.graph.master);
     let cleaned = false;
     const cleanup = () => {
@@ -199,11 +247,12 @@ export class AudioEngine extends EventTarget {
     };
     const voice = {
       start: this._anchorTime,
-      end: this._anchorTime + duration - offset,
+      end: transport.loop ? Infinity : this._anchorTime + duration - offset,
       cancel(now) {
         // Disconnect immediately, including if the audio clock is suspended.
         // A canceled media source must never overlap its successor.
         try { source.stop(now); } catch { /* Already ended. */ }
+        this.end = Math.min(this.end, now);
         cleanup();
       },
     };
