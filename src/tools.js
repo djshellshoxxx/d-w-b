@@ -5,6 +5,7 @@ import { encodePatternMidi } from './core/midi-export.js';
 import { renderTrackPreview } from './core/engine.js';
 import { bindWorkspaceLink, workspaceTarget } from './workspace-navigation.js';
 import { safeSession } from './core/session.js';
+import { MediaControlsView } from './media-controls.js';
 
 const kind = document.body.dataset.tool;
 const isPiano = kind === 'piano-roll';
@@ -100,10 +101,28 @@ app.innerHTML = `<div class="tool-shell">
   </section>
   <section class="panel telemetry-panel" aria-label="Audio system monitor"><div class="telemetry-engraving"><span>SYSTEM<br>MONITOR</span><small>ENGINE TELEMETRY</small></div><div class="screen-housing telemetry-housing"><dl class="tool-stats"><div class="tool-stat"><dt>Audio engine</dt><dd id="engine-state" class="mono">Idle</dd></div><div class="tool-stat"><dt>Active voices</dt><dd id="active-voices" class="mono">0</dd></div><div class="tool-stat"><dt>Sample rate</dt><dd id="sample-rate" class="mono">Not started</dd></div><div class="tool-stat"><dt>Project revision</dt><dd id="revision" class="mono">0</dd></div></dl></div></section>
   <div class="tool-notice" id="feedback" role="status" aria-live="polite">Opening your local workspace…</div>
-  <div class="tool-body">${isPiano ? pianoMarkup() : mixerMarkup()}<aside class="tool-sidebar">${soundControls()}<section class="panel"><h2>${isPiano ? 'A pattern of your own' : 'One mix, two views'}</h2><p>${isPiano ? 'Note length and velocity apply to newly placed notes. Click a piano key to audition it. This pattern is eight quarter-note beats long.' : 'Mute silences a track. Solo isolates selected tracks. The master fader controls their combined output. Meters report actual audio peaks.'}</p><p id="mode-description">Standalone mode owns its own audio and project. Connecting saves your local work before switching to the Bridge project.</p>${isPiano ? '<button class="button" id="starter-notes">Load starter notes</button>' : '<p>Audio-file channels and insert effects are planned. This prototype mixes its built-in synthesizer and drum sequence.</p>'}</section></aside></div>
+  ${isPiano ? '' : '<section class="panel media-controls" id="media-controls" hidden></section>'}
+  <div class="tool-body">${isPiano ? pianoMarkup() : mixerMarkup()}<aside class="tool-sidebar">${soundControls()}<section class="panel"><h2>${isPiano ? 'A pattern of your own' : 'One mix, two views'}</h2><p>${isPiano ? 'Note length and velocity apply to newly placed notes. Click a piano key to audition it. This pattern is eight quarter-note beats long.' : 'Mute silences a track. Solo isolates selected tracks. The master fader controls their combined output. Meters report actual audio peaks.'}</p><p id="mode-description">Standalone mode owns its own audio and project. Connecting saves your local work before switching to the Bridge project.</p>${isPiano ? '<button class="button" id="starter-notes">Load starter notes</button>' : '<p>Attach an imported mix in Bridge to control its stems here. Import WAVs in the separate Imported audio mixer. Insert effects for connected channels are planned.</p>'}</section></aside></div>
   </main><footer class="tool-footer"><span>Local audio · portable projects · optional Bridge connection</span><span>Session <span id="session-name" class="mono"></span></span></footer></div>`;
 
 window.name = workspaceTarget(kind, sessionId);
+const mediaView = isPiano ? null : new MediaControlsView($('media-controls'), {
+  read: () => ({
+    media: controller.mediaControls ?? null,
+    attached: controller.hasAttachedMix,
+    revision: controller.revision,
+    authority: controller.client,
+    epoch: controller.client?.epoch,
+    editable: controller.mode === 'connected',
+    reason: controller.mode === 'connecting' ? 'Connecting to Bridge. Stem controls will be available after the current mix arrives.' :
+      'Bridge disconnected. Reconnect to edit the attached stems.',
+  }),
+  dispatch: async command => {
+    flushRanges();
+    await commandChain;
+    await controller.dispatch(command);
+  },
+});
 for (const id of ['brand-link', 'bridge-link']) bindWorkspaceLink($(id), 'bridge', sessionId, message => feedback(message, true));
 bindWorkspaceLink($('other-tool-link'), isPiano ? 'mixer' : 'piano-roll', sessionId, message => feedback(message, true));
 $('session-name').textContent = sessionId;
@@ -185,15 +204,21 @@ function syncStatus() {
   const mode = controller.mode;
   $('connection-dot').className = `tool-state-dot ${mode}`;
   $('connection-state').textContent = { standalone: 'Standalone', connecting: 'Connecting…', connected: 'Bridge connected', disconnected: 'Bridge disconnected' }[mode] || mode;
-  $('connect').hidden = mode === 'connected';
-  $('connect').disabled = mode === 'connecting';
-  $('connect').textContent = mode === 'disconnected' ? 'Reconnect' : 'Connect to Bridge';
+  const connect = $('connect');
+  const connectHidden = mode === 'connected';
+  const connectDisabled = mode === 'connecting';
+  const connectLabel = mode === 'disconnected' ? 'Reconnect' : 'Connect to Bridge';
+  // Blur schedules syncProject during a native pointer gesture. Preserve the
+  // button's existing text node and attributes when its state is unchanged.
+  if (connect.hidden !== connectHidden) connect.hidden = connectHidden;
+  if (connect.disabled !== connectDisabled) connect.disabled = connectDisabled;
+  if (connect.textContent !== connectLabel) connect.textContent = connectLabel;
   $('detach').hidden = mode === 'standalone';
   const partial = controller.hasAttachedMix;
   $('detach').disabled = mode === 'connecting' || partial;
   $('save-project').disabled = mode === 'connecting' || partial;
   $('export-wav').disabled = exportingWav || mode === 'connecting' || partial;
-  $('loop').disabled = partial;
+  $('loop').disabled = mode === 'connecting' || mode === 'disconnected';
   if (isPiano) {
     $('piano-undo').disabled = mode !== 'standalone' || !controller.history.length;
     $('piano-redo').disabled = mode !== 'standalone' || !controller.future.length;
@@ -203,12 +228,13 @@ function syncStatus() {
   $('load-project').disabled = mode !== 'standalone';
   $('load-project').title = mode === 'standalone' ? '' : 'Load the connected project from the Bridge, or use standalone mode.';
   $('mode-description').textContent = partial
-    ? 'Audio is attached in Bridge. Save the complete bundle or export the mix WAV there. Detach the mix in Bridge to take a standalone copy.'
+    ? 'Audio follows the Bridge loop and transport. Save the complete bundle or export the complete mix once in Bridge. Detach the mix in Bridge to take a standalone copy.'
     : mode === 'connected'
     ? 'The Bridge owns audio, timing, and saving. Edits here update its project. Use standalone to take a stopped local copy with you.'
     : mode === 'disconnected'
       ? 'The Bridge stopped responding. Your last received project is kept here. Reconnect or use standalone to continue with a stopped local copy.'
       : 'Standalone mode owns its own audio and project. Connecting saves your local work before switching to the Bridge project.';
+  mediaView?.render();
 }
 
 function syncProject() {
@@ -548,4 +574,4 @@ if (!initialized) {
 app.inert = false;
 app.removeAttribute('aria-busy');
 const statsTimer = initialized ? setInterval(updateStats, 100) : null;
-window.addEventListener('pagehide', () => { clearInterval(statsTimer); clearTimeout(waveformTimer); controller.close(); });
+window.addEventListener('pagehide', () => { clearInterval(statsTimer); clearTimeout(waveformTimer); mediaView?.close(); controller.close(); });

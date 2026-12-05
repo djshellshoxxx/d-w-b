@@ -51,13 +51,38 @@ test('invalid and stale preparations cannot discard current state or redo', asyn
   assert.throws(() => stale.commit(), /changed before commit/);
   h.prepareUndo().commit();
   assert.equal(h.canRedo, true);
-  assert.throws(() => h.prepareReplace({...p,transport:{...p.transport,loop:true}}), /Disable loop/);
+  assert.throws(() => h.prepareReplace({...p,transport:{...p.transport,loopStart:4,loopEnd:4}}), /Loop end must be after/);
   assert.throws(() => h.prepareReplace(p, new ArrayBuffer(16)), /media mix/);
   assert.equal(h.prepareReplace(p, bytes), null);
   assert.equal(h.canRedo, true);
   assert.deepEqual(h.readMedia(), bytes);
   h.prepareRedo().commit();
   assert.equal(h.project.name, 'Current');
+});
+
+test('loop edits and undo retain the original media without extra history copies', async () => {
+  const p = createProject(), bytes = await bridgeMediaFixture();
+  const h = new BridgeStateHistory(p, bytes);
+  const region = {...p,transport:{...p.transport,loopStart:1,loopEnd:3}};
+  const moved = h.prepareReplace(region);
+  assert.equal(moved.mediaChanged, false);
+  moved.commit();
+  const onePass = {...region,transport:{...region.transport,loop:false}};
+  h.prepareReplace(onePass).commit();
+  assert.equal(h.historyMediaBytes, 0);
+  assert.deepEqual(h.readMedia(), bytes);
+  h.prepareUndo().commit();
+  assert.deepEqual(h.project, region);
+  h.prepareUndo().commit();
+  assert.deepEqual(h.project, p);
+  h.prepareRedo().commit();
+  assert.deepEqual(h.project, region);
+  assert.throws(() => h.prepareReplace({...region,transport:{...region.transport,loopEnd:1}}), /Loop end must be after/);
+  assert.equal(h.canRedo, true);
+  h.prepareRedo().commit();
+  assert.deepEqual(h.project, onePass);
+  assert.deepEqual(h.readMedia(), bytes);
+  assert.equal(h.historyMediaBytes, 0);
 });
 
 test('history budgets evict farthest states and deduplicate equal packages', async () => {

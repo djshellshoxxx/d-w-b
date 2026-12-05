@@ -139,6 +139,79 @@ test('Bridge engine rejection does not consume history or redo', async () => {
   } finally { h.close(); }
 });
 
+test('Bridge failed live media loop replacement preserves history, peer state and checkpoint bytes', async () => {
+  const h = setup(), { bridge } = h;
+  try {
+    bridge.store = bridge.combinedStore;
+    const media = await bridgeMediaFixture();
+    const project = structuredClone(bridge.project);
+    project.notes = []; project.drums = [];
+    project.transport.loopEnd = 1;
+    await bridge.replaceWholeState({ project, mediaBytes: media }, 'Fixture loaded');
+    await bridge.dispatch({ type: 'project.rename', name: 'Redo remains available' });
+    await bridge.undo();
+    const before = bridge.captureCheckpoint(bridge.combinedStore);
+    const bytes = encodeBridgeBundle(before.project, before.mediaBytes);
+    const revision = bridge.revision, undo = bridge.undoDepth, redo = bridge.redoDepth;
+    const engine = bridge.engine;
+    let canceled = 0;
+    // Substitute only the native allocation boundary. The real engine adopts
+    // the edit, cancels its prior voice and attempts the replacement source.
+    engine.context = {
+      currentTime: 1, sampleRate: 48000, state: 'running',
+      createBuffer(channels, length, sampleRate) {
+        const data = Array.from({ length: channels }, () => new Float32Array(length));
+        return { length, sampleRate, getChannelData: channel => data[channel] };
+      },
+      createBufferSource() { throw new Error('Injected source allocation failure'); },
+      async close() { this.state = 'closed'; },
+    };
+    engine._mediaBuffer = engine._makeMediaBuffer(engine.context, engine._media);
+    engine._anchorBeat = engine._position = 0.5;
+    engine._anchorTime = 1;
+    engine.playing = true;
+    engine._voices.add({ start: 0, end: Infinity, cancel() { canceled++; } });
+    const observations = [];
+    bridge.addEventListener('status', () => observations.push({
+      project: structuredClone(bridge.project), engine: structuredClone(engine.project),
+      revision: bridge.revision, undo: bridge.undoDepth, redo: bridge.redoDepth,
+    }));
+    await assert.rejects(bridge.dispatch({ type: 'transport.set', values: { loopEnd: 2 } }),
+      /Injected source allocation failure/);
+    assert.deepEqual(engine.project, before.project);
+    assert.deepEqual(bridge.project, before.project);
+    assert.equal(bridge.revision, revision);
+    assert.equal(bridge.undoDepth, undo);
+    assert.equal(bridge.redoDepth, redo);
+    assert.equal(engine.playing, false);
+    assert.equal(engine.getStats().beat, 0.5);
+    assert.equal(engine._voices.size, 0);
+    assert.equal(canceled, 1);
+    assert.ok(observations.length > 0);
+    for (const state of observations) assert.deepEqual(state,
+      { project: before.project, engine: before.project, revision, undo, redo });
+    const peer = bridge.capturePeerSnapshot();
+    assert.deepEqual(peer.project, before.project);
+    assert.equal(peer.mediaAttached, true);
+    assert.equal(peer.stats.playing, false);
+
+    bridge.recoveryBaselineKnown = true;
+    bridge.snapshots = { token: 'a'.repeat(32), latest: { ...before, savedAt: null }, previous: null };
+    let persisted;
+    bridge.combinedStore.combined.save = async (value, token) => {
+      assert.equal(token, 'a'.repeat(32));
+      persisted = value;
+      return 'b'.repeat(32);
+    };
+    await BridgeController.prototype.checkpoint.call(bridge);
+    assert.deepEqual(persisted, bytes);
+    assert.deepEqual(bridge.snapshots.latest.project, before.project);
+    assert.deepEqual(bridge.snapshots.latest.mediaBytes, media);
+    await bridge.redo();
+    assert.equal(bridge.project.name, 'Redo remains available');
+  } finally { h.close(); }
+});
+
 
 test('live combined checkpoints capture explicit whole state at enqueue and advance reviewed pair in order', async () => {
   const previous = globalThis.document;
@@ -215,9 +288,8 @@ test('Bridge restore requires explicit combined state but accepts legacy project
     bridge.store = bridge.combinedStore;
     bridge.store.read = async () => ({previous:{project:target}});
     await assert.rejects(bridge.restore(),/explicit media/);
-    const media = await bridgeMediaFixture();
-    bridge.store.read = async () => ({previous:{project:target,mediaBytes:media}});
-    await assert.rejects(bridge.restore(),/Loop enabled/);
+    bridge.store.read = async () => ({previous:{project:target,mediaBytes:new ArrayBuffer(16)}});
+    await assert.rejects(bridge.restore(),/media mix/i);
     await assert.rejects(bridge.restore('token'),/Invalid recovery generation/);
     assert.equal(h.writes(),0);
     assert.deepEqual(bridge.project,original);
@@ -286,16 +358,17 @@ test('Bridge project-only exports reject viewers, divergent history and attached
 });
 
 
-test('combined Bridge preserves the original mix through edits, peer snapshots, detach, undo and recovery', async () => {
+test('combined Bridge preserves looped media through edits, peer snapshots, detach, undo and recovery', async () => {
   const h = setup(), {bridge} = h;
   try {
     const mix = await bridgeMediaFixture();
     await assert.rejects(bridge.attachMix(new Blob([mix])), /migrate recovery/);
     bridge.store = bridge.combinedStore;
-    await bridge.dispatch({type:'transport.set', values:{loop:false}});
     const project = structuredClone(bridge.project);
+    assert.equal(project.transport.loop, true);
     await bridge.attachMix(new Blob([mix]));
     assert.equal(bridge.engine.hasMedia, true);
+    assert.equal(bridge.getStats().playing, false);
     assert.deepEqual(bridge.captureCheckpoint(bridge.combinedStore).mediaBytes, mix);
     assert.throws(() => bridge.captureExportProject(), /attached audio/);
     assert.throws(() => bridge.captureCheckpoint(bridge.legacyStore), /attached audio/);
@@ -303,7 +376,19 @@ test('combined Bridge preserves the original mix through edits, peer snapshots, 
     assert.deepEqual(peer.project, project);
     assert.equal(peer.mediaAttached, true);
     assert.equal(Object.hasOwn(peer, 'mediaBytes'), false);
-    await assert.rejects(bridge.dispatch({type:'transport.set', values:{loop:true}}), /Disable loop/);
+    await bridge.dispatch({type:'transport.set', values:{loop:false,loopStart:1,loopEnd:3}});
+    assert.equal(bridge.project.transport.loop, false);
+    await bridge.undo();
+    assert.deepEqual(bridge.project, project);
+    await bridge.redo();
+    assert.deepEqual(bridge.project.transport, {...project.transport,loop:false,loopStart:1,loopEnd:3});
+    assert.deepEqual(bridge.captureCheckpoint(bridge.combinedStore).mediaBytes, mix);
+    const revision = bridge.revision, undo = bridge.undoDepth;
+    await assert.rejects(bridge.dispatch({type:'transport.set', values:{loop:true,loopEnd:1}}), /Loop end must be after/);
+    assert.equal(bridge.revision, revision);
+    assert.equal(bridge.undoDepth, undo);
+    await bridge.dispatch({type:'transport.set', values:{loop:true}});
+    assert.equal(bridge.engine.project.transport.loop, true);
     await bridge.dispatch({type:'project.rename', name:'With audio'});
     assert.equal(bridge.engine.hasMedia, true);
     await bridge.detachMix();
@@ -317,8 +402,11 @@ test('combined Bridge preserves the original mix through edits, peer snapshots, 
     assert.equal(bridge.hasAttachedMix, true);
     assert.deepEqual(bridge.project, project);
     assert.equal(bridge.engine.hasMedia, true);
+    assert.equal(bridge.getStats().playing, false);
     await bridge.loadBundle(new Blob([encodeBridgeBundle({...project, name:'Reopened'}, mix)]));
     assert.equal(bridge.project.name, 'Reopened');
+    assert.equal(bridge.project.transport.loop, true);
+    assert.equal(bridge.getStats().playing, false);
     assert.deepEqual(bridge.captureCheckpoint(bridge.combinedStore).mediaBytes, mix);
   } finally { h.close(); }
 });

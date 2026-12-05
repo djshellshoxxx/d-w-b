@@ -3,6 +3,7 @@ import { formatPosition } from './core/project.js';
 import { safeSession } from './core/session.js';
 import { BridgeRackView } from './bridge-rack.js';
 import { bindWorkspaceLink, workspaceTarget } from './workspace-navigation.js';
+import { MediaControlsView } from './media-controls.js';
 
 const $ = id => document.getElementById(id);
 const session = safeSession(new URLSearchParams(location.search).get('session') || 'main');
@@ -14,6 +15,19 @@ const text = (id, value) => { $(id).textContent = value; };
 const pressed = (element, value) => element.setAttribute('aria-pressed', String(value));
 const percent = value => `${Math.round(value * 100)}%`;
 const panText = value => Math.abs(value) < 0.005 ? 'Centre' : `${Math.round(Math.abs(value) * 100)}% ${value < 0 ? 'L' : 'R'}`;
+
+const mediaView = new MediaControlsView($('media-controls'), {
+  read: () => ({
+    media: controller?.mediaControls ?? null,
+    attached: Boolean(controller?.hasAttachedMix),
+    revision: controller?.revision,
+    authority: controller?.host,
+    epoch: controller?.host?.epoch,
+    editable: Boolean(ready && !disposed && controller?.host?.active && controller?.writable && !controller?.migrating && !replacing),
+    reason: 'Stem controls are available on the active Bridge owner after pending recovery or file operations finish.',
+  }),
+  dispatch: command => controller.dispatch(command),
+});
 
 function notice(message, error = false) {
   text('notice', message);
@@ -29,8 +43,7 @@ function availability() {
   for (const id of ['save', 'export-wav']) $(id).disabled = !ready || !controller?.writable || pending.has($(id));
   const attached = controller?.hasAttachedMix;
   $('save').disabled ||= Boolean(attached);
-  $('loop').disabled ||= Boolean(attached);
-  $('attach-mix').disabled ||= controller?.store !== controller?.combinedStore || controller?.project.transport.loop;
+  $('attach-mix').disabled ||= controller?.store !== controller?.combinedStore;
   $('detach-mix').disabled ||= !attached;
   $('claim').disabled = !ready || controller?.migrating || pending.has($('claim'));
   $('render-bundle').disabled = !ready || pending.has($('render-bundle'));
@@ -46,6 +59,7 @@ function availability() {
   $('restore').disabled = !editable || !controller?.snapshots.previous || pending.has($('restore'));
   $('panic').disabled = !ready || !controller?.writable || controller?.migrating;
   for (const view of peers.values()) view.button.disabled = !editable || view.state === 'disconnected';
+  mediaView.render();
 }
 async function perform(action, button = null, exclusive = false) {
   if (!controller || disposed || (button && pending.has(button)) || (exclusive && replacing)) return;
@@ -133,9 +147,11 @@ function renderProject() {
   pressed($('loop'), project.transport.loop); pressed($('metronome'), project.transport.metronome);
   text('master-value', percent(project.master.gain)); text('save-status', controller.saveStatus);
   text('autosave-label', project.settings.autosave ? 'Autosave on' : 'Autosave off');
-  text('mix-status', controller.hasAttachedMix ? 'Mix attached · Save bundle includes audio.' :
+  text('mix-status', controller.hasAttachedMix ?
+    `Mix attached · ${project.transport.loop ? 'Loop region repeats at original audio speed' : 'Single-pass playback'}. Save bundle includes audio. WAV export plays the complete mix once.` :
     controller.store !== controller.combinedStore ? 'To attach a mixer file, save a checkpoint and choose Migrate recovery.' :
-    project.transport.loop ? 'Disable Loop to attach a mixer file.' : 'Choose a .daewaeb-mix file from the imported-audio mixer.');
+    'Choose a .daewaeb-mix file from the imported-audio mixer.');
+  $('export-wav').title = 'Export the complete composition and audio once, including audio outside the loop region.';
   snapshot('latest', controller.snapshots.latest); snapshot('previous', controller.snapshots.previous);
   for (const track of project.tracks) {
     const view = trackView(track); view.name.textContent = track.name;
@@ -340,6 +356,7 @@ $('freeze-midi').addEventListener('click', () => {
 
 window.addEventListener('pagehide', () => {
   disposed = true;
+  mediaView.close();
   clearInterval(timer);
   rackView.close();
   controller?.close();

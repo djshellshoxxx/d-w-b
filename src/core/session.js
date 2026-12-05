@@ -1,4 +1,5 @@
 import { validateProject } from './project.js';
+import { validateMediaControls } from './media-controls.js';
 
 const APP = 'daewaeb';
 // Version 1 clients would silently ignore completeness metadata. Require a
@@ -100,7 +101,9 @@ export class SessionHost extends EventTarget {
     if (this.responses.has(key)) { this.send('response', this.responses.get(key), peer.id); return; }
     let response;
     try {
-      if (!this.active || peer.state !== 'connected') throw new Error('Connection ended. Reconnect before editing.');
+      // A repeated hello replaces the peer record. Queued work from the
+      // superseded handshake must not act, even if its old record was connected.
+      if (!this.active || this.peers.get(peer.id) !== peer || peer.state !== 'connected') throw new Error('Connection ended. Reconnect before editing.');
       if (message.action === 'command') {
         if (message.revision !== this.getSnapshot().revision) throw new Error('Project changed in another page. Latest state loaded; please retry the edit.');
         await this.onCommand(message.payload);
@@ -159,6 +162,8 @@ export class SessionHost extends EventTarget {
 }
 
 export class SessionClient extends EventTarget {
+  #mediaControls = null;
+
   constructor(kind, session = 'main') {
     super();
     this.kind = kind;
@@ -192,6 +197,13 @@ export class SessionClient extends EventTarget {
 
   receive(message) {
     if (!validEnvelope(message, this.session) || (message.to && message.to !== this.id)) return;
+    // A hello sent during locked owner recovery is not buffered by BroadcastChannel.
+    // A newly active owner's pulse is a bounded opportunity to repeat the
+    // handshake, without extending the original connection deadline.
+    if (message.type === 'pulse' && this.mode === 'connecting' && !message.to) {
+      this.send('hello', { kind: this.kind });
+      return;
+    }
     if (message.type === 'welcome' && this.mode === 'connecting') {
       this.host = message.sender;
       this.epoch = message.epoch;
@@ -233,19 +245,33 @@ export class SessionClient extends EventTarget {
     if (snapshot.revision < this.revision) return;
     if (typeof snapshot.mediaAttached !== 'boolean') throw new Error('Bridge snapshot has no valid media completeness flag. Reload both pages.');
     const project = validateProject(snapshot.project);
+    // Additive v2 metadata: cached hosts omit this field, keeping their
+    // existing composition controls available. A present malformed field is
+    // never treated as absence or permission to export an incomplete copy.
+    const descriptor = Object.getOwnPropertyDescriptor(snapshot, 'mediaControls');
+    if ((descriptor && (!descriptor.enumerable || !Object.hasOwn(descriptor, 'value'))) ||
+        (!descriptor && 'mediaControls' in snapshot)) throw new TypeError('Invalid Bridge media controls property.');
+    let controls = descriptor && descriptor.value !== null ? validateMediaControls(descriptor.value) : null;
+    if (controls !== null && !snapshot.mediaAttached) throw new TypeError('Media controls require attached media.');
     // A repeated revision can arrive in a cached response. Once a revision
     // is known to be incomplete, only a newer revision (or a new client
     // handshake) can establish that it is safe to export a complete copy.
     const mediaAttached = snapshot.mediaAttached ||
       (snapshot.revision === this.revision && this.mediaAttached === true);
+    // Cached responses cannot rebase an active control view without a new
+    // revision. Retain the already accepted metadata on equal-revision replay.
+    if (snapshot.revision === this.revision && this.#mediaControls !== null) controls = this.#mediaControls;
     this.revision = snapshot.revision;
     this.mediaAttached = mediaAttached;
+    this.#mediaControls = mediaAttached ? controls : null;
     this.timeout = project.settings.heartbeatTimeoutMs;
     this.stats = snapshot.stats;
     this.lastSeen = now();
     // Publish only after all client state agrees with the accepted snapshot.
-    event(this, 'snapshot', { ...snapshot, project, mediaAttached });
+    event(this, 'snapshot', { ...snapshot, project, mediaAttached, mediaControls:this.mediaControls });
   }
+
+  get mediaControls() { return structuredClone(this.#mediaControls); }
 
   request(action, payload) {
     const operation = this.queue.then(() => new Promise((resolve, reject) => {

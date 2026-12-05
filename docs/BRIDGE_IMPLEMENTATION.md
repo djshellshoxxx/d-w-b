@@ -3,6 +3,63 @@
 The Bridge is the optional session owner. Piano Roll and Mixer also run independently.
 Static ES modules, no production dependencies, real directory entry pages.
 
+## Attached media and loop playback
+
+### Attached stem controls
+
+Bridge and a connected Mixer expose gain, pan, mute and solo for each attached
+stem, plus the media submix level before the composition's main Master. Solo is
+limited to the attached media submix; it does not mute the built-in instruments.
+Controls apply once when a range gesture is released or a button is activated.
+A changed control stops playback at zero. An unchanged value does not stop
+playback, consume undo/redo history or create another recovery generation.
+
+The shared view sends `media.track.set` or `media.master.set` through the existing
+controller command path. Each payload carries the `expectedRevision` captured at
+the start of the gesture, including while a connected request waits in a queue.
+Same-revision snapshots preserve the local draft. A changed revision, owner or
+connection cancels the unfinished gesture and restores authoritative controls;
+pending acknowledgement disables the stem panel. A rejected edit restores the
+current values and reports why it could not be applied.
+
+Connected snapshots may include copied control metadata (`name`, `masterGain`
+and each stem's `id`, `name`, `gain`, `pan`, `mute`, `solo`). They carry no media
+bytes. Missing metadata from an older host leaves stem editing unavailable and
+retains the incomplete-copy safeguards. Package labels are always rendered as
+literal text. Original WAV bytes remain unchanged inside the existing portable
+mix and whole-state history/recovery formats. Complete backup, export, undo and
+redo remain Bridge-owned.
+
+### Loop playback and complete export
+
+Attached media uses the composition's existing `loop`, `loopStart` and `loopEnd`
+transport fields. With Loop enabled, the selected region within the eight-beat
+sequence repeats at the media's original speed. Beat offsets map to original
+audio seconds using the current BPM. Short media contributes silence through
+the end of the loop; playback padding never changes the original mix package.
+Audio outside the selected region remains in the portable bundle and recovery.
+
+Bridge owns the media source and musical clock. Connected Piano Roll and Mixer
+can change Loop through ordinary validated transport commands, without receiving
+audio bytes or creating another playback engine. Pause, seek, loop edits and
+interruption cancel the old source before a replacement can play. A BPM change
+with attached media stops at zero; playback does not stretch or resample media
+to fit a new tempo. Hard loop boundaries can expose discontinuities already in
+the source; this workflow does not add crossfades.
+
+Loop state and original media participate in the same staged history, portable
+bundle and combined recovery checkpoint. Attach, open and recovery start stopped.
+Invalid loop regions, stale reads, failed CAS writes and incomplete peer exports
+retain their existing rejection behavior. No storage or session schema changes
+are required.
+
+**WAV export always renders one complete pass**, including the full composition,
+note tails and all attached media, regardless of Loop or its selected region.
+It neither crops to the loop region nor repeats the media. Native loop timing
+and source lifecycle require the browser qualification journeys in addition to
+the Node controller/history checks. The historical candidate notes below record
+earlier implementation checkpoints and their restrictions.
+
 ## Shared project (version 1)
 
 ```js
