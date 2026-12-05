@@ -58,7 +58,6 @@ export class BridgeStateHistory {
         media = copy;
       }
     }
-    if (media && validated.transport.loop) throw new Error('Disable loop playback before attaching audio media.');
     return {project: validated, media};
   }
 

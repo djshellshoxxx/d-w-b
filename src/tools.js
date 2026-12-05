@@ -185,15 +185,21 @@ function syncStatus() {
   const mode = controller.mode;
   $('connection-dot').className = `tool-state-dot ${mode}`;
   $('connection-state').textContent = { standalone: 'Standalone', connecting: 'Connecting…', connected: 'Bridge connected', disconnected: 'Bridge disconnected' }[mode] || mode;
-  $('connect').hidden = mode === 'connected';
-  $('connect').disabled = mode === 'connecting';
-  $('connect').textContent = mode === 'disconnected' ? 'Reconnect' : 'Connect to Bridge';
+  const connect = $('connect');
+  const connectHidden = mode === 'connected';
+  const connectDisabled = mode === 'connecting';
+  const connectLabel = mode === 'disconnected' ? 'Reconnect' : 'Connect to Bridge';
+  // Blur schedules syncProject during a native pointer gesture. Preserve the
+  // button's existing text node and attributes when its state is unchanged.
+  if (connect.hidden !== connectHidden) connect.hidden = connectHidden;
+  if (connect.disabled !== connectDisabled) connect.disabled = connectDisabled;
+  if (connect.textContent !== connectLabel) connect.textContent = connectLabel;
   $('detach').hidden = mode === 'standalone';
   const partial = controller.hasAttachedMix;
   $('detach').disabled = mode === 'connecting' || partial;
   $('save-project').disabled = mode === 'connecting' || partial;
   $('export-wav').disabled = exportingWav || mode === 'connecting' || partial;
-  $('loop').disabled = partial;
+  $('loop').disabled = mode === 'connecting' || mode === 'disconnected';
   if (isPiano) {
     $('piano-undo').disabled = mode !== 'standalone' || !controller.history.length;
     $('piano-redo').disabled = mode !== 'standalone' || !controller.future.length;
@@ -203,7 +209,7 @@ function syncStatus() {
   $('load-project').disabled = mode !== 'standalone';
   $('load-project').title = mode === 'standalone' ? '' : 'Load the connected project from the Bridge, or use standalone mode.';
   $('mode-description').textContent = partial
-    ? 'Audio is attached in Bridge. Save the complete bundle or export the mix WAV there. Detach the mix in Bridge to take a standalone copy.'
+    ? 'Audio follows the Bridge loop and transport. Save the complete bundle or export the complete mix once in Bridge. Detach the mix in Bridge to take a standalone copy.'
     : mode === 'connected'
     ? 'The Bridge owns audio, timing, and saving. Edits here update its project. Use standalone to take a stopped local copy with you.'
     : mode === 'disconnected'

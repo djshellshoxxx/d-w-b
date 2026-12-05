@@ -100,7 +100,9 @@ export class SessionHost extends EventTarget {
     if (this.responses.has(key)) { this.send('response', this.responses.get(key), peer.id); return; }
     let response;
     try {
-      if (!this.active || peer.state !== 'connected') throw new Error('Connection ended. Reconnect before editing.');
+      // A repeated hello replaces the peer record. Queued work from the
+      // superseded handshake must not act, even if its old record was connected.
+      if (!this.active || this.peers.get(peer.id) !== peer || peer.state !== 'connected') throw new Error('Connection ended. Reconnect before editing.');
       if (message.action === 'command') {
         if (message.revision !== this.getSnapshot().revision) throw new Error('Project changed in another page. Latest state loaded; please retry the edit.');
         await this.onCommand(message.payload);
@@ -192,6 +194,13 @@ export class SessionClient extends EventTarget {
 
   receive(message) {
     if (!validEnvelope(message, this.session) || (message.to && message.to !== this.id)) return;
+    // A hello sent during locked owner recovery is not buffered by BroadcastChannel.
+    // A newly active owner's pulse is a bounded opportunity to repeat the
+    // handshake, without extending the original connection deadline.
+    if (message.type === 'pulse' && this.mode === 'connecting' && !message.to) {
+      this.send('hello', { kind: this.kind });
+      return;
+    }
     if (message.type === 'welcome' && this.mode === 'connecting') {
       this.host = message.sender;
       this.epoch = message.epoch;

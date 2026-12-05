@@ -57,8 +57,8 @@ export class BridgeController extends ProjectController {
 
   async attachMix(file) {
     const assertCurrent = this.captureReplacementGuard();
-    if (this.store !== this.combinedStore || this.project.transport.loop)
-      throw new Error('Save a checkpoint, migrate recovery and disable Loop before attaching a mix.');
+    if (this.store !== this.combinedStore)
+      throw new Error('Save a checkpoint and migrate recovery before attaching a mix.');
     const size = file?.size;
     if (!Number.isSafeInteger(size) || size < 1 || size > MEDIA_MIX_LIMITS.maxPackageBytes)
       throw new Error('Mix file is outside supported limits.');
@@ -131,7 +131,6 @@ export class BridgeController extends ProjectController {
     if (state.mediaBytes !== null) {
       if (!combined) throw new Error('This project contains audio media. Save a checkpoint and migrate recovery before opening it.');
       if (!(state.mediaBytes instanceof ArrayBuffer)) throw new TypeError('Invalid Bridge media bytes.');
-      if (project.transport.loop) throw new Error('This project contains audio media with Loop enabled. Live audio requires one-pass playback.');
     }
     return {project, mediaBytes: state.mediaBytes};
   }
@@ -398,8 +397,8 @@ export class BridgeController extends ProjectController {
           latest = stored.latest ? this.#recoveryState(stored.latest, isCombined) : null;
           previous = stored.previous ? this.#recoveryState(stored.previous, isCombined) : null;
         } catch (error) {
-          // Older/offline bundles may combine media with looping. Preserve both
-          // exact generations for explicit rescue without claiming the session.
+          // Preserve valid inspected generations if live-state validation
+          // rejects recovery; never claim ownership or discard its media.
           if (isCombined) await this.inspectBlockedRecovery(host);
           throw error;
         }
