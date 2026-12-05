@@ -92,6 +92,11 @@ def verify_fixture(path, offset_frames=0, min_isolation_db=20.0):
             raise ValueError('Expected stereo PCM16 at 48 kHz; resampling is not supported by this check')
         if not offset_frames + RATE*DURATION <= w.getnframes() <= RATE*60:
             raise ValueError('Recording does not contain the complete four-second fixture at this offset')
+        # Reject a truncated declared payload even when the selected fixture
+        # precedes the missing tail. The last complete stereo PCM16 frame
+        # must exist; this does not broaden the audio checks beyond the window.
+        w.setpos(w.getnframes() - 1)
+        if len(w.readframes(1)) != 4: raise ValueError('Truncated WAV payload')
         w.setpos(offset_frames)
         values = array.array('h'); values.frombytes(w.readframes(RATE*DURATION))
         if sys.byteorder != 'little': values.byteswap()
@@ -218,11 +223,21 @@ def fixture_test():
         delayed=write('delay.wav',left,right,24000)
         assert verify_fixture(delayed,24000)['pass']
         assert not verify_fixture(delayed)['pass']
+        # A valid fixture followed by missing declared capture frames must
+        # not produce a passing diagnostic receipt. A complete tail is valid.
+        complete = write('complete-tail.wav', left + array.array('h', [0])*RATE,
+                         right + array.array('h', [0])*RATE, 24000)
+        assert verify_fixture(complete, 24000)['pass']
+        for name, missing in (('missing-tail.wav', RATE*4), ('partial-last-frame.wav', 1)):
+            broken = root/name; broken.write_bytes(complete.read_bytes()[:-missing])
+            try: verify_fixture(broken, 24000)
+            except ValueError as error: assert str(error) == 'Truncated WAV payload'
+            else: raise AssertionError('Truncated declared capture accepted: ' + name)
         for bad in (-1, RATE*60):
             try: verify_fixture(original,bad)
             except ValueError: pass
             else: raise AssertionError('Invalid offset accepted')
-        return {'fixture_tests':'passed','cases':['correct mapping','swapped channels rejected','25% leakage rejected','silence rejected','full-scale clipping rejected','inter-tone noise rejected','left dropout rejected','right dropout rejected','left noise-masked dropout rejected','right noise-masked dropout rejected','continuous tone with small noise accepted','uniform attenuation accepted','polarity inversion accepted','known delay with explicit offset accepted','wrong offset rejected','negative offset rejected','out-of-range offset rejected']}
+        return {'fixture_tests':'passed','cases':['correct mapping','swapped channels rejected','25% leakage rejected','silence rejected','full-scale clipping rejected','inter-tone noise rejected','left dropout rejected','right dropout rejected','left noise-masked dropout rejected','right noise-masked dropout rejected','continuous tone with small noise accepted','uniform attenuation accepted','polarity inversion accepted','known delay with explicit offset accepted','wrong offset rejected','complete trailing capture accepted','missing declared tail rejected','partial last frame rejected','negative offset rejected','out-of-range offset rejected']}
 
 def self_test():
     with tempfile.TemporaryDirectory() as d:
