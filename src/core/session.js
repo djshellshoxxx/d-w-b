@@ -100,7 +100,9 @@ export class SessionHost extends EventTarget {
     if (this.responses.has(key)) { this.send('response', this.responses.get(key), peer.id); return; }
     let response;
     try {
-      if (!this.active || peer.state !== 'connected') throw new Error('Connection ended. Reconnect before editing.');
+      // A repeated hello replaces the peer record. Queued work from the
+      // superseded handshake must not act, even if its old record was connected.
+      if (!this.active || this.peers.get(peer.id) !== peer || peer.state !== 'connected') throw new Error('Connection ended. Reconnect before editing.');
       if (message.action === 'command') {
         if (message.revision !== this.getSnapshot().revision) throw new Error('Project changed in another page. Latest state loaded; please retry the edit.');
         await this.onCommand(message.payload);
