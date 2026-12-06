@@ -201,7 +201,9 @@ export function encodeWav(buffer, { pcm16Input = false } = {}) {
   let offset = 44;
   for (let sample = 0; sample < buffer.length; sample++) {
     for (let channel = 0; channel < channels; channel++) {
-      const value = Math.max(-1, Math.min(1, channelData[channel][sample]));
+      const input = channelData[channel][sample];
+      if (!Number.isFinite(input)) throw new Error(`WAV export received a non-finite sample at frame ${sample}, channel ${channel}.`);
+      const value = Math.max(-1, Math.min(1, input));
       // Decoded PCM16 already uses 1/32768 units, including positive samples.
       const code = pcm16Input ? Math.min(32767, Math.round(value * 32768)) : value < 0 ? value * 0x8000 : value * 0x7fff;
       view.setInt16(offset, code, true);
