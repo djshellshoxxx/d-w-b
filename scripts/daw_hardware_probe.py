@@ -61,17 +61,32 @@ def open_capture(path):
         end = 8 + int.from_bytes(header[4:8], 'little')
         if end > size:
             raise ValueError('Truncated WAV payload')
+        fmt = None
         while stream.tell() + 8 <= end:
             chunk = stream.read(8)
             count = int.from_bytes(chunk[4:], 'little')
             next_chunk = stream.tell() + count + (count & 1)
             if next_chunk > end:
                 raise ValueError('Truncated WAV payload')
+            if chunk[:4] == b'fmt ':
+                if count < 16:
+                    raise ValueError('Incomplete WAV format chunk')
+                fmt = stream.read(16)
             if chunk[:4] == b'data':
                 break
             stream.seek(next_chunk)
         else:
             raise ValueError('Missing WAV data chunk')
+        if fmt is None or len(fmt) != 16:
+            raise ValueError('Missing or incomplete WAV format chunk')
+        channels = int.from_bytes(fmt[2:4], 'little')
+        rate = int.from_bytes(fmt[4:8], 'little')
+        byte_rate = int.from_bytes(fmt[8:12], 'little')
+        alignment = int.from_bytes(fmt[12:14], 'little')
+        bits = int.from_bytes(fmt[14:16], 'little')
+        # wave rounds bit depth up to bytes and ignores byte rate/block alignment.
+        if bits != 16 or not channels or not rate or alignment != channels * 2 or byte_rate != rate * alignment:
+            raise ValueError('Inconsistent PCM16 WAV format')
         stream.seek(0)
         with wave.open(stream, 'rb') as w:
             # wave.getnframes() rounds down partial frames. Validate the
@@ -210,6 +225,13 @@ def capture_structure_test(root, original):
         'valid-odd-metadata': (riff(base[:36]+metadata+base[36:]), True),
         'valid-trailing-metadata': (riff(base+metadata), True),
         'valid-extra-frame': (riff(u32(base+b'\0'*4,40,data_size+4)), True),
+        'wrong-block-alignment': (u32(base,32,(16<<16)|2), False),
+        'zero-block-alignment': (u32(base,32,16<<16), False),
+        'wrong-byte-rate': (u32(base,28,1), False),
+        'zero-byte-rate': (u32(base,28,0), False),
+        'short-format': (riff(u32(base[:34]+base[36:],16,14)), False),
+        **{f'non-pcm16-depth-{bits}': (u32(base,32,(bits<<16)|4), False)
+           for bits in range(9,16)},
     }
     for name, (data, expected) in cases.items():
         path = root/f'{name}.wav'; path.write_bytes(data)
