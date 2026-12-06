@@ -35,7 +35,8 @@ export function eventsInWindow(project, from, to, includeClick = true, endBeat =
     }
   } else {
     const length = loopEnd - loopStart;
-    const firstCycle = Math.max(0, Math.floor((from - loopStart) / length));
+    // The lower-bound tolerance can admit a deferred event from the prior cycle.
+    const firstCycle = Math.max(0, Math.floor((from - loopStart - EPSILON) / length));
     const lastCycle = Math.floor((to - loopStart) / length);
     for (let cycle = firstCycle; cycle <= lastCycle; cycle++) {
       for (const entry of entries) {
