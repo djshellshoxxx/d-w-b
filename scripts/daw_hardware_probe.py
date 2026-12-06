@@ -4,6 +4,7 @@ Only synthetic audio is generated; no microphone, network or hardware access.
 """
 import argparse
 import array
+from contextlib import contextmanager
 import hashlib
 import json
 import math
@@ -48,9 +49,41 @@ def hash_file(path):
     return digest.hexdigest()
 
 
+@contextmanager
+def open_capture(path):
+    """Check declared RIFF/data extents and whole PCM frames before decoding."""
+    with Path(path).open('rb') as stream:
+        size = stream.seek(0, 2)
+        stream.seek(0)
+        header = stream.read(12)
+        if len(header) != 12 or header[:4] != b'RIFF' or header[8:] != b'WAVE':
+            raise ValueError('Expected RIFF/WAVE capture')
+        end = 8 + int.from_bytes(header[4:8], 'little')
+        if end > size:
+            raise ValueError('Truncated WAV payload')
+        while stream.tell() + 8 <= end:
+            chunk = stream.read(8)
+            count = int.from_bytes(chunk[4:], 'little')
+            next_chunk = stream.tell() + count + (count & 1)
+            if next_chunk > end:
+                raise ValueError('Truncated WAV payload')
+            if chunk[:4] == b'data':
+                break
+            stream.seek(next_chunk)
+        else:
+            raise ValueError('Missing WAV data chunk')
+        stream.seek(0)
+        with wave.open(stream, 'rb') as w:
+            # wave.getnframes() rounds down partial frames. Validate the
+            # declared byte count, not just the last complete decoded frame.
+            if count % (w.getnchannels() * w.getsampwidth()):
+                raise ValueError('Incomplete WAV PCM frame')
+            yield w
+
+
 def inspect(path):
     p = Path(path)
-    with wave.open(str(p), 'rb') as w:
+    with open_capture(p) as w:
         n, rate, frames, width = w.getnchannels(), w.getframerate(), w.getnframes(), w.getsampwidth()
         if width != 2 or n not in (1, 2) or w.getcomptype() != 'NONE':
             raise ValueError('Expected mono/stereo uncompressed PCM16 WAV')
@@ -87,7 +120,7 @@ def verify_fixture(path, offset_frames=0, min_isolation_db=20.0):
         raise ValueError('Offset must be a nonnegative integer frame count')
     if not math.isfinite(min_isolation_db) or not 0 <= min_isolation_db <= 100:
         raise ValueError('Isolation threshold must be within 0–100 dB')
-    with wave.open(str(path), 'rb') as w:
+    with open_capture(path) as w:
         if (w.getnchannels(), w.getsampwidth(), w.getframerate(), w.getcomptype()) != (2, 2, RATE, 'NONE'):
             raise ValueError('Expected stereo PCM16 at 48 kHz; resampling is not supported by this check')
         if not offset_frames + RATE*DURATION <= w.getnframes() <= RATE*60:
@@ -156,6 +189,40 @@ def verify_fixture(path, offset_frames=0, min_isolation_db=20.0):
     return {'file':str(path),'offset_frames':offset_frames,'minimum_isolation_db':min_isolation_db,
             'pass':all(all(x['checks'].values()) for x in results),'channels':results,
             'note':'Null ratio means zero signal or zero denominator; see raw RMS. This is a fixture comparison, not a measured device latency.'}
+
+
+def capture_structure_test(root, original):
+    base = original.read_bytes()
+    def u32(data, offset, value):
+        data = bytearray(data)
+        data[offset:offset+4] = value.to_bytes(4, 'little')
+        return bytes(data)
+    def riff(data):
+        return u32(data, 4, len(data)-8)
+    data_size = len(base)-44  # fixture() writes a canonical PCM16 header.
+    metadata = b'JUNK\x03\x00\x00\x00abc\x00'
+    cases = {
+        'odd-data-truncated': (u32(u32(base,40,data_size+1),4,len(base)-6), False),
+        'odd-data-padded': (riff(u32(base+b'\0\0',40,data_size+1)), False),
+        'partial-stereo-frame': (riff(u32(base+b'\0\0',40,data_size+2)), False),
+        'riff-extent-truncated': (u32(base,4,len(base)), False),
+        'data-outside-riff': (u32(base,4,len(base)-12), False),
+        'valid-odd-metadata': (riff(base[:36]+metadata+base[36:]), True),
+        'valid-trailing-metadata': (riff(base+metadata), True),
+        'valid-extra-frame': (riff(u32(base+b'\0'*4,40,data_size+4)), True),
+    }
+    for name, (data, expected) in cases.items():
+        path = root/f'{name}.wav'; path.write_bytes(data)
+        for action in (inspect, verify_fixture):
+            try:
+                result = action(path)
+            except ValueError:
+                assert not expected, f'{action.__name__} rejected {name}'
+            else:
+                assert expected, f'{action.__name__} accepted {name}'
+                if action is verify_fixture:
+                    assert result['pass'], f'Fixture failed: {name}'
+    return list(cases)
 
 
 def fixture_test():
@@ -237,7 +304,7 @@ def fixture_test():
             try: verify_fixture(original,bad)
             except ValueError: pass
             else: raise AssertionError('Invalid offset accepted')
-        return {'fixture_tests':'passed','cases':['correct mapping','swapped channels rejected','25% leakage rejected','silence rejected','full-scale clipping rejected','inter-tone noise rejected','left dropout rejected','right dropout rejected','left noise-masked dropout rejected','right noise-masked dropout rejected','continuous tone with small noise accepted','uniform attenuation accepted','polarity inversion accepted','known delay with explicit offset accepted','wrong offset rejected','complete trailing capture accepted','missing declared tail rejected','partial last frame rejected','negative offset rejected','out-of-range offset rejected']}
+        return {'fixture_tests':'passed','cases':['correct mapping','swapped channels rejected','25% leakage rejected','silence rejected','full-scale clipping rejected','inter-tone noise rejected','left dropout rejected','right dropout rejected','left noise-masked dropout rejected','right noise-masked dropout rejected','continuous tone with small noise accepted','uniform attenuation accepted','polarity inversion accepted','known delay with explicit offset accepted','wrong offset rejected','complete trailing capture accepted','missing declared tail rejected','partial last frame rejected','negative offset rejected','out-of-range offset rejected'] + capture_structure_test(root, original)}
 
 def self_test():
     with tempfile.TemporaryDirectory() as d:
