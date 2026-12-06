@@ -21,8 +21,9 @@ export function decodePcm16Wav(bytes) {
   requireMedia(bytes instanceof ArrayBuffer, 'Select a WAV byte buffer.');
   requireMedia(bytes.byteLength >= 44 && bytes.byteLength <= MEDIA_LIMITS.maxFileBytes, 'WAV file size is outside supported limits.');
   const view = new DataView(bytes);
-  const tag = (offset, expected) => [...expected].every((char, index) => view.getUint8(offset + index) === char.charCodeAt(0));
-  requireMedia(tag(0, 'RIFF') && tag(8, 'WAVE') && view.getUint32(4, true) === bytes.byteLength - 8, 'Invalid RIFF/WAVE size or header.');
+  // FourCCs are byte sequences; big-endian reads avoid per-chunk string/array allocations.
+  requireMedia(view.getUint32(0) === 0x52494646 && view.getUint32(8) === 0x57415645 &&
+    view.getUint32(4, true) === bytes.byteLength - 8, 'Invalid RIFF/WAVE size or header.');
   let format = null;
   let data = null;
   let offset = 12;
@@ -32,7 +33,8 @@ export function decodePcm16Wav(bytes) {
     const start = offset + 8;
     const next = start + length + (length % 2);
     requireMedia(next <= bytes.byteLength, 'Truncated WAV chunk.');
-    if (tag(offset, 'fmt ')) {
+    const tag = view.getUint32(offset);
+    if (tag === 0x666d7420) { // 'fmt '
       requireMedia(!format && length >= 16, 'Invalid or duplicate WAV format chunk.');
       const encoding = view.getUint16(start, true);
       const channels = view.getUint16(start + 2, true);
@@ -43,7 +45,7 @@ export function decodePcm16Wav(bytes) {
       requireMedia(encoding === 1 && bits === 16 && (channels === 1 || channels === 2), 'Only mono/stereo PCM16 WAV is supported.');
       requireMedia(validRate(sampleRate) && align === channels * 2 && byteRate === sampleRate * align, 'Invalid or unsupported WAV sample format.');
       format = { channels, sampleRate, align };
-    } else if (tag(offset, 'data')) {
+    } else if (tag === 0x64617461) { // 'data'
       requireMedia(!data, 'Duplicate WAV data chunk.');
       data = { start, length };
     }
