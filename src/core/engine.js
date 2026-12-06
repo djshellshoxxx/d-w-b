@@ -31,18 +31,18 @@ export function eventsInWindow(project, from, to, includeClick = true, endBeat =
   const { loop, loopStart, loopEnd } = project.transport;
   if (!loop) {
     for (const entry of entries) {
-      if (entry.beat + EPSILON >= from && entry.beat < to - EPSILON) result.push({ ...entry, at: entry.beat });
+      if (entry.beat >= from - EPSILON && entry.beat < to - EPSILON) result.push({ ...entry, at: entry.beat });
     }
   } else {
     const length = loopEnd - loopStart;
     // The lower-bound tolerance can admit a deferred event from the prior cycle.
-    const firstCycle = Math.max(0, Math.floor((from - loopStart - EPSILON) / length));
+    const firstCycle = Math.max(0, Math.floor((from - EPSILON - loopStart) / length));
     const lastCycle = Math.floor((to - loopStart) / length);
     for (let cycle = firstCycle; cycle <= lastCycle; cycle++) {
       for (const entry of entries) {
         if (entry.beat < loopStart || entry.beat >= loopEnd) continue;
         const at = entry.beat + cycle * length;
-        if (at + EPSILON >= from && at < to - EPSILON) result.push({ ...entry, at });
+        if (at >= from - EPSILON && at < to - EPSILON) result.push({ ...entry, at });
       }
     }
   }
