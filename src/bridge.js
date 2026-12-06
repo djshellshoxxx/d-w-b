@@ -241,7 +241,9 @@ function renderStats() {
     project: controller.project, stats, midiRate: midiTimes.length,
   });
   pressed($('play'), Boolean(stats.playing));
-  $('play').querySelector('span').textContent = stats.playing ? 'Playing' : 'Play';
+  const playLabel = $('play').querySelector('span');
+  const nextPlayLabel = stats.playing ? 'Playing' : 'Play';
+  if (playLabel.textContent !== nextPlayLabel) playLabel.textContent = nextPlayLabel;
 }
 
 function renderMidi() {

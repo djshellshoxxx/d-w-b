@@ -53,6 +53,16 @@ BRIDGE_TRACE_SCRIPT = r"""(() => {
         const button = event.target?.closest?.('#connect');
         if (button) trace('connect-click', {trusted: event.isTrusted, disabled: button.disabled});
     }, true);
+    // Record native Play delivery, without altering or synthesizing input.
+    for (const type of ['pointerdown', 'pointerup', 'click']) {
+        document.addEventListener(type, event => {
+            const button = event.target?.closest?.('#play');
+            if (button) trace('play-input', {type, trusted: event.isTrusted,
+                target: event.target.tagName, disabled: button.disabled,
+                pressed: button.getAttribute('aria-pressed'),
+                activation: navigator.userActivation?.isActive ?? null});
+        }, true);
+    }
     // Enable only for the reconnect gesture to keep the bounded trace useful.
     const targetSummary = target => target ? {id: target.id || null, tag: target.tagName || null,
         connect: Boolean(target.closest?.('#connect'))} : null;
@@ -128,6 +138,7 @@ def play_with_diagnostics(owner, peer, page_errors=(), connection_trace=()):
                         owner: text('owner-label'), connection: text('connection-state'),
                         notice: text('notice'), feedback: text('feedback'),
                         transport: text('transport-state'), position: text('position'),
+                        engine: text('engine-state'), sampleRate: text('sample-rate'),
                         playDisabled: play?.disabled ?? null,
                         playPressed: play?.getAttribute('aria-pressed') ?? null,
                     };
@@ -157,6 +168,23 @@ def check_bridge_media_loop(browser, origin):
         page.on('pageerror', lambda error: errors.append(str(error)))
         page.goto(origin + '/bridge/?session=media-loop-ui', wait_until='domcontentloaded')
         expect(page.locator('#owner-label')).to_have_text('Session owner')
+        # Observe actual position renders, not a fixed sleep that could pass without ticking.
+        label_stability = page.evaluate("""() => new Promise(resolve => {
+            const label = document.querySelector('#play span');
+            const node = label.firstChild;
+            let ticks = 0;
+            const observer = new MutationObserver(() => {
+                if (++ticks >= 3) finish();
+            });
+            const finish = () => {
+                observer.disconnect(); clearTimeout(timer);
+                resolve({ticks, stable: node !== null && label.firstChild === node});
+            };
+            const timer = setTimeout(finish, 5000);
+            observer.observe(document.getElementById('position'), {childList:true});
+        })""")
+        assert label_stability['ticks'] >= 3, 'Bridge stats timer did not tick three times'
+        assert label_stability['stable'], 'Unchanged Play label replaced its text node during stats rendering'
         fixture = page.evaluate("""async () => {
             const {createProject} = await import('/src/core/project.js');
             const {bridgeMediaFixture} = await import('/tests/bridge-media-fixture.js');
