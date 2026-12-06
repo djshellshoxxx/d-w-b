@@ -110,6 +110,37 @@ def expect_bridge_connected(owner, peer, timeout=5000, page_errors=(), connectio
         raise
 
 
+def play_with_diagnostics(owner, peer, page_errors=(), connection_trace=()):
+    """Preserve the native Play assertion and capture bounded state only on failure."""
+    try:
+        owner.locator('#play').click()
+        expect(owner.locator('#play')).to_have_attribute('aria-pressed', 'true')
+    except Exception:
+        for role, target in [('owner', owner), ('peer', peer)]:
+            try:
+                details = target.locator('body').evaluate("""() => {
+                    const text = id => document.getElementById(id)?.textContent?.trim().slice(0, 512) ?? null;
+                    const play = document.getElementById('play');
+                    return {
+                        visibility: document.visibilityState, focused: document.hasFocus(),
+                        active: document.activeElement?.id || null,
+                        activation: navigator.userActivation?.isActive ?? null,
+                        owner: text('owner-label'), connection: text('connection-state'),
+                        notice: text('notice'), feedback: text('feedback'),
+                        transport: text('transport-state'), position: text('position'),
+                        playDisabled: play?.disabled ?? null,
+                        playPressed: play?.getAttribute('aria-pressed') ?? null,
+                    };
+                }""", timeout=2000)
+                print(f'Bridge Play failure {role}: {json.dumps(details)}', flush=True)
+            except Exception as diagnostic_error:
+                print(f'Bridge Play failure {role}: diagnostic unavailable: {str(diagnostic_error)[:512]}', flush=True)
+        print(f'Bridge Play page errors: {json.dumps([str(e)[:512] for e in list(page_errors)[-32:]])}', flush=True)
+        for entry in list(connection_trace)[-256:]:
+            print('Bridge Play trace: ' + str(entry)[:2048], flush=True)
+        raise
+
+
 def check_bridge_media_loop(browser, origin):
     context = browser.new_context(accept_downloads=True)
     errors = []
@@ -217,8 +248,7 @@ def check_bridge_media_loop(browser, origin):
         expect(page.locator('#loop-end')).to_have_value('1')
         assert save_bundle()[0] == attached
 
-        page.locator('#play').click()
-        expect(page.locator('#play')).to_have_attribute('aria-pressed', 'true')
+        play_with_diagnostics(page, peer, page_errors=errors, connection_trace=connection_trace)
         peer.locator('#stop').click()
         expect(page.locator('#play')).to_have_attribute('aria-pressed', 'false')
 
