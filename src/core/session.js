@@ -5,6 +5,8 @@ const APP = 'daewaeb';
 // Version 1 clients would silently ignore completeness metadata. Require a
 // matching version rather than allow a cached old client to omit media.
 const VERSION = 2;
+// Owner-side queue residence limit, not a cross-context cancellation guarantee.
+const REQUEST_TIMEOUT_MS = 5000;
 const now = () => performance.now();
 const event = (target, type, detail) => target.dispatchEvent(new CustomEvent(type, { detail }));
 const safeSession = value => /^[a-zA-Z0-9_-]{1,64}$/.test(value) ? value : 'main';
@@ -92,11 +94,12 @@ export class SessionHost extends EventTarget {
     } else if (message.type === 'sync' && peer.state === 'connected') {
       this.send('snapshot', { snapshot: this.getSnapshot() }, peer.id);
     } else if (message.type === 'request' && peer.state === 'connected' && typeof message.requestId === 'string') {
-      this.queue = this.queue.then(() => this.handleRequest(message, peer)).catch(error => event(this, 'error', error.message));
+      const receivedAt = now();
+      this.queue = this.queue.then(() => this.handleRequest(message, peer, receivedAt)).catch(error => event(this, 'error', error.message));
     }
   }
 
-  async handleRequest(message, peer) {
+  async handleRequest(message, peer, receivedAt = now()) {
     const key = `${peer.id}:${message.requestId}`;
     if (this.responses.has(key)) { this.send('response', this.responses.get(key), peer.id); return; }
     let response;
@@ -105,6 +108,7 @@ export class SessionHost extends EventTarget {
       // superseded handshake must not act, even if its old record was connected.
       if (!this.active || this.peers.get(peer.id) !== peer || peer.state !== 'connected') throw new Error('Connection ended. Reconnect before editing.');
       if (message.action === 'command') {
+        if (now() - receivedAt >= REQUEST_TIMEOUT_MS) throw new Error('Queued edit expired before execution. Reconnect to check its current state.');
         if (message.revision !== this.getSnapshot().revision) throw new Error('Project changed in another page. Latest state loaded; please retry the edit.');
         await this.onCommand(message.payload);
         peer.commands++;
@@ -280,7 +284,7 @@ export class SessionClient extends EventTarget {
       const timer = setTimeout(() => {
         this.pending.delete(requestId);
         reject(new Error('Bridge did not acknowledge the action. Reconnect to check its current state.'));
-      }, 5000);
+      }, REQUEST_TIMEOUT_MS);
       this.pending.set(requestId, { resolve, reject, timer });
       this.send('request', { requestId, action, payload, revision: this.revision });
     }));
