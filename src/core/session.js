@@ -103,7 +103,12 @@ export class SessionHost extends EventTarget {
       this.send('snapshot', { snapshot: this.getSnapshot() }, peer.id);
     } else if (message.type === 'request' && peer.state === 'connected' && typeof message.requestId === 'string') {
       const receivedAt = now();
-      const run = () => this.handleRequest(message, peer, receivedAt);
+      const key = JSON.stringify([peer.id, message.requestId]);
+      // Reserve before either queue can run. An urgent packet must not claim
+      // the ID of an earlier queued edit/start, even before that work begins.
+      if (this.inFlight.has(key)) return;
+      this.inFlight.add(key);
+      const run = () => this.handleRequest(message, peer, receivedAt, key);
       const report = error => event(this, 'error', error.message);
       // Cancellation must not wait for storage, edits or audio initialization.
       if (isCancellation(message.action)) void run().catch(report);
@@ -111,15 +116,9 @@ export class SessionHost extends EventTarget {
     }
   }
 
-  async handleRequest(message, peer, receivedAt = now()) {
-    const key = JSON.stringify([peer.id, message.requestId]);
-    const cached = this.responses.get(key);
-    // A duplicate cannot enter the concurrent cancellation lane while its
-    // original request is in flight. The original sends the single outcome.
-    if (this.inFlight.has(key)) return;
-    this.inFlight.add(key);
+  async handleRequest(message, peer, receivedAt, key) {
     try {
-      await this.completeRequest(message, peer, receivedAt, key, cached);
+      await this.completeRequest(message, peer, receivedAt, key, this.responses.get(key));
     } finally {
       this.inFlight.delete(key);
     }

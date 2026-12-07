@@ -20,6 +20,7 @@ from workstation_checks import check_workstation_files
 from media_loop_checks import check_media_loop_engine
 from bridge_loop_checks import check_bridge_media_loop, expect_bridge_connected
 from bridge_stem_checks import check_bridge_stem_controls
+from bridge_transport_checks import check_bridge_urgent_transport
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -2997,6 +2998,7 @@ def run(browser_name):
                 check_bridge_portable_bundle(browser, origin)
                 check_bridge_media_loop(browser, origin)
                 check_bridge_stem_controls(browser, origin)
+                check_bridge_urgent_transport(browser, origin)
                 check_bridge_recovery_rescue(browser, origin)
                 check_standalone_export(browser, origin)
                 check_standalone_instruments(browser, origin)
