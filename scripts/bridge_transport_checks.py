@@ -8,13 +8,21 @@ def check_bridge_urgent_transport(browser, origin):
     second = context.new_page()
     try:
         for page in (owner, first, second):
-            page.goto(origin + '/', wait_until='domcontentloaded')
+            # The application root redirects to Bridge. A stable, inert same-origin
+            # document avoids navigation racing module imports or claiming an unrelated session.
+            response = page.goto(origin + '/tests/transport-runner.html', wait_until='load')
+            assert response is not None and response.ok, 'Transport fixture document failed to load'
+            assert page.url == origin + '/tests/transport-runner.html', page.url
         session = owner.evaluate("""async () => {
             const {BridgeController} = await import('/src/core/bridge-controller.js');
             const session = 'urgent-' + crypto.randomUUID();
             const bridge = new BridgeController(session);
             globalThis.transportFixture = {bridge};
-            if (!await bridge.claim()) throw new Error('Native Bridge claim failed');
+            // Use the actual controller initialization path, not claim() alone:
+            // a fresh recovery scope has no saved project to load into the engine.
+            await bridge.init();
+            if (!bridge.writable || !bridge.host?.active || !bridge.engine.project)
+                throw new Error('Native Bridge initialization or ownership failed');
             const button = document.createElement('button');
             button.id = 'test-enable-bridge-audio';
             button.textContent = 'Enable test audio';
