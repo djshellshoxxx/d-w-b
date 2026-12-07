@@ -23,6 +23,72 @@ function validEnvelope(message, session) {
     && typeof message.sender === 'string' && typeof message.type === 'string';
 }
 
+// Immutable, bounded JSON-shaped identity for successful
+// payload-bearing requests. Do not bind replay of Play/Stop to a new deadline.
+const MAX_REPLAY_BODY_UNITS = 512 * 1024;
+const MAX_REPLAY_CACHE_UNITS = 1024 * 1024;
+function replayBody(message) {
+  if (message.action !== 'command' && message.action !== 'preview') return undefined;
+  let remaining = MAX_REPLAY_BODY_UNITS, nodes = 16384;
+  const path = new Set();
+  const chunks = [];
+  const add = text => {
+    remaining -= text.length;
+    if (remaining < 0) throw new TypeError('Request body exceeds replay identity limit.');
+    chunks.push(text);
+  };
+  const encode = (value, depth = 0) => {
+    if (--nodes < 0 || depth > 16) throw new TypeError('Request body exceeds replay identity limit.');
+    if (value === null || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) {
+      add(JSON.stringify(value));
+      return;
+    }
+    if (typeof value === 'string') {
+      if (value.length > remaining) throw new TypeError('Request body exceeds replay identity limit.');
+      add(JSON.stringify(value));
+      return;
+    }
+    if (!value || typeof value !== 'object' || path.has(value)) throw new TypeError('Invalid replay request body.');
+    path.add(value);
+    if (Array.isArray(value)) {
+      if (Object.getPrototypeOf(value) !== Array.prototype || value.length > nodes || Reflect.ownKeys(value).length !== value.length + 1)
+        throw new TypeError('Invalid replay request array.');
+      add('[');
+      for (let i = 0; i < value.length; i++) {
+        if (i) add(',');
+        const d = Object.getOwnPropertyDescriptor(value, String(i));
+        if (!d?.enumerable || !Object.hasOwn(d, 'value')) throw new TypeError('Invalid replay request array.');
+        encode(d.value, depth + 1);
+      }
+      add(']');
+    } else {
+      if (![Object.prototype, null].includes(Object.getPrototypeOf(value))) throw new TypeError('Invalid replay request object.');
+      const keys = Reflect.ownKeys(value);
+      if (keys.length > nodes || keys.some(key => typeof key !== 'string' || key.length > remaining))
+        throw new TypeError('Invalid replay request object.');
+      keys.sort();
+      add('{');
+      for (const [i, key] of keys.entries()) {
+        if (i) add(',');
+        const d = Object.getOwnPropertyDescriptor(value, key);
+        if (!d?.enumerable || !Object.hasOwn(d, 'value')) throw new TypeError('Invalid replay request object.');
+        add(JSON.stringify(key)); add(':'); encode(d.value, depth + 1);
+      }
+      add('}');
+    }
+    path.delete(value);
+  };
+  // The command CAS revision is part of its identity; preview has no CAS.
+  if (message.action === 'command') {
+    if (!Number.isSafeInteger(message.revision) || message.revision < 0) throw new TypeError('Invalid command revision.');
+    add(String(message.revision)); add(':');
+  }
+  // Preview's audio-domain ranges remain enforced by BridgeController.handleAction.
+  // Here bind the exact JSON-shaped request, not a second copy of that policy.
+  encode(message.payload);
+  return chunks.join('');
+}
+
 /** One lock owner per same-origin session. Messages carry edits, never the audio clock. */
 export class SessionHost extends EventTarget {
   constructor({ session = 'main', getSnapshot, onCommand, onAction }) {
@@ -125,7 +191,7 @@ export class SessionHost extends EventTarget {
   }
 
   async completeRequest(message, peer, receivedAt, key, cached) {
-    let response;
+    let response, body;
     try {
       // A repeated hello replaces the peer record. Queued work from the
       // superseded handshake must not act, even if its old record was connected.
@@ -134,7 +200,10 @@ export class SessionHost extends EventTarget {
       // Replay only the outcome, never historical project or transport state.
       if (cached) {
         if (cached.action !== message.action) throw new Error('Request identifier already used for another action. Retry explicitly.');
-        const { peer: cachedPeer, action: cachedAction, ...outcome } = cached;
+        if (cached.ok && cached.body === null) throw new Error('Request outcome no longer verifiable. Reconnect to check current state.');
+        if (cached.ok && cached.body !== replayBody(message))
+          throw new Error('Request identifier already used for another payload. Retry explicitly.');
+        const { peer: cachedPeer, action: cachedAction, body: cachedBody, ...outcome } = cached;
         this.send('response', { ...outcome, snapshot: this.getSnapshot() }, peer.id);
         return;
       }
@@ -149,10 +218,12 @@ export class SessionHost extends EventTarget {
       if (message.action === 'command') {
         if (now() - receivedAt >= REQUEST_TIMEOUT_MS) throw new Error('Queued edit expired before execution. Reconnect to check its current state.');
         if (message.revision !== this.getSnapshot().revision) throw new Error('Project changed in another page. Latest state loaded; please retry the edit.');
+        body = replayBody(message);
         await this.onCommand(message.payload);
         peer.commands++;
       } else {
         if (isCancellation(message.action)) this.invalidateTransport();
+        body = replayBody(message);
         await this.onAction(message.action, message.payload, peer);
         if (isPlaybackStart(message.action) && message.transportGeneration !== this.transportGeneration)
           throw new Error('Playback intent superseded during execution. Retry explicitly.');
@@ -164,8 +235,18 @@ export class SessionHost extends EventTarget {
     }
     if (!cached) {
       const { snapshot, ...outcome } = response;
-      this.responses.set(key, { peer, action: message.action, ...outcome });
+      this.responses.set(key, { peer, action: message.action, ...(outcome.ok ? {body} : {}), ...outcome });
       if (this.responses.size > 256) this.responses.delete(this.responses.keys().next().value);
+      // Keep the existing 256-outcome window, even when older payload identities
+      // must be discarded. A tombstone rejects a replay rather than re-executing
+      // it or falsely acknowledging a changed payload. Bound retained string
+      // code units; this is not a bound on all JS heap or incoming clone memory.
+      let retained = 0;
+      for (const entry of [...this.responses.values()].reverse()) {
+        if (typeof entry.body !== 'string') continue;
+        if (retained + entry.body.length > MAX_REPLAY_CACHE_UNITS) entry.body = null;
+        else retained += entry.body.length;
+      }
     }
     this.send('response', response, peer.id);
     event(this, 'peers');
