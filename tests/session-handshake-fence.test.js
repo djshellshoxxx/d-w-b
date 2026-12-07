@@ -5,7 +5,7 @@ import { SessionHost, SessionClient } from '../src/core/session.js';
 import { createProject, applyCommand } from '../src/core/project.js';
 
 const envelope = (session, sender, type, extra = {}) => ({
-  app: 'daewaeb', version: 2, session, sender, type, ...extra,
+  app: 'daewaeb', version: 3, session, sender, type, ...extra,
 });
 async function until(predicate) {
   const start = performance.now();
@@ -77,7 +77,7 @@ test('a queued command cannot cross a replaced peer handshake, but a fresh comma
   send('ready');
   await until(() => host.peers.get(peerId)?.state === 'connected');
   const previous = host.peers.get(peerId);
-  send('request', { requestId: 'gate', action: 'preview', payload: {} });
+  send('request', { requestId: 'gate', action: 'preview', payload: {}, transportGeneration: host.transportGeneration, deadline: performance.timeOrigin + performance.now() + 5000 });
   await until(() => entered);
   send('request', { requestId: 'stale', action: 'command', revision: 7, payload: { type: 'project.rename', name: 'Stale edit' } });
   send('hello', { kind: 'mixer' });

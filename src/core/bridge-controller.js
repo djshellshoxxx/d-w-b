@@ -209,11 +209,18 @@ export class BridgeController extends ProjectController {
   #commitStage(stage, stop = false) {
     this.assertWritable();
     if (!stage) {
-      if (stop) this.engine.stop();
+      if (stop) {
+        this.host?.invalidateTransport?.();
+        this.engine.stop();
+      }
       return;
     }
     if (stage.hasMedia && this.store !== this.combinedStore)
       throw new Error('Attached audio requires combined recovery.');
+    // Whole-state changes that stop audio also invalidate queued peer starts.
+    if (stop || stage.mediaChanged ||
+        (stage.hasMedia && stage.project.transport.bpm !== this.project.transport.bpm))
+      this.host?.invalidateTransport?.();
     this.#withEngineEvents(() => {
       if (stop) this.engine.stop();
       // Retain the decoded mix during ordinary note or gain edits.
@@ -281,6 +288,7 @@ export class BridgeController extends ProjectController {
         // Even if cancellation fails, drain preceding writes before releasing ownership.
         try {
           assertOwner();
+          host.invalidateTransport?.();
           this.engine.stop();
           host.publish();
         } finally {
@@ -326,13 +334,29 @@ export class BridgeController extends ProjectController {
     return operation;
   }
 
+  #cancelTransport(action, fence = true) {
+    // Cancellation changes no project/recovery data. Keep it available to
+    // the active owner during a migration or pending file operation.
+    if (!this.writable || this.bridgeClosed || !this.host?.active || this.#engineEvents !== null)
+      throw new Error('Only the active Bridge owner can cancel playback.');
+    if (fence) this.host.invalidateTransport();
+    this.engine[action]();
+    this.host.publish();
+    if (action === 'panic') this.report('All notes stopped.');
+  }
+
+  pause() { this.#cancelTransport('pause'); }
+  stop() { this.#cancelTransport('stop'); }
+  panic() { this.#cancelTransport('panic'); }
+
   async handleAction(action, payload) {
     if (action === 'play') {
       if (this.getStats().state !== 'running') throw new Error('Press Play in the Bridge once to enable its audio output.');
       await this.play();
-    } else if (action === 'pause') this.pause();
-    else if (action === 'stop') this.stop();
-    else if (action === 'panic') this.panic();
+    } else if (['pause', 'stop', 'panic'].includes(action)) {
+      // SessionHost has already advanced the fence before calling this lane.
+      this.#cancelTransport(action, false);
+    }
     else if (action === 'preview') {
       if (this.getStats().state !== 'running') throw new Error('Enable audio in the Bridge first.');
       if (!payload || !Number.isFinite(payload.pitch) || payload.pitch < 48 || payload.pitch > 84 || !Number.isFinite(payload.velocity) || payload.velocity < 0 || payload.velocity > 1 || !Number.isFinite(payload.duration) || payload.duration < 0.02 || payload.duration > 4) throw new Error('Invalid note preview.');

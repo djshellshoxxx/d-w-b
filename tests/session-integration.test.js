@@ -374,3 +374,88 @@ for (const missed of ['hello', 'welcome']) {
     }
   });
 }
+
+test('real Bridge controller fences connected and owner-local cancellation without granting recovery edits', {timeout:15000}, async () => {
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const oldDocument = globalThis.document, oldLocation = globalThis.location;
+  globalThis.document = new EventTarget();
+  globalThis.location = {search:''};
+  Object.defineProperty(globalThis, 'navigator', {configurable:true,value:{
+    locks:{request:async (_name,_options,callback)=>callback({name:'test lock'})},
+  }});
+  const bridge = new BridgeController('transport-' + crypto.randomUUID());
+  const first = new ToolController('mixer'), second = new ToolController('piano-roll');
+  bridge.combinedStore.read = async () => ({token:null,latest:null,previous:null});
+  bridge.legacyStore.read = async () => ({latest:null,previous:null});
+  bridge.queueSave = () => {};
+  first.checkpoint = second.checkpoint = async () => {};
+  let releaseAudio, releaseQueue, enteredAudio, receivedPlay;
+  const audioGate = new Promise(resolve => {releaseAudio=resolve;});
+  const audioEntered = new Promise(resolve => {enteredAudio=resolve;});
+  const queueGate = new Promise(resolve => {releaseQueue=resolve;});
+  const playReceived = new Promise(resolve => {receivedPlay=resolve;});
+  let reanchors = 0;
+  try {
+    assert.equal(await bridge.claim(),true);
+    await first.connect(bridge.session);
+    await second.connect(bridge.session);
+    const engine = bridge.engine;
+    // Only the browser context/resumption and actual DSP allocation are
+    // substituted. start/stop/pause/panic and their operation guards are real.
+    engine.context = {state:'running',currentTime:0,close:async function(){this.state='closed';}};
+    engine._runningContext = async () => {enteredAudio();await audioGate;return engine.context;};
+    engine._reanchor = () => {reanchors++;};
+    const revision = bridge.revision, project = structuredClone(bridge.project);
+    const pending = first.play();
+    const canceled = assert.rejects(pending,/superseded/i);
+    canceled.catch(()=>{});
+    await audioEntered;
+    const old = bridge.host.transportGeneration;
+    await second.stop();
+    assert.equal(bridge.host.transportGeneration,old+1);
+    assert.equal(engine.playing,false);
+    releaseAudio();
+    await canceled;
+    assert.equal(reanchors,0);
+    assert.equal(engine.playing,false);
+    assert.equal(bridge.revision,revision);
+    assert.deepEqual(bridge.project,project);
+    const receive = bridge.host.receive.bind(bridge.host);
+    bridge.host.receive = message => {
+      receive(message);
+      if (message.type==='request' && message.action==='play') receivedPlay();
+    };
+    bridge.host.queue = queueGate;
+    const queued = first.play();
+    const rejected = assert.rejects(queued,/superseded/i);
+    rejected.catch(()=>{});
+    await playReceived;
+    const localGeneration = bridge.host.transportGeneration;
+    bridge.stop();
+    assert.equal(bridge.host.transportGeneration,localGeneration+1);
+    releaseQueue();
+    await rejected;
+    assert.equal(reanchors,0);
+    bridge.migrating = true;
+    try {
+      await assert.rejects(bridge.dispatch({type:'project.rename',name:'Forbidden'}),/migration/i);
+      const beforePanic = bridge.host.transportGeneration;
+      await second.panic();
+      assert.equal(bridge.host.transportGeneration,beforePanic+1);
+      assert.equal(bridge.revision,revision);
+      assert.deepEqual(bridge.project,project);
+    } finally { bridge.migrating=false; }
+    await second.play();
+    assert.equal(reanchors,1);
+    assert.equal(engine.playing,true);
+    bridge.pause();
+    assert.equal(engine.playing,false);
+  } finally {
+    releaseAudio(); releaseQueue();
+    first.close(); second.close(); bridge.close();
+    await bridge._recoveryClose;
+    if (originalNavigator) Object.defineProperty(globalThis,'navigator',originalNavigator);else delete globalThis.navigator;
+    if (oldDocument===undefined) delete globalThis.document;else globalThis.document=oldDocument;
+    if (oldLocation===undefined) delete globalThis.location;else globalThis.location=oldLocation;
+  }
+});

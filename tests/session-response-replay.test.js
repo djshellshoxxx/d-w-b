@@ -36,7 +36,7 @@ async function fixture(t) {
   });
   assert.equal(await host.start(), true);
   const send = (sender, type, extra = {}) => wire.postMessage({
-    app: 'daewaeb', version: 2, session, sender, type, epoch: host.epoch, to: host.id, ...extra,
+    app: 'daewaeb', version: 3, session, sender, type, epoch: host.epoch, to: host.id, ...extra,
   });
   const connect = async sender => {
     const previous = host.peers.get(sender);
@@ -47,7 +47,7 @@ async function fixture(t) {
   };
   const request = async (sender, requestId, action) => {
     const before = responses.length;
-    send(sender, 'request', { requestId, action });
+    send(sender, 'request', { requestId, action, transportGeneration: host.transportGeneration, deadline: performance.timeOrigin + performance.now() + 5000 });
     await until(() => responses.length > before);
     return responses[before];
   };

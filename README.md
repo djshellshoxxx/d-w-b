@@ -55,6 +55,8 @@ Audio imports accept RIFF PCM16 WAV, one or two channels, 8–48 kHz, up to 60 s
 
 Each tool has a real directory entry page. Shared modules in `src/core/` handle WAV decoding and rendering, composition commands, scheduling, portable formats and storage. Connected tools send commands to Bridge using BroadcastChannel. Web Locks elect the session owner. Recorder uses an AudioWorklet, and Effects renders through OfflineAudioContext. WebCLAP and WAM 2 rack displays reserve space for planned plugin hosts. Third-party plugin loading, native commercial DAW project import, and aligned overdubbing remain roadmap items.
 
+Connected transport uses session protocol v3: Pause, Stop and Panic bypass the ordinary request queue; a canceled or expired Play/Preview intention must be requested again explicitly. After updating, reload the Bridge and all connected tools together before reconnecting. A v2 tab cannot safely join a v3 session. If a disconnected tool or an unresponsive browser cannot deliver a cancellation, stop playback at the Bridge owner; this is not a hard real-time emergency-stop guarantee.
+
 Run `npm test` for the Node suite. The qualification workflow also runs Playwright journeys in Chromium, Firefox and WebKit, then tests a staged copy under the GitHub Pages project path. Hardware microphone behavior and physical touch-device acceptance require separate checks.
 
 [Installation and testing](docs/wiki/Installation-and-Setup.md) · [Troubleshooting](docs/wiki/Troubleshooting-and-FAQ.md) · [Qualification runs](https://github.com/djshellshoxxx/d-w-b/actions/workflows/qualification.yml) · [Deployment](docs/PAGES_DEPLOYMENT.md) · [Roadmap](docs/ROADMAP.md) · [MIT license](LICENSE)

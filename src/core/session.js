@@ -4,10 +4,15 @@ import { validateMediaControls } from './media-controls.js';
 const APP = 'daewaeb';
 // Version 1 clients would silently ignore completeness metadata. Require a
 // matching version rather than allow a cached old client to omit media.
-const VERSION = 2;
+// Version 3 requires a transport-generation fence on playback intentions.
+// Version 2 peers cannot safely participate after cancellation.
+const VERSION = 3;
 // Owner-side queue residence limit, not a cross-context cancellation guarantee.
 const REQUEST_TIMEOUT_MS = 5000;
 const isPlaybackStart = action => action === 'play' || action === 'preview';
+const isCancellation = action => ['pause', 'stop', 'panic'].includes(action);
+const absoluteNow = () => performance.timeOrigin + performance.now();
+const validGeneration = value => Number.isSafeInteger(value) && value >= 0;
 const now = () => performance.now();
 const event = (target, type, detail) => target.dispatchEvent(new CustomEvent(type, { detail }));
 const safeSession = value => /^[a-zA-Z0-9_-]{1,64}$/.test(value) ? value : 'main';
@@ -30,6 +35,8 @@ export class SessionHost extends EventTarget {
     this.onAction = onAction;
     this.peers = new Map();
     this.responses = new Map();
+    this.inFlight = new Set();
+    this.transportGeneration = 0;
     this.queue = Promise.resolve();
     this.active = false;
     this.closed = false;
@@ -66,7 +73,7 @@ export class SessionHost extends EventTarget {
   }
 
   send(type, values = {}, to) {
-    this.channel?.postMessage({ app: APP, version: VERSION, session: this.session, sender: this.id, epoch: this.epoch, type, to, ...values });
+    this.channel?.postMessage({ app: APP, version: VERSION, session: this.session, sender: this.id, epoch: this.epoch, type, to, ...values, transportGeneration: this.transportGeneration });
   }
 
   receive(message) {
@@ -96,13 +103,29 @@ export class SessionHost extends EventTarget {
       this.send('snapshot', { snapshot: this.getSnapshot() }, peer.id);
     } else if (message.type === 'request' && peer.state === 'connected' && typeof message.requestId === 'string') {
       const receivedAt = now();
-      this.queue = this.queue.then(() => this.handleRequest(message, peer, receivedAt)).catch(error => event(this, 'error', error.message));
+      const run = () => this.handleRequest(message, peer, receivedAt);
+      const report = error => event(this, 'error', error.message);
+      // Cancellation must not wait for storage, edits or audio initialization.
+      if (isCancellation(message.action)) void run().catch(report);
+      else this.queue = this.queue.then(run).catch(report);
     }
   }
 
   async handleRequest(message, peer, receivedAt = now()) {
     const key = JSON.stringify([peer.id, message.requestId]);
     const cached = this.responses.get(key);
+    // A duplicate cannot enter the concurrent cancellation lane while its
+    // original request is in flight. The original sends the single outcome.
+    if (this.inFlight.has(key)) return;
+    this.inFlight.add(key);
+    try {
+      await this.completeRequest(message, peer, receivedAt, key, cached);
+    } finally {
+      this.inFlight.delete(key);
+    }
+  }
+
+  async completeRequest(message, peer, receivedAt, key, cached) {
     let response;
     try {
       // A repeated hello replaces the peer record. Queued work from the
@@ -111,12 +134,18 @@ export class SessionHost extends EventTarget {
           (cached && cached.peer !== peer)) throw new Error('Connection ended. Reconnect before editing.');
       // Replay only the outcome, never historical project or transport state.
       if (cached) {
-        const { peer: cachedPeer, ...outcome } = cached;
+        if (cached.action !== message.action) throw new Error('Request identifier already used for another action. Retry explicitly.');
+        const { peer: cachedPeer, action: cachedAction, ...outcome } = cached;
         this.send('response', { ...outcome, snapshot: this.getSnapshot() }, peer.id);
         return;
       }
-      if (isPlaybackStart(message.action) && now() - receivedAt >= REQUEST_TIMEOUT_MS) {
-        throw new Error('Queued playback expired before execution. Retry explicitly.');
+      if (isPlaybackStart(message.action)) {
+        const remaining = message.deadline - absoluteNow();
+        // Use the shared time-origin representation, not another tab's raw performance.now().
+        // A small upper tolerance allows timer precision differences; expiration remains strict.
+        if (!Number.isFinite(message.deadline) || remaining <= 0 || remaining > REQUEST_TIMEOUT_MS + 10 ||
+            now() - receivedAt >= REQUEST_TIMEOUT_MS) throw new Error('Queued playback expired before execution. Retry explicitly.');
+        if (message.transportGeneration !== this.transportGeneration) throw new Error('Playback intent superseded. Retry explicitly.');
       }
       if (message.action === 'command') {
         if (now() - receivedAt >= REQUEST_TIMEOUT_MS) throw new Error('Queued edit expired before execution. Reconnect to check its current state.');
@@ -124,7 +153,10 @@ export class SessionHost extends EventTarget {
         await this.onCommand(message.payload);
         peer.commands++;
       } else {
+        if (isCancellation(message.action)) this.invalidateTransport();
         await this.onAction(message.action, message.payload, peer);
+        if (isPlaybackStart(message.action) && message.transportGeneration !== this.transportGeneration)
+          throw new Error('Playback intent superseded during execution. Retry explicitly.');
         if (message.action === 'preview') peer.midiEvents++;
       }
       response = { requestId: message.requestId, ok: true, snapshot: this.getSnapshot() };
@@ -133,11 +165,17 @@ export class SessionHost extends EventTarget {
     }
     if (!cached) {
       const { snapshot, ...outcome } = response;
-      this.responses.set(key, { peer, ...outcome });
+      this.responses.set(key, { peer, action: message.action, ...outcome });
       if (this.responses.size > 256) this.responses.delete(this.responses.keys().next().value);
     }
     this.send('response', response, peer.id);
     event(this, 'peers');
+  }
+
+  // Also called by the local Bridge before cancellation or whole-state replacement.
+  invalidateTransport() {
+    this.transportGeneration++;
+    if (this.active) this.send('transport-fence');
   }
 
   publish() { if (this.active) this.send('snapshot', { snapshot: this.getSnapshot() }); }
@@ -192,6 +230,8 @@ export class SessionClient extends EventTarget {
     this.queue = Promise.resolve();
     this.lastSeen = now();
     this.revision = 0;
+    this.transportGeneration = 0;
+    this.localTransportGeneration = 0;
     this.timeout = 8000;
   }
 
@@ -203,7 +243,7 @@ export class SessionClient extends EventTarget {
       this.resolveConnect = resolve;
       this.rejectConnect = reject;
       this.connectTimer = setTimeout(() => {
-        this.lose('Bridge did not respond. Open the Bridge page, then reconnect.');
+        this.lose('Bridge did not respond. Open the Bridge page, reload both pages if updated, then reconnect.');
       }, 4500);
       this.send('hello', { kind: this.kind });
     });
@@ -225,6 +265,8 @@ export class SessionClient extends EventTarget {
     if (message.type === 'welcome' && this.mode === 'connecting') {
       this.host = message.sender;
       this.epoch = message.epoch;
+      if (!validGeneration(message.transportGeneration)) { this.lose('Invalid transport generation. Reload both pages.'); return; }
+      this.transportGeneration = message.transportGeneration;
       try { this.accept(message.snapshot); } catch (error) { this.lose(error.message); return; }
       clearTimeout(this.connectTimer);
       this.mode = 'connected';
@@ -239,6 +281,8 @@ export class SessionClient extends EventTarget {
       return;
     }
     if (message.sender !== this.host || message.epoch !== this.epoch || this.mode !== 'connected') return;
+    if (!validGeneration(message.transportGeneration) || message.transportGeneration < this.transportGeneration) return;
+    this.transportGeneration = message.transportGeneration;
     this.lastSeen = now();
     if (message.type === 'closed' || message.type === 'disconnect') {
       this.lose(message.reason || 'Bridge closed. Your last received project is preserved.');
@@ -293,10 +337,20 @@ export class SessionClient extends EventTarget {
 
   request(action, payload) {
     const requestedAt = now();
-    const operation = this.queue.then(() => new Promise((resolve, reject) => {
+    const deadline = absoluteNow() + REQUEST_TIMEOUT_MS;
+    const urgent = isCancellation(action);
+    if (urgent) this.localTransportGeneration++;
+    const localGeneration = this.localTransportGeneration;
+    const transportGeneration = this.transportGeneration;
+    const run = () => new Promise((resolve, reject) => {
       if (this.mode !== 'connected') { reject(new Error('Reconnect or detach before editing this project.')); return; }
-      if (isPlaybackStart(action) && now() - requestedAt >= REQUEST_TIMEOUT_MS) {
-        reject(new Error('Queued playback expired before sending. Retry explicitly.')); return;
+      if (isPlaybackStart(action)) {
+        if (now() - requestedAt >= REQUEST_TIMEOUT_MS || absoluteNow() >= deadline) {
+          reject(new Error('Queued playback expired before sending. Retry explicitly.')); return;
+        }
+        if (localGeneration !== this.localTransportGeneration || transportGeneration !== this.transportGeneration) {
+          reject(new Error('Playback intent superseded before sending. Retry explicitly.')); return;
+        }
       }
       const requestId = crypto.randomUUID();
       const timer = setTimeout(() => {
@@ -304,9 +358,11 @@ export class SessionClient extends EventTarget {
         reject(new Error('Bridge did not acknowledge the action. Reconnect to check its current state.'));
       }, REQUEST_TIMEOUT_MS);
       this.pending.set(requestId, { resolve, reject, timer });
-      this.send('request', { requestId, action, payload, revision: this.revision });
-    }));
-    this.queue = operation.catch(() => {});
+      this.send('request', { requestId, action, payload, revision: this.revision,
+        ...(isPlaybackStart(action) ? { transportGeneration, deadline } : {}) });
+    });
+    const operation = urgent ? run() : this.queue.then(run);
+    if (!urgent) this.queue = operation.catch(() => {});
     return operation;
   }
 

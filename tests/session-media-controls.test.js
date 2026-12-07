@@ -182,7 +182,7 @@ test('real BroadcastChannel stem commands update one owner and reject queued int
     await assert.rejects(first.detach(), /attached audio/);
     assert.ok(messages.some(message => message.type === 'request' &&
       message.payload?.expectedRevision === 1 && message.revision === 2));
-    for (const message of messages) { assert.equal(message.version, 2); noBinary(message); }
+    for (const message of messages) { assert.equal(message.version, 3); noBinary(message); }
     const disconnected = until(first, () => first.mode === 'disconnected');
     bridge.close(); await disconnected;
     assert.equal(first.hasAttachedMix, true);
@@ -194,7 +194,7 @@ test('real BroadcastChannel stem commands update one owner and reject queued int
   }
 });
 
-test('cached v2 hosts without controls support ordinary edits and retain incomplete-copy guards', async () => {
+test('v3 hosts without controls support ordinary edits and retain incomplete-copy guards', async () => {
   const restore = globals();
   const tool = new ToolController('mixer');
   let project = createProject(), revision = 0, edits = 0;
@@ -234,7 +234,7 @@ test('queued host commands and actions cannot outlive a replaced peer handshake'
       host.active = true;
       host.send = (type, values) => { if (type === 'response') responses.push(values); };
       const receive = (type, values = {}) => host.receive({
-        app:'daewaeb',version:2,session:host.session,sender:'peer',
+        app:'daewaeb',version:3,session:host.session,sender:'peer',
         epoch:host.epoch,type,...values,
       });
       let release;
@@ -242,7 +242,7 @@ test('queued host commands and actions cannot outlive a replaced peer handshake'
         receive('hello',{kind:'mixer'});
         receive('ready');
         host.queue = new Promise(resolve => { release = resolve; });
-        receive('request',{requestId:'queued',action,revision:0,payload:{}});
+        receive('request',{requestId:'queued',action,revision:0,payload:{},transportGeneration:host.transportGeneration,deadline:performance.timeOrigin+performance.now()+5000});
         if (replace) {
           receive('hello',{kind:'mixer'});
           receive('ready');
@@ -257,7 +257,7 @@ test('queued host commands and actions cannot outlive a replaced peer handshake'
         assert.equal(responses[0].ok, accepted, scenario);
         if (!accepted) assert.match(responses[0].error, /connection ended/i, scenario);
         if (replace && !disconnect) {
-          receive('request',{requestId:'fresh',action,revision:0,payload:{}});
+          receive('request',{requestId:'fresh',action,revision:0,payload:{},transportGeneration:host.transportGeneration,deadline:performance.timeOrigin+performance.now()+5000});
           await host.queue;
           assert.equal(effects, 1, 'the current handshake can still act');
           assert.equal(responses[1].ok, true);

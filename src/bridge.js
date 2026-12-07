@@ -57,7 +57,8 @@ function availability() {
   $('undo').disabled = !editable || !controller?.undoDepth;
   $('redo').disabled = !editable || !controller?.redoDepth;
   $('restore').disabled = !editable || !controller?.snapshots.previous || pending.has($('restore'));
-  $('panic').disabled = !ready || !controller?.writable || controller?.migrating;
+  const canCancel = ready && !disposed && controller?.writable && controller?.host?.active;
+  for (const id of ['pause', 'stop', 'panic']) $(id).disabled = !canCancel || pending.has($(id));
   for (const view of peers.values()) view.button.disabled = !editable || view.state === 'disconnected';
   mediaView.render();
 }
