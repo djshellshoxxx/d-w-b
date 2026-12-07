@@ -101,13 +101,19 @@ export class SessionHost extends EventTarget {
   }
 
   async handleRequest(message, peer, receivedAt = now()) {
-    const key = `${peer.id}:${message.requestId}`;
-    if (this.responses.has(key)) { this.send('response', this.responses.get(key), peer.id); return; }
+    const key = JSON.stringify([peer.id, message.requestId]);
+    const cached = this.responses.get(key);
     let response;
     try {
       // A repeated hello replaces the peer record. Queued work from the
       // superseded handshake must not act, even if its old record was connected.
-      if (!this.active || this.peers.get(peer.id) !== peer || peer.state !== 'connected') throw new Error('Connection ended. Reconnect before editing.');
+      if (!this.active || this.peers.get(peer.id) !== peer || peer.state !== 'connected' ||
+          (cached && cached.peer !== peer)) throw new Error('Connection ended. Reconnect before editing.');
+      // Replay only the outcome, never historical project or transport state.
+      if (cached) {
+        this.send('response', { ...cached.outcome, snapshot: this.getSnapshot() }, peer.id);
+        return;
+      }
       if (isPlaybackStart(message.action) && now() - receivedAt >= REQUEST_TIMEOUT_MS) {
         throw new Error('Queued playback expired before execution. Retry explicitly.');
       }
@@ -124,8 +130,11 @@ export class SessionHost extends EventTarget {
     } catch (error) {
       response = { requestId: message.requestId, ok: false, error: error.message, snapshot: this.getSnapshot() };
     }
-    this.responses.set(key, response);
-    if (this.responses.size > 256) this.responses.delete(this.responses.keys().next().value);
+    if (!cached) {
+      const { snapshot, ...outcome } = response;
+      this.responses.set(key, { peer, outcome });
+      if (this.responses.size > 256) this.responses.delete(this.responses.keys().next().value);
+    }
     this.send('response', response, peer.id);
     event(this, 'peers');
   }
