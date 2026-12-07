@@ -7,6 +7,7 @@ const APP = 'daewaeb';
 const VERSION = 2;
 // Owner-side queue residence limit, not a cross-context cancellation guarantee.
 const REQUEST_TIMEOUT_MS = 5000;
+const isPlaybackStart = action => action === 'play' || action === 'preview';
 const now = () => performance.now();
 const event = (target, type, detail) => target.dispatchEvent(new CustomEvent(type, { detail }));
 const safeSession = value => /^[a-zA-Z0-9_-]{1,64}$/.test(value) ? value : 'main';
@@ -107,6 +108,9 @@ export class SessionHost extends EventTarget {
       // A repeated hello replaces the peer record. Queued work from the
       // superseded handshake must not act, even if its old record was connected.
       if (!this.active || this.peers.get(peer.id) !== peer || peer.state !== 'connected') throw new Error('Connection ended. Reconnect before editing.');
+      if (isPlaybackStart(message.action) && now() - receivedAt >= REQUEST_TIMEOUT_MS) {
+        throw new Error('Queued playback expired before execution. Retry explicitly.');
+      }
       if (message.action === 'command') {
         if (now() - receivedAt >= REQUEST_TIMEOUT_MS) throw new Error('Queued edit expired before execution. Reconnect to check its current state.');
         if (message.revision !== this.getSnapshot().revision) throw new Error('Project changed in another page. Latest state loaded; please retry the edit.');
@@ -278,8 +282,12 @@ export class SessionClient extends EventTarget {
   get mediaControls() { return structuredClone(this.#mediaControls); }
 
   request(action, payload) {
+    const requestedAt = now();
     const operation = this.queue.then(() => new Promise((resolve, reject) => {
       if (this.mode !== 'connected') { reject(new Error('Reconnect or detach before editing this project.')); return; }
+      if (isPlaybackStart(action) && now() - requestedAt >= REQUEST_TIMEOUT_MS) {
+        reject(new Error('Queued playback expired before sending. Retry explicitly.')); return;
+      }
       const requestId = crypto.randomUUID();
       const timer = setTimeout(() => {
         this.pending.delete(requestId);
