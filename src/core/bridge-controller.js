@@ -276,12 +276,19 @@ export class BridgeController extends ProjectController {
     const operation = Promise.resolve().then(async () => {
       const authority = new BridgeRecoveryAuthority(this.session);
       try {
-        await preceding;
+        // Quiesce audio before waiting for a possibly stalled checkpoint.
+        // The migration flag and reserved save queue already fence new edits.
+        // Even if cancellation fails, drain preceding writes before releasing ownership.
+        try {
+          assertOwner();
+          this.engine.stop();
+          host.publish();
+        } finally {
+          await preceding;
+        }
         assertOwner();
         clearTimeout(this.saveTimer);
         this.saveTimer = null;
-        this.engine.stop();
-        host.publish();
         const committed = await authority.migrate({ kind: 'legacy', snapshots: expected, requiresReview: false }, assertOwner);
         assertOwner();
         this.store = this.combinedStore;
@@ -301,7 +308,7 @@ export class BridgeController extends ProjectController {
         // exists. Do not resume legacy writes without a new locked inspection.
         if (!this.bridgeClosed && this.host === host) {
           this.writable = false;
-          // The preceding checkpoint can fail before the normal transport stop.
+          // Keep failure handling fail-closed even if early cancellation failed.
           // Cancel active and pending audio before giving up the session lock.
           this.engine.stop();
           host.close(this._saveQueue);
