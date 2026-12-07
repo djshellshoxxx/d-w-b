@@ -111,7 +111,8 @@ export class SessionHost extends EventTarget {
           (cached && cached.peer !== peer)) throw new Error('Connection ended. Reconnect before editing.');
       // Replay only the outcome, never historical project or transport state.
       if (cached) {
-        this.send('response', { ...cached.outcome, snapshot: this.getSnapshot() }, peer.id);
+        const { peer: cachedPeer, ...outcome } = cached;
+        this.send('response', { ...outcome, snapshot: this.getSnapshot() }, peer.id);
         return;
       }
       if (isPlaybackStart(message.action) && now() - receivedAt >= REQUEST_TIMEOUT_MS) {
@@ -132,7 +133,7 @@ export class SessionHost extends EventTarget {
     }
     if (!cached) {
       const { snapshot, ...outcome } = response;
-      this.responses.set(key, { peer, outcome });
+      this.responses.set(key, { peer, ...outcome });
       if (this.responses.size > 256) this.responses.delete(this.responses.keys().next().value);
     }
     this.send('response', response, peer.id);
