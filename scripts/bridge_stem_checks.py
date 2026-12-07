@@ -51,6 +51,9 @@ def check_bridge_stem_controls(browser, origin):
         # not the ideal floating-point constants used to construct the fixture.
         source_left = struct.unpack_from('<h', assets['left'], 44)[0] / 32768
         source_right = struct.unpack_from('<h', assets['right'], 44)[0] / 32768
+        # Hidden file inputs bypass the disabled visible picker. Wait for the
+        # same authority and exclusive-operation gate a real user must observe.
+        expect(page.locator('#open')).to_be_enabled()
         page.locator('#project-file').set_input_files({
             'name': 'stems.daewaeb.json', 'mimeType': 'application/json',
             'buffer': json.dumps(fixture['project']).encode(),
@@ -167,6 +170,7 @@ def check_bridge_stem_controls(browser, origin):
         page.once('dialog', lambda dialog: dialog.accept())
         page.locator('#migrate-recovery').click()
         expect(page.locator('#migrate-recovery')).to_be_hidden()
+        expect(page.locator('#attach-mix')).to_be_enabled()
         page.locator('#mix-file').set_input_files({
             'name': 'stems.daewaeb-mix', 'mimeType': 'application/octet-stream', 'buffer': bytes(fixture['media']),
         })
@@ -315,6 +319,7 @@ def check_bridge_stem_controls(browser, origin):
         expect(peer.locator('#media-controls')).to_have_attribute('aria-busy', 'true')
         for selector in ['#media-master-gain', '#media-track-0-gain', '#media-track-0-pan', '#media-track-0-mute', '#media-track-1-solo']:
             expect(peer.locator(selector)).to_be_disabled()
+        expect(page.locator('#attach-mix')).to_be_enabled()
         page.locator('#mix-file').set_input_files({
             'name': 'replacement.daewaeb-mix', 'mimeType': 'application/octet-stream', 'buffer': bytes(fixture['replacement']),
         })
@@ -352,6 +357,10 @@ def check_bridge_stem_controls(browser, origin):
         expect(page.locator('#media-controls')).to_be_hidden()
         expect(peer.locator('#media-controls')).to_be_hidden()
         expect(peer.locator('#detach')).to_be_enabled()
+        # Detach publishes the new in-memory state before its second recovery
+        # checkpoint finishes. The hidden panel does not prove that the owner
+        # has released the exclusive file-operation gate.
+        expect(page.locator('#open-bundle')).to_be_enabled()
         page.locator('#bundle-file').set_input_files({
             'name': 'saved-stems.daewaeb-bridge', 'mimeType': 'application/octet-stream', 'buffer': replacement,
         })
