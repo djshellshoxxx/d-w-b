@@ -481,15 +481,31 @@ export class BridgeController extends ProjectController {
     return this.writable;
   }
   close() {
+    if (this._bridgeClose) return this._bridgeClose;
+    // Install the shared promise before the engine can synchronously notify observers.
+    let finish;
+    this._bridgeClose = new Promise(resolve => { finish = resolve; });
+    this._bridgeClose.catch(() => {}); // pagehide callers may ignore the result
     this.bridgeClosed = true;
     this.recoveryBackups = null;
     this.writable = false;
-    // An in-flight checkpoint must finish before another Bridge can recover.
-    // Queued writes recheck writable and reject instead of starting after close.
-    this.host?.close(this._saveQueue);
-    super.close();
-    // Close the read connections only after the claim and queued writes settle.
-    if (!this._recoveryClose) this._recoveryClose = Promise.allSettled([this._claimPromise, this._saveQueue])
+    // Stop peer work now, but do not release the Web Lock until the old audio
+    // context is closed AND the recovery operations have settled. SessionHost
+    // releases on either resolution or rejection, so give it a success-only gate.
+    const heldOwnership = Boolean(this.host?.release);
+    let release;
+    const ownershipDrain = new Promise(resolve => { release = resolve; });
+    this.host?.close(ownershipDrain);
+    const audioClose = super.close();
+    const recoveryDrain = Promise.allSettled([this._claimPromise, this._saveQueue]);
+    this._recoveryClose = recoveryDrain
       .then(() => Promise.allSettled([this.legacyStore.close(), this.combinedStore.close()]));
+    Promise.all([audioClose, recoveryDrain]).then(release, error => {
+      // An unconfirmed audio shutdown is not safe for another live owner.
+      // Browser teardown releases the lock when this document is destroyed.
+      if (heldOwnership) this.report(`Audio cleanup failed: ${error.message}. Close this Bridge page before claiming control elsewhere.`);
+    });
+    finish(Promise.all([audioClose, this._recoveryClose]).then(() => undefined));
+    return this._bridgeClose;
   }
 }
