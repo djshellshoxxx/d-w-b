@@ -388,15 +388,24 @@ export class BridgeController extends ProjectController {
   }
   async claim() {
     if (this.bridgeClosed || this.migrating) return false;
-    if (this._claimPromise) return this._claimPromise;
-    if (this.host?.active && this.writable) return true;
-    this.writable = false;
-    this.recoveryBackups = null;
-    this._claimPromise = this.claimOwner().finally(() => {
-      this._claimPromise = null;
-      if (!this.bridgeClosed) emit(this, 'change');
-    });
-    return this._claimPromise;
+    if (!this._claimPromise) {
+      if (this.host?.active && this.writable) return true;
+      this.writable = false;
+      this.recoveryBackups = null;
+      this._claimPromise = this.claimOwner().finally(() => {
+        this._claimPromise = null;
+        if (!this.bridgeClosed) emit(this, 'change');
+      });
+    }
+    // The internal claim settles before close drains it. Public callers must
+    // not observe a cancelled claim as complete while shutdown still owns the
+    // session; waiting here (not inside _claimPromise) avoids a circular wait.
+    const started = await this._claimPromise;
+    if (this.bridgeClosed) {
+      await this._bridgeClose?.catch(() => {});
+      return false;
+    }
+    return started;
   }
   async claimOwner() {
     const host = new SessionHost({
