@@ -255,7 +255,10 @@ export class SessionHost extends EventTarget {
   // Also called by the local Bridge before cancellation or whole-state replacement.
   invalidateTransport() {
     this.transportGeneration++;
-    if (this.active) this.send('transport-fence');
+    // The generation is authoritative locally; failed notification must not
+    // prevent the actual pause, stop, panic or owner-side replacement. Peers
+    // learn the fence from subsequent messages; stale starts are rejected here.
+    if (this.active) { try { this.send('transport-fence'); } catch { /* best effort */ } }
   }
 
   publish() { if (this.active) this.send('snapshot', { snapshot: this.getSnapshot() }); }
