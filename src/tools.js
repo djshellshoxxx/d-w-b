@@ -35,7 +35,8 @@ let unloadGuardActive = false;
 // A checkpoint is not durable until its transaction completes. Pending UI
 // commands, throttled sliders and uncommitted text also count as unsaved work.
 function needsUnloadWarning() {
-  return controller.mode === 'standalone' &&
+  // Connecting still owns unsaved local work until its checkpoint succeeds.
+  return ['standalone', 'connecting'].includes(controller.mode) &&
     (controller.dirty || pendingActions > 0 || pendingRanges.size > 0 || textDrafts.size > 0);
 }
 function warnBeforeUnload(event) {
