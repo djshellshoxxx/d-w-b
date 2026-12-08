@@ -9,6 +9,7 @@ export class ToolController extends ProjectController {
   #mediaAttached = false;
   #mediaControls = null;
   #localAudioClosed = false;
+  #detachedAwaitingEdit = false;
   constructor(kind) {
     super(`tool:${kind}`);
     this.kind = kind;
@@ -99,10 +100,27 @@ export class ToolController extends ProjectController {
     this.engine.addEventListener('statechange', () => emit(this, 'status'));
     this.mode = 'standalone';
     this.project = snapshot;
+    // The last local checkpoint may belong to a different project. A detached
+    // copy is not saved merely because the pre-attachment checkpoint succeeded.
+    const saved = this.recoveryBaselineKnown ? this.snapshots.latest?.project : null;
+    this.#detachedAwaitingEdit = !saved || JSON.stringify(saved) !== JSON.stringify(snapshot);
+    if (this.#detachedAwaitingEdit) {
+      this.dirty = true;
+      this.saveStatus = 'Detached copy · unsaved changes';
+    }
     this.engine.setProject(snapshot);
     this.history = []; this.future = [];
-    this.report('Detached with a local copy. Playback is stopped. Previous standalone work remains in recovery.');
+    this.report(this.#detachedAwaitingEdit
+      ? 'Detached with an unsaved local copy. Playback is stopped. Previous standalone recovery is retained until you edit or checkpoint this copy. Download a portable backup before replacing saved work.'
+      : 'Detached with a local copy. Playback is stopped.');
     emit(this, 'change');
+  }
+  // Merely taking a stopped copy must not replace the pre-attach recovery
+  // when the tab is hidden. A real edit restores normal autosave behavior.
+  shouldAutosaveOnVisibility() { return !this.#detachedAwaitingEdit; }
+  queueSave() {
+    this.#detachedAwaitingEdit = false;
+    return super.queueSave();
   }
   assertWritable() {
     if (this._closedTool) throw new Error('This tool has been closed.');

@@ -36,7 +36,7 @@ export class ProjectController extends EventTarget {
     this.engine.addEventListener('midi', event => this.forwardEngineEvent('midi', event.detail));
     this.engine.addEventListener('statechange', () => this.forwardEngineEvent('status', this.statusText));
     this.onVisibility = () => {
-      if (document.hidden && ['standalone', 'bridge'].includes(this.mode) && this.dirty && this.project.settings.autosave && this.writable) {
+      if (document.hidden && ['standalone', 'bridge'].includes(this.mode) && this.dirty && this.project.settings.autosave && this.writable && this.shouldAutosaveOnVisibility()) {
         this.checkpoint().catch(error => this.report(error.message));
       }
     };
@@ -118,6 +118,8 @@ export class ProjectController extends EventTarget {
     const future = this.future.slice(0, -1);
     this.adopt(this.future.at(-1), { history, future });
   }
+
+  shouldAutosaveOnVisibility() { return true; }
 
   queueSave() {
     if (!this.project.settings.autosave) {
