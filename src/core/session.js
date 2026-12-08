@@ -273,8 +273,10 @@ export class SessionHost extends EventTarget {
   disconnect(id) {
     const peer = this.peers.get(id);
     if (!peer) return;
-    this.send('disconnect', { reason: 'Detached from Bridge. Keep this snapshot or reconnect.' }, id);
+    // Revocation is local authority, not contingent on notification delivery.
     peer.state = 'disconnected';
+    try { this.send('disconnect', { reason: 'Detached from Bridge. Keep this snapshot or reconnect.' }, id); }
+    catch { /* the revoked peer cannot act; it will time out */ }
     event(this, 'peers');
   }
 
@@ -326,7 +328,8 @@ export class SessionClient extends EventTarget {
       this.connectTimer = setTimeout(() => {
         this.lose('Bridge did not respond. Open the Bridge page, reload both pages if updated, then reconnect.');
       }, 4500);
-      this.send('hello', { kind: this.kind });
+      try { this.send('hello', { kind: this.kind }); }
+      catch (error) { this.lose(error.message); }
     });
   }
 
@@ -348,10 +351,14 @@ export class SessionClient extends EventTarget {
       this.epoch = message.epoch;
       if (!validGeneration(message.transportGeneration)) { this.lose('Invalid transport generation. Reload both pages.'); return; }
       this.transportGeneration = message.transportGeneration;
+      const channel = this.channel;
       try { this.accept(message.snapshot); } catch (error) { this.lose(error.message); return; }
+      // Snapshot observers run synchronously and may close this client.
+      if (this.mode !== 'connecting' || this.channel !== channel) return;
+      try { this.send('ready'); } catch (error) { this.lose(error.message); return; }
+      if (this.mode !== 'connecting' || this.channel !== channel) return;
       clearTimeout(this.connectTimer);
       this.mode = 'connected';
-      this.send('ready');
       this.timer = setInterval(() => {
         if (now() - this.lastSeen > this.timeout) this.lose('Bridge heartbeat lost. Playback stays with its owner; edits are paused.');
         else this.send('ping');
