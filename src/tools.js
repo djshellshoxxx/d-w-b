@@ -144,10 +144,21 @@ async function run(action, success) {
   }
 }
 
-function enqueueAction(action, success) {
+// Bind queued edits to the authority that owned the visible control when
+// the edit was entered. Ordinary sequential edits within one authority
+// still compose without pinning their project revision.
+function editAuthority() {
+  return { mode: controller.mode, engine: controller.engine, client: controller.client, epoch: controller.client?.epoch };
+}
+function sameEditAuthority(a, b) {
+  return a.mode === b.mode && a.engine === b.engine && a.client === b.client && a.epoch === b.epoch;
+}
+function enqueueAction(action, success, authority = editAuthority()) {
   pendingActions++;
   syncUnloadGuard();
   commandChain = commandChain.then(async () => {
+    if (!['standalone', 'connected'].includes(authority.mode) || !sameEditAuthority(authority, editAuthority()))
+      throw new Error('Project ownership changed or is unavailable. Retry the edit in the current workspace.');
     await action();
     if (success) feedback(success);
   }).catch(error => { feedback(error?.message || 'This edit could not be applied.', true); syncProject(); })
@@ -155,8 +166,8 @@ function enqueueAction(action, success) {
   return commandChain;
 }
 
-function enqueue(commandOrFactory, success) {
-  return enqueueAction(() => controller.dispatch(typeof commandOrFactory === 'function' ? commandOrFactory() : commandOrFactory), success);
+function enqueue(commandOrFactory, success, authority = editAuthority()) {
+  return enqueueAction(() => controller.dispatch(typeof commandOrFactory === 'function' ? commandOrFactory() : commandOrFactory), success, authority);
 }
 
 function setInput(id, value) {
@@ -173,13 +184,17 @@ function queueRange(id, buildCommand) {
     if (!pending) return;
     clearTimeout(pending.timer);
     pendingRanges.delete(id);
-    enqueue(buildCommand(pending.value));
+    enqueue(buildCommand(pending.value), undefined, pending.authority);
   };
   input.addEventListener('input', () => {
     const value = Number(input.value);
+    const authority = editAuthority();
     const pending = pendingRanges.get(id);
-    if (pending) pending.value = value;
-    else pendingRanges.set(id, { value, timer: setTimeout(flush, 45), flush });
+    if (pending && sameEditAuthority(pending.authority, authority)) pending.value = value;
+    else {
+      if (pending) clearTimeout(pending.timer);
+      pendingRanges.set(id, { value, authority, timer: setTimeout(flush, 45), flush });
+    }
     updateRangeReadout(id, value);
     syncUnloadGuard();
   });
