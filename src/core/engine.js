@@ -95,6 +95,7 @@ export class AudioEngine extends EventTarget {
     const prior = this.project;
     const priorMedia = this._media;
     const priorBuffer = this._mediaBuffer;
+    const priorContext = this.context;
     const position = this._currentPosition();
     const replaceMedia = mediaBytes !== undefined && (mediaBytes !== null || this._media !== null);
     let media = this._media;
@@ -110,49 +111,95 @@ export class AudioEngine extends EventTarget {
     if (media && this.context && (!buffer || buffer.length !== mediaBufferLength(media, next.transport))) {
       buffer = this._makeMediaBuffer(this.context, media, next.transport);
     }
-    // Media replacement or tempo change invalidates pending audio starts as
-    // well as live sources. Stop at zero rather than silently stretching PCM.
-    if (replaceMedia || (media && prior && prior.transport.bpm !== next.transport.bpm)) {
-      this._operation++;
-      this.playing = false;
-      this._position = 0;
-      this._cancelVoices();
-    }
-    this._media = media;
-    this._mediaBuffer = buffer;
-    const timingChanged = prior && JSON.stringify(prior.transport) !== JSON.stringify(next.transport);
-    const notesChanged = prior && (JSON.stringify(prior.notes) !== JSON.stringify(next.notes) || JSON.stringify(prior.drums) !== JSON.stringify(next.drums));
-    this.project = next;
-    if (this.context && this.graph) updateMix(this.context, this.graph, next);
-    if (this.playing && (timingChanged || notesChanged)) {
-      try {
-        this._reanchor(position);
-      } catch (error) {
-        // Source allocation/start can fail after the old voice was canceled.
-        // Restore the authority the controller still owns, without restarting
-        // audio or exposing the uncommitted project through a status event.
+    try {
+      // Media replacement or tempo change invalidates pending audio starts as
+      // well as live sources. Stop at zero rather than silently stretching PCM.
+      if (replaceMedia || (media && prior && prior.transport.bpm !== next.transport.bpm)) {
         this._operation++;
         this.playing = false;
-        this.project = prior;
-        this._media = priorMedia;
-        this._mediaBuffer = priorBuffer;
-        this._position = position;
-        this._anchorBeat = position;
-        this._cursor = position;
-        this._anchorTime = this.context?.currentTime ?? 0;
+        this._position = 0;
         this._cancelVoices();
-        if (this.context && this.graph) updateMix(this.context, this.graph, prior, false);
-        emit(this, 'statechange', this.getStats());
-        throw error;
       }
+      this._media = media;
+      this._mediaBuffer = buffer;
+      const timingChanged = prior && JSON.stringify(prior.transport) !== JSON.stringify(next.transport);
+      const notesChanged = prior && (JSON.stringify(prior.notes) !== JSON.stringify(next.notes) || JSON.stringify(prior.drums) !== JSON.stringify(next.drums));
+      this.project = next;
+      if (this.context && this.graph) updateMix(this.context, this.graph, next);
+      if (this.playing && (timingChanged || notesChanged)) this._reanchor(position);
+    } catch (error) {
+      // A mix write or source allocation/start can fail after partial mutation.
+      // Restore the authority the controller still owns, without restarting
+      // audio or exposing the uncommitted project through a status event.
+      this._operation++;
+      this.playing = false;
+      this.project = prior;
+      this._media = priorMedia;
+      this._mediaBuffer = this.context === priorContext ? priorBuffer : null;
+      this._position = position;
+      this._anchorBeat = position;
+      this._cursor = position;
+      this._anchorTime = this.context?.currentTime ?? 0;
+      try {
+        this._cancelVoices();
+        if (prior && this.context && this.graph) updateMix(this.context, this.graph, prior, false);
+      } catch (rollbackError) {
+        // _cancelVoices may already own a pending retirement. Do not replace
+        // that cleanup record with a null-context retirement.
+        if (this.context) this._retireGraph(rollbackError);
+      }
+      emit(this, 'statechange', this.getStats());
+      throw error;
     }
     if (this.context && (!prior || prior.settings.schedulerIntervalMs !== next.settings.schedulerIntervalMs)) this._startTimer();
     emit(this, 'statechange', this.getStats());
   }
 
+  // Retire a graph whose parameters can no longer be restored. Do not reuse
+  // its context or allow a new one until the old context has closed.
+  _retireGraph(reason, context = this.context, graph = this.graph) {
+    const voices = [...this._voices];
+    const hadMidi = voices.length || this._midiQueue.length;
+    const now = context?.currentTime ?? 0;
+    const retirement = { state: 'closing', reason, promise: null };
+    this._retirement = retirement;
+    this._operation++;
+    this.playing = false;
+    this.context = null;
+    this.graph = null;
+    this._mediaBuffer = null;
+    clearInterval(this._timer);
+    this._timer = null;
+    this._voices.clear();
+    this._midiQueue.length = 0;
+    // Disconnect both possible output links before any observer notification.
+    for (const node of [graph?.master, graph?.analyser]) {
+      try { node?.disconnect(); } catch { /* Still attempt context closure. */ }
+    }
+    for (const voice of voices) {
+      try { voice.cancel(now); } catch { /* Never prevent remaining cleanup. */ }
+    }
+    retirement.promise = Promise.resolve().then(async () => {
+      try {
+        if (context && context.state !== 'closed') await context.close();
+        retirement.state = 'closed';
+      } catch (error) {
+        retirement.state = 'failed';
+        retirement.closeError = error;
+      }
+      if (this._retirement === retirement && !this._closed) emit(this, 'statechange', this.getStats());
+    });
+    if (hadMidi) {
+      for (const channel of [0, 9]) emit(this, 'midi', { data: [0xb0 | channel, 123, 0], source: 'sequence', timestamp: now });
+    }
+    return retirement;
+  }
+
   async _runningContext() {
     if (this._closed) throw new Error('This audio engine has been closed. Reload the page to open a new one.');
     if (!this.project) throw new Error('Load a project before starting audio.');
+    if (this._retirement?.state === 'closing') throw new Error('Audio recovery is in progress. Press Play again after cleanup.');
+    if (this._retirement?.state === 'failed') throw new Error('Audio recovery failed. Reload the page to open a new audio engine.');
     if (!this.context) {
       const Context = globalThis.AudioContext || globalThis.webkitAudioContext;
       if (!Context) throw new Error('Web Audio is unavailable in this browser.');
@@ -161,29 +208,35 @@ export class AudioEngine extends EventTarget {
       try {
         graph = createGraph(context, this.project, true);
       } catch (error) {
-        // An incomplete graph is not a usable audio context. Release the
-        // failed allocation and leave the engine retryable.
-        try { await context.close(); } catch { /* Preserve initialization failure. */ }
+        // Reserve retirement before yielding: neither another start nor a
+        // preview may create a replacement while this failed allocation exists.
+        const retirement = this._retireGraph(error, context, null);
+        emit(this, 'statechange', this.getStats());
+        await retirement.promise;
         throw error;
       }
       this.context = context;
       this.graph = graph;
-      this.context.addEventListener('statechange', () => {
-        if (this.context.state !== 'running' && (this.playing || this._voices.size || this._midiQueue.length)) {
+      this._retirement = null;
+      context.addEventListener('statechange', () => {
+        if (this.context !== context || this._closed) return;
+        if (context.state !== 'running' && (this.playing || this._voices.size || this._midiQueue.length)) {
           this._position = this._currentPosition();
           this.playing = false;
           this._operation++;
-          this._cancelVoices();
+          try { this._cancelVoices(); }
+          catch { /* Cancellation already retired the compromised graph. */ }
         }
         emit(this, 'statechange', this.getStats());
       });
       this._startTimer();
     }
-    if (this.context.state !== 'running') {
+    const context = this.context;
+    if (context.state !== 'running') {
       let timeout;
       try {
         await Promise.race([
-          this.context.resume(),
+          context.resume(),
           new Promise((_, reject) => {
             timeout = setTimeout(() => reject(new Error('Audio needs a user gesture. Press Play on the page that owns this session.')), 2000);
           }),
@@ -192,13 +245,17 @@ export class AudioEngine extends EventTarget {
         clearTimeout(timeout);
       }
     }
-    if (this.context.state !== 'running') throw new Error('Audio is interrupted. Press Play again when the audio device is available.');
-    return this.context;
+    if (this.context !== context || this._closed) throw new Error('Audio context changed while starting. Press Play again.');
+    if (context.state !== 'running') throw new Error('Audio is interrupted. Press Play again when the audio device is available.');
+    return context;
   }
 
   _startTimer() {
     clearInterval(this._timer);
-    if (!this._closed && this.context) this._timer = setInterval(() => this._tick(), this.project.settings.schedulerIntervalMs);
+    if (!this._closed && this.context) this._timer = setInterval(() => {
+      try { this._tick(); }
+      catch { /* _tick retires the failed graph and publishes recovery status. */ }
+    }, this.project.settings.schedulerIntervalMs);
   }
 
   _absoluteBeat() {
@@ -264,7 +321,12 @@ export class AudioEngine extends EventTarget {
   }
 
   _reanchor(position) {
+    const context = this.context;
+    const operation = this._operation;
     this._cancelVoices();
+    // All-notes-off observers can synchronously Stop, Panic or close.
+    // Never continue scheduling against a superseded operation or graph.
+    if (this._closed || !this.playing || this.context !== context || operation !== this._operation) return;
     const transport = this.project.transport;
     let start = position;
     if (transport.loop && (start < transport.loopStart || start >= transport.loopEnd)) start = transport.loopStart;
@@ -275,10 +337,11 @@ export class AudioEngine extends EventTarget {
     this._anchorTime = this.context.currentTime + 0.025;
     try {
       this._scheduleMedia();
-      this._tick();
+      this._tick(false);
     } catch (error) {
-      this.playing = false;
-      this._cancelVoices();
+      // Allocation can throw after a source starts but before it is tracked.
+      // Cancelling only registered voices cannot guarantee silence.
+      this._retireSchedulingFailure(error, context, false);
       throw error;
     }
   }
@@ -289,30 +352,32 @@ export class AudioEngine extends EventTarget {
     await this._runningContext();
     if (operation !== this._operation || this._closed) return;
     this.playing = true;
-    this._reanchor(this._position);
-    emit(this, 'statechange', this.getStats());
+    try { this._reanchor(this._position); }
+    finally { emit(this, 'statechange', this.getStats()); }
   }
 
   pause() {
     this._operation++;
     this._position = this._currentPosition();
     this.playing = false;
-    this._cancelVoices();
-    emit(this, 'statechange', this.getStats());
+    try { this._cancelVoices(); }
+    finally { emit(this, 'statechange', this.getStats()); }
   }
 
   stop() {
-    this.pause();
-    this._position = 0;
-    emit(this, 'statechange', this.getStats());
+    try { this.pause(); }
+    finally {
+      this._position = 0;
+      emit(this, 'statechange', this.getStats());
+    }
   }
 
   seek(beat) {
     const endBeat = this.project ? this._endBeat() : SEQUENCE_BEATS;
     if (!Number.isFinite(beat) || beat < 0 || beat > endBeat) throw new Error(`Position must be between 0 and ${endBeat} beats.`);
     this._position = beat;
-    if (this.playing) this._reanchor(beat);
-    emit(this, 'statechange', this.getStats());
+    try { if (this.playing) this._reanchor(beat); }
+    finally { emit(this, 'statechange', this.getStats()); }
   }
 
   async preview(pitch, velocity = 0.8, duration = 0.3) {
@@ -322,10 +387,16 @@ export class AudioEngine extends EventTarget {
     const operation = this._operation;
     await this._runningContext();
     if (operation !== this._operation || this._closed) return;
-    const start = this.context.currentTime + 0.005;
-    this._voices.add(scheduleSynth(this.context, this.graph.channels.get('keys').input, this.project.instrument, { pitch, velocity }, start, duration));
-    this._queueMidi(pitch, velocity, start, start + duration, 'audition', 0);
-    this._scheduledEvents++;
+    const context = this.context;
+    const start = context.currentTime + 0.005;
+    try {
+      this._voices.add(scheduleSynth(context, this.graph.channels.get('keys').input, this.project.instrument, { pitch, velocity }, start, duration));
+      this._queueMidi(pitch, velocity, start, start + duration, 'audition', 0);
+      this._scheduledEvents++;
+    } catch (error) {
+      this._retireSchedulingFailure(error, context);
+      throw error;
+    }
   }
 
   _queueMidi(pitch, velocity, start, end, source, channel) {
@@ -336,9 +407,25 @@ export class AudioEngine extends EventTarget {
     this._midiQueue.sort((a, b) => a.timestamp - b.timestamp);
   }
 
-  _tick() {
+  _retireSchedulingFailure(error, context, notify = true) {
+    // Nested reanchor/tick handlers must not replace an existing retirement.
+    if (!context || this.context !== context) return;
+    this._position = this._currentPosition();
+    this._retireGraph(error, context, this.graph);
+    if (notify) emit(this, 'statechange', this.getStats());
+  }
+
+  _tick(notifyFailure = true) {
     const context = this.context;
     if (!context || context.state !== 'running' || this._closed) return;
+    try { this._scheduleTick(context); }
+    catch (error) {
+      this._retireSchedulingFailure(error, context, notifyFailure);
+      throw error;
+    }
+  }
+
+  _scheduleTick(context) {
     const now = context.currentTime;
     for (const voice of this._voices) {
       if (voice.end < now) this._voices.delete(voice);
@@ -384,7 +471,14 @@ export class AudioEngine extends EventTarget {
   _cancelVoices() {
     const now = this.context?.currentTime ?? 0;
     const hadVoices = this._voices.size || this._midiQueue.length;
-    for (const voice of this._voices) voice.cancel(now);
+    try {
+      for (const voice of this._voices) voice.cancel(now);
+    } catch (error) {
+      // A failed envelope/voice cancellation must not leave the graph audible
+      // or the MIDI queue live. Retirement attempts every remaining cleanup.
+      this._retireGraph(error);
+      throw error;
+    }
     this._voices.clear();
     this._midiQueue.length = 0;
     if (hadVoices) {
@@ -410,6 +504,7 @@ export class AudioEngine extends EventTarget {
     const now = context?.currentTime ?? 0;
     return {
       state: this._closed ? 'closed' : !context ? 'idle' : context.state === 'running' ? 'running' : 'suspended',
+      recoveryState: this._retirement?.state === 'closed' ? (this._closed ? 'none' : 'ready') : this._retirement?.state ?? 'none',
       playing: this.playing,
       beat: this._currentPosition(),
       bpm: this.project?.transport.bpm ?? 120,
@@ -425,13 +520,32 @@ export class AudioEngine extends EventTarget {
   }
 
   async close() {
-    this.stop();
+    if (this._closePromise) return this._closePromise;
     this._closed = true;
+    this._operation++;
+    this.playing = false;
+    this._position = 0;
     clearInterval(this._timer);
-    if (this.context && this.context.state !== 'closed') await this.context.close();
-    this._media = null;
-    this._mediaBuffer = null;
+    this._timer = null;
+    // Install the terminal-close promise before any retirement observer can
+    // call close() again. A previously retired context remains authoritative
+    // for resource cleanup until its closure actually completes.
+    this._closePromise = Promise.resolve().then(async () => {
+      const retirement = this._retirement;
+      if (retirement) {
+        await retirement.promise;
+        if (retirement.state === 'failed') {
+          emit(this, 'statechange', this.getStats());
+          throw retirement.closeError;
+        }
+      }
+      this._media = null;
+      this._mediaBuffer = null;
+      emit(this, 'statechange', this.getStats());
+    });
+    if (this.context) this._retireGraph(new Error('Audio engine closed.'));
     emit(this, 'statechange', this.getStats());
+    return this._closePromise;
   }
 }
 

@@ -272,6 +272,15 @@ export class ProjectController extends EventTarget {
     this.writable = false;
     clearTimeout(this.saveTimer);
     document.removeEventListener('visibilitychange', this.onVisibility);
-    this.engine.close();
+    if (!this._engineClose) {
+      // Pagehide callers intentionally do not await cleanup. Observe failures
+      // without swallowing the rejection for callers that do await it.
+      // Install the shared promise before the engine emits synchronous events.
+      let resolve, reject;
+      this._engineClose = new Promise((accept, fail) => { resolve = accept; reject = fail; });
+      this._engineClose.catch(error => this.report(`Audio cleanup failed: ${error.message}`));
+      try { resolve(this.engine.close()); } catch (error) { reject(error); }
+    }
+    return this._engineClose;
   }
 }
