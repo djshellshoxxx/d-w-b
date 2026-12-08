@@ -8,6 +8,7 @@ const emit = (target, type, detail) => target.dispatchEvent(new CustomEvent(type
 export class ToolController extends ProjectController {
   #mediaAttached = false;
   #mediaControls = null;
+  #localAudioClosed = false;
   constructor(kind) {
     super(`tool:${kind}`);
     this.kind = kind;
@@ -36,8 +37,11 @@ export class ToolController extends ProjectController {
         this.standaloneProject = structuredClone(this.project);
       }
       closingEngine = true;
-      this.engine.stop();
-      await this.engine.close();
+      if (!this.#localAudioClosed) {
+        this.engine.stop();
+        await this.engine.close();
+        this.#localAudioClosed = true;
+      }
       if (this._closedTool) throw new Error('This tool has been closed.');
       const previousClient = this.client;
       this.client = null;
@@ -83,12 +87,14 @@ export class ToolController extends ProjectController {
   async detach() {
     if (this.mode === 'standalone') return;
     if (this._closedTool || this._connection) throw new Error('Wait for the connection attempt to finish before detaching.');
+    if (!this.#localAudioClosed) throw new Error('Local audio cleanup did not complete. Reconnect after cleanup or reload the page before detaching.');
     this.assertCompleteProject();
     const snapshot = validateProject(this.project);
     const previousClient = this.client;
     this.client = null;
     previousClient?.close();
     this.engine = new AudioEngine();
+    this.#localAudioClosed = false;
     this.engine.addEventListener('midi', event => emit(this, 'midi', event.detail));
     this.engine.addEventListener('statechange', () => emit(this, 'status'));
     this.mode = 'standalone';
