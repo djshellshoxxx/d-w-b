@@ -419,11 +419,19 @@ export class SessionClient extends EventTarget {
     const requestedAt = now();
     const deadline = absoluteNow() + REQUEST_TIMEOUT_MS;
     const urgent = isCancellation(action);
+    // Capture the caller's intent before waiting behind earlier requests.
+    // The envelope revision is still read when the command is sent.
+    let ownedPayload;
+    try { ownedPayload = structuredClone(payload); }
+    catch (error) { return Promise.reject(error); }
     if (urgent) this.localTransportGeneration++;
     const localGeneration = this.localTransportGeneration;
     const transportGeneration = this.transportGeneration;
     const run = () => new Promise((resolve, reject) => {
       if (this.mode !== 'connected') { reject(new Error('Reconnect or detach before editing this project.')); return; }
+      if (action === 'command' && now() - requestedAt >= REQUEST_TIMEOUT_MS) {
+        reject(new Error('Queued edit expired before sending. Retry explicitly.')); return;
+      }
       if (isPlaybackStart(action)) {
         if (now() - requestedAt >= REQUEST_TIMEOUT_MS || absoluteNow() >= deadline) {
           reject(new Error('Queued playback expired before sending. Retry explicitly.')); return;
@@ -438,8 +446,14 @@ export class SessionClient extends EventTarget {
         reject(new Error('Bridge did not acknowledge the action. Reconnect to check its current state.'));
       }, REQUEST_TIMEOUT_MS);
       this.pending.set(requestId, { resolve, reject, timer });
-      this.send('request', { requestId, action, payload, revision: this.revision,
-        ...(isPlaybackStart(action) ? { transportGeneration, deadline } : {}) });
+      try {
+        this.send('request', { requestId, action, payload: ownedPayload, revision: this.revision,
+          ...(isPlaybackStart(action) ? { transportGeneration, deadline } : {}) });
+      } catch (error) {
+        this.pending.delete(requestId);
+        clearTimeout(timer);
+        reject(error);
+      }
     });
     const operation = urgent ? run() : this.queue.then(run);
     if (!urgent) this.queue = operation.catch(() => {});
