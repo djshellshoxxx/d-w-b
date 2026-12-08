@@ -178,7 +178,8 @@ export class ToolController extends ProjectController {
     this._closedTool = true;
     const client = this.client;
     this.client = null;
+    const cleanup = super.close();
     client?.close();
-    super.close();
+    return cleanup;
   }
 }

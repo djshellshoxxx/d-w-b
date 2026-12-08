@@ -280,7 +280,8 @@ export class SessionHost extends EventTarget {
 
   close(releaseAfter = null) {
     this.closed = true;
-    if (this.active) this.send('closed');
+    // A courtesy broadcast must not prevent local teardown or lock release.
+    if (this.active) { try { this.send('closed'); } catch { /* peers time out */ } }
     this.active = false;
     clearInterval(this.timer);
     this.channel?.close();
@@ -485,5 +486,9 @@ export class SessionClient extends EventTarget {
     this.channel = null;
   }
 
-  close() { this.send('bye'); this.lose('Detached. Local copy is stopped.'); }
+  close() {
+    // A closed channel can reject postMessage. Disconnect locally regardless.
+    try { this.send('bye'); } catch { /* host times out this peer */ }
+    this.lose('Detached. Local copy is stopped.');
+  }
 }

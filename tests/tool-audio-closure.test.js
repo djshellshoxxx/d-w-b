@@ -88,3 +88,30 @@ test('pending local closure cannot be bypassed by detach', async t => {
   await assert.rejects(c.detach(), /connection attempt/); assert.equal(c.engine,prior);
   gate.resolve(); await connecting; await c.detach(); assert.notEqual(c.engine,prior);
 });
+
+test('tool close returns one observable cleanup promise during pending audio retirement', async t => {
+  const gate = deferred(), c = setup(t, { gate });
+  await c.play();
+  const context = c.engine.context;
+  let reentered;
+  c.addEventListener('status', () => { if (!reentered) reentered = c.close(); });
+  const closing = c.close();
+  assert.ok(closing instanceof Promise);
+  assert.equal(reentered, closing);
+  assert.equal(c.close(), closing);
+  assert.equal(c.writable, false);
+  assert.equal(context.state, 'running');
+  gate.resolve();
+  await closing;
+  assert.equal(context.state, 'closed');
+});
+
+test('tool close reports audio retirement failure to awaiting callers', async t => {
+  const c = setup(t, { failClose: true });
+  await c.play();
+  const closing = c.close();
+  assert.ok(closing instanceof Promise);
+  await assert.rejects(closing, /injected close failure/);
+  assert.equal(c.close(), closing);
+  assert.match(c.statusText, /Audio cleanup failed/);
+});
