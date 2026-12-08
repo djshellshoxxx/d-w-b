@@ -316,11 +316,21 @@ export class BridgeController extends ProjectController {
         // exists. Do not resume legacy writes without a new locked inspection.
         if (!this.bridgeClosed && this.host === host) {
           this.writable = false;
-          // Keep failure handling fail-closed even if early cancellation failed.
-          // Cancel active and pending audio before giving up the session lock.
-          this.engine.stop();
-          host.close(this._saveQueue);
-          this.report('Migration not adopted. Claim control to inspect recovery again.');
+          // A second Stop can succeed after the first retired a graph. Check
+          // retirement state as well as the cancellation result before release.
+          let cancellationFailed = false;
+          try { this.engine.stop(); }
+          catch { cancellationFailed = true; }
+          const recovery = this.engine.getStats().recoveryState;
+          if (cancellationFailed || recovery === 'closing' || recovery === 'failed') {
+            // Reuse terminal shutdown's success-only ownership gate. Do not
+            // await it here: shutdown drains this very migration operation.
+            this.close().catch(() => {});
+            this.report('Migration not adopted. Close this Bridge page and reopen to inspect recovery.');
+          } else if (!this.bridgeClosed) {
+            host.close(this._saveQueue);
+            this.report('Migration not adopted. Claim control to inspect recovery again.');
+          }
         }
         throw error;
       } finally {
