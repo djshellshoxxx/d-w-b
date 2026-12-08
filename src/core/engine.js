@@ -280,7 +280,7 @@ export class AudioEngine extends EventTarget {
     return buffer;
   }
 
-  _scheduleMedia() {
+  _scheduleMedia(onContainedFailure) {
     if (!this._media) return;
     const transport = this.project.transport;
     const offset = this._anchorBeat * 60 / transport.bpm;
@@ -288,7 +288,13 @@ export class AudioEngine extends EventTarget {
     if (!transport.loop && offset >= duration) return;
     const context = this.context;
     this._mediaBuffer ??= this._makeMediaBuffer(context, this._media);
-    const source = context.createBufferSource();
+    let source;
+    try { source = context.createBufferSource(); }
+    catch (error) {
+      // Nothing has been connected to the output yet.
+      onContainedFailure();
+      throw error;
+    }
     source.buffer = this._mediaBuffer;
     source.loop = transport.loop;
     if (transport.loop) {
@@ -316,7 +322,13 @@ export class AudioEngine extends EventTarget {
     };
     source.addEventListener('ended', cleanup, { once: true });
     try { source.start(this._anchorTime, offset); }
-    catch (error) { cleanup(); throw error; }
+    catch (error) {
+      // Only classify this failure as contained after disconnection succeeds.
+      // If cleanup itself throws, the caller must retire the entire graph.
+      cleanup();
+      onContainedFailure();
+      throw error;
+    }
     this._voices.add(voice);
   }
 
@@ -335,13 +347,21 @@ export class AudioEngine extends EventTarget {
     this._anchorBeat = start;
     this._cursor = start;
     this._anchorTime = this.context.currentTime + 0.025;
+    let mediaFailureContained = false;
     try {
-      this._scheduleMedia();
+      this._scheduleMedia(() => { mediaFailureContained = true; });
       this._tick(false);
     } catch (error) {
-      // Allocation can throw after a source starts but before it is tracked.
-      // Cancelling only registered voices cannot guarantee silence.
-      this._retireSchedulingFailure(error, context, false);
+      if (mediaFailureContained) {
+        // The media source never connected, or was successfully disconnected.
+        // Preserve the usable context and decoded buffer for an explicit retry.
+        this.playing = false;
+        this._cancelVoices();
+      } else {
+        // Allocation can throw after a source starts but before it is tracked.
+        // Cancelling only registered voices cannot guarantee silence.
+        this._retireSchedulingFailure(error, context, false);
+      }
       throw error;
     }
   }

@@ -441,10 +441,22 @@ export class SessionClient extends EventTarget {
         }
       }
       const requestId = crypto.randomUUID();
-      const timer = setTimeout(() => {
+      const expire = () => {
+        const pending = this.pending.get(requestId);
+        if (!pending) return;
+        // Timer callbacks may run just before the advertised playback deadline.
+        // Never report a timeout while the host can still start that playback.
+        if (isPlaybackStart(action)) {
+          const remaining = deadline - absoluteNow();
+          if (remaining > 0) {
+            pending.timer = setTimeout(expire, Math.max(1, Math.ceil(remaining)));
+            return;
+          }
+        }
         this.pending.delete(requestId);
         reject(new Error('Bridge did not acknowledge the action. Reconnect to check its current state.'));
-      }, REQUEST_TIMEOUT_MS);
+      };
+      const timer = setTimeout(expire, REQUEST_TIMEOUT_MS);
       this.pending.set(requestId, { resolve, reject, timer });
       try {
         this.send('request', { requestId, action, payload: ownedPayload, revision: this.revision,

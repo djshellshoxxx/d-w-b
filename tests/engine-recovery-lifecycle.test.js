@@ -158,3 +158,42 @@ test('R208 edit-triggered scheduling failure restores prior project and retains 
   assert.equal(graph.analyser.connections.size,0);assert.ok(observed.length);assert.ok(observed.every(p=>p===old));
   await e._retirement.promise;assert.equal(ctx.state,'closed');await e.start();assert.notEqual(e.context,ctx);
 });
+
+for (const boundary of ['creation', 'start', 'disconnect']) {
+  test(`media loop failure at ${boundary} distinguishes contained from unsafe graph state`, async t => {
+    const {e,p}=await harness(t);
+    p.notes=[];p.drums=[];p.transport.metronome=false;p.transport.loopEnd=1;p.master.gain=.6;
+    e.setProject(p,await mediaFixture());await e.start();
+    const ctx=e.context,graph=e.graph,old=e.project,media=e._media,buffer=e._mediaBuffer,source=ctx.lastSource;
+    ctx.currentTime+=.15;const position=e.getStats().beat;
+    const create=ctx.createBufferSource;let failed;
+    ctx.createBufferSource=function(){
+      if(boundary==='creation')throw Error('media creation failure');
+      failed=create.call(this);
+      failed.start=()=>{failed.started=true;throw Error('media start failure');};
+      if(boundary==='disconnect')failed.disconnect=()=>{throw Error('media disconnect failure');};
+      return failed;
+    };
+    const next={...p,master:{gain:.3},transport:{...p.transport,loopStart:1.25,loopEnd:2}};
+    const observed=[];e.addEventListener('statechange',ev=>observed.push({project:e.project,media:e._media,playing:ev.detail.playing,beat:ev.detail.beat}));
+    assert.throws(()=>e.setProject(next),new RegExp(`media ${boundary} failure`));
+    assert.equal(e.project,old);assert.equal(e._media,media);assert.equal(e.playing,false);assert.equal(e.getStats().beat,position);
+    assert.equal(e._voices.size,0);assert.equal(e._midiQueue.length,0);assert.equal(source.stopped,true);assert.equal(source.connections.size,0);
+    assert.ok(observed.length);assert.ok(observed.every(x=>x.project===old&&x.media===media&&!x.playing&&x.beat===position));
+    if(boundary==='disconnect'){
+      assert.equal(e.context,null);assert.equal(e._mediaBuffer,null);assert.equal(graph.analyser.connections.size,0);
+      await e._retirement.promise;assert.equal(ctx.state,'closed');
+      await e.start();assert.notEqual(e.context,ctx);assert.notEqual(e._mediaBuffer,buffer);
+    }else{
+      assert.equal(e.context,ctx);assert.equal(e.graph,graph);assert.equal(e._mediaBuffer,buffer);
+      assert.equal(graph.master.gain.value,old.master.gain);
+      if(failed){assert.equal(failed.started,true);assert.equal(failed.connections.size,0);}
+      ctx.createBufferSource=create;await e.start();assert.equal(e.context,ctx);assert.equal(ctx.lastSource.buffer,buffer);
+    }
+    assert.equal(e.playing,true);assert.equal(e.project,old);assert.equal(e._media,media);
+    const restarted=e.context.lastSource;e.setProject(next);
+    assert.equal(e.project.transport.loopStart,1.25);assert.equal(e.project.transport.loopEnd,2);
+    assert.equal(e.getStats().beat,1.25);assert.equal(e.playing,true);assert.equal(e._voices.size,1);
+    assert.equal(restarted.connections.size,0);assert.equal(e.graph.master.gain.value,.3);
+  });
+}
