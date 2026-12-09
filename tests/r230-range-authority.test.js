@@ -74,7 +74,7 @@ assert.ok(start>=0&&end>start,'UI queue source boundaries missing');
 const excerpt=source.slice(start,end);
 function ui(controller) {
   const range=new EventTarget(); const pendingRanges=new Map(); const errors=[];
-  const ctx={controller,pendingRanges,pendingActions:0,commandChain:Promise.resolve(),$:()=>range,syncUnloadGuard(){},feedback(message,error){if(error) errors.push(message);},syncProject(){},updateRangeReadout(){},setTimeout:fn=>fn,clearTimeout(){}};
+  const ctx={controller,window:new EventTarget(),pendingRanges,pendingActions:0,commandChain:Promise.resolve(),$:()=>range,syncUnloadGuard(){},feedback(message,error){if(error) errors.push(message);},syncProject(){},updateRangeReadout(){},setTimeout:fn=>fn,clearTimeout(){}};
   const api=runInNewContext(excerpt+'\n({queueRange,flushRanges,enqueueAction,enqueue,drain:()=>commandChain})',ctx);
   api.queueRange('attack',attack=>({type:'instrument.set',values:{attack}}),()=>controller.project.instrument.attack);
   return {...api,errors,key(repeat=false){const event=new Event('keydown');Object.defineProperties(event,{key:{value:'ArrowRight'},repeat:{value:repeat}});range.dispatchEvent(event);},release(){const event=new Event('keyup');Object.defineProperty(event,'key',{value:'ArrowRight'});range.dispatchEvent(event);},input(gain){range.value=String(gain);range.dispatchEvent(new Event('input'));},value:()=>Number(range.value),block(promise){ctx.commandChain=promise;}};

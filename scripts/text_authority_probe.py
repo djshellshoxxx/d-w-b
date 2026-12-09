@@ -332,7 +332,7 @@ def check_keyboard_boundary_case(browser, origin, kind, source, variant):
 
 
 def check_pointer_boundary_case(browser, origin, kind, source, transition, mixed):
-    """R248: diagnostic only; no observed input is not a safety pass."""
+    """R249: enforce state preservation and stale mixed-key cancellation; record drag-input reach separately."""
     import hashlib
     context = browser.new_context(accept_downloads=True, service_workers='block')
     errors = []
@@ -430,6 +430,16 @@ def check_pointer_boundary_case(browser, origin, kind, source, transition, mixed
             result = 'preserved-with-input'
         else:
             result = 'inconclusive-no-input'
+        # Enforce the previously diagnostic ownership boundary. No-input
+        # drag outcomes are recorded separately, not evidence of rejection.
+        assert reached, ('held pointer did not reach new authority', events)
+        assert not changed, ('stale gesture changed the project', baseline, observed, events)
+        if mixed:
+            assert any(e['type'] == 'keydown' and e['key'] == 'ArrowLeft' and
+                       e['trusted'] and e['canceled'] and e['phase'] == phase
+                       for e in events[before:before_drag]), ('stale mixed key was not canceled', events)
+            assert not key_inputs, ('stale mixed key generated trusted input', key_inputs, events)
+        assert abs(float(control.input_value()) - baseline) < 1e-8, ('range display not restored', events)
         # Positive control after the original pointer is released.
         control.focus()
         fresh = '1' if observed != 1 else '0.005'
@@ -444,7 +454,7 @@ def check_pointer_boundary_case(browser, origin, kind, source, transition, mixed
             expect(host).to_have_value(str(baseline), timeout=10000)
         assert not errors, errors
         blob = hashlib.sha1(f'blob {len(source)}\0'.encode() + source).hexdigest()
-        print(json.dumps({'R248': 'diagnostic', 'source_blob': blob, 'workspace': kind,
+        print(json.dumps({'R249': 'production', 'source_blob': blob, 'workspace': kind,
                           'transition': transition, 'mixed': mixed, 'baseline': baseline,
                           'observed': observed, 'key_target': key_target, 'result': result, 'held_pointer_reached': reached,
                           'native_input': native_input, 'portable_project_verified': True,

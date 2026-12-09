@@ -182,6 +182,7 @@ function queueRange(id, buildCommand, readValue) {
   // A range change event can fire for each repeated keydown. Keep the
   // gesture's authority until a new focus or explicit new adjustment begins.
   let gestureAuthority = null;
+  let activePointer = null;
   const clearPending = () => {
     const pending = pendingRanges.get(id);
     if (pending) clearTimeout(pending.timer);
@@ -215,15 +216,32 @@ function queueRange(id, buildCommand, readValue) {
     clearPending();
     enqueue(buildCommand(pending.value), undefined, pending.authority);
   };
-  input.addEventListener('focus', beginGesture);
-  input.addEventListener('pointerdown', event => {
-    if (event.button === 0 && event.isPrimary !== false) beginGesture();
+  const stalePointer = () => activePointer && !valid(activePointer.authority);
+  input.addEventListener('focus', () => {
+    if (stalePointer()) { rejectStale(); return; }
+    beginGesture();
   });
+  input.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || event.isPrimary === false) return;
+    if (activePointer && activePointer.id !== event.pointerId) {
+      event.preventDefault();
+      return;
+    }
+    beginGesture();
+    activePointer = { id: event.pointerId, authority: gestureAuthority };
+  });
+  const endPointer = event => {
+    if (activePointer?.id === event.pointerId) activePointer = null;
+  };
+  // Window capture sees releases even when the pointer leaves the range.
+  window.addEventListener('pointerup', endPointer, true);
+  window.addEventListener('pointercancel', endPointer, true);
   const keyAuthorities = new Map();
   input.addEventListener('blur', () => keyAuthorities.clear());
   input.addEventListener('keyup', event => keyAuthorities.delete(event.key));
   input.addEventListener('keydown', event => {
     if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) return;
+    if (stalePointer()) { event.preventDefault(); rejectStale(); return; }
     if (!event.repeat) {
       beginGesture();
       keyAuthorities.set(event.key, gestureAuthority);
@@ -238,6 +256,7 @@ function queueRange(id, buildCommand, readValue) {
     }
   });
   input.addEventListener('input', () => {
+    if (stalePointer()) { rejectStale(); return; }
     const authority = gestureAuthority ??= editAuthority();
     if (!valid(authority)) { rejectStale(); return; }
     const value = Number(input.value);
