@@ -107,6 +107,9 @@ def check_text_authority_probe(browser, origin):
     print('R236: 8/8 native production text-authority regressions passed', flush=True)
     for kind in ('mixer', 'piano-roll'):
         check_held_range_case(browser, origin, kind, source)
+    for kind in ('mixer', 'piano-roll'):
+        for variant in ('overlap', 'refocus'):
+            check_keyboard_boundary_case(browser, origin, kind, source, variant)
 
 
 def check_held_range_case(browser, origin, kind, source):
@@ -207,5 +210,110 @@ def check_held_range_case(browser, origin, kind, source):
                           'portable_project_verified': True, 'fresh_edit_verified': True,
                           'trusted_events': events}), flush=True)
         return result
+    finally:
+        context.close()
+
+
+def check_keyboard_boundary_case(browser, origin, kind, source, variant):
+    """R245: diagnostic only; exercise actual served code and portable state."""
+    import hashlib
+    assert variant in ('overlap', 'refocus')
+    blob = hashlib.sha1(f'blob {len(source)}\0'.encode() + source).hexdigest()
+    context = browser.new_context(accept_downloads=True, service_workers='block')
+    errors = []
+    try:
+        bridge, tool = context.new_page(), context.new_page()
+        for page in (bridge, tool):
+            page.on('pageerror', lambda error: errors.append(str(error)))
+        bridge.goto(origin + '/bridge/?session=r245', wait_until='domcontentloaded')
+        expect(bridge.locator('#owner-label')).to_have_text('Session owner', timeout=15000)
+        with tool.expect_response(lambda response: response.url == origin + '/src/tools.js') as module:
+            tool.goto(origin + '/' + kind + '/?session=r245', wait_until='domcontentloaded')
+        assert module.value.status == 200 and module.value.body() == source
+        expect(tool.locator('#connection-state')).to_have_text('Standalone', timeout=15000)
+        host, control = bridge.locator('#attack'), tool.locator('#attack')
+        if not host.is_visible():
+            bridge.locator('#advanced > summary').click()
+        expect(host).to_be_visible()
+        expect(control).to_be_visible()
+        host.fill('0.4')
+        host.press('Tab')
+        expect(bridge.locator('#undo')).to_be_enabled(timeout=10000)
+        expect(host).to_have_value('0.4')
+        tool.evaluate(GATE, kind)
+        tool.evaluate("""() => {
+          window.r245Events = [];
+          const control = document.getElementById('attack');
+          for (const type of ['focus','blur','keydown','keyup','input','change'])
+            control.addEventListener(type, e => window.r245Events.push({
+              type, trusted:e.isTrusted, key:e.key || null, repeat:!!e.repeat,
+              phase:document.getElementById('connection-state').textContent,
+              value:Number(control.value)
+            }));
+        }""")
+        tool.locator('#connect').click()
+        tool.wait_for_function('window.r235.entered === true', timeout=10000)
+        expect(tool.locator('#connection-state')).to_have_text('Connecting…')
+        control.focus()
+        expect(control).to_be_focused()
+        try:
+            tool.keyboard.down('ArrowRight')
+            tool.wait_for_function("""window.r245Events.some(e => e.type === 'input' &&
+                e.trusted && e.phase === 'Connecting…')""", timeout=5000)
+            tool.evaluate('window.r235.release()')
+            expect(tool.locator('#connection-state')).to_have_text('Bridge connected', timeout=15000)
+            expect(control).to_be_focused()
+            if variant == 'overlap':
+                # New key is intentional, but the original right key remains held.
+                tool.keyboard.press('ArrowLeft')
+                expect(host).to_have_value('0.395', timeout=10000)
+                baseline = 0.395
+            else:
+                # Genuine focus traversal while the original key remains held.
+                tool.keyboard.press('Tab')
+                expect(control).not_to_be_focused()
+                tool.keyboard.press('Shift+Tab')
+                expect(control).to_be_focused()
+                expect(host).to_have_value('0.4')
+                baseline = 0.4
+            expect(control).to_have_value(str(baseline))
+            prior = tool.evaluate('window.r245Events')
+            tool.keyboard.down('ArrowRight')
+        finally:
+            tool.keyboard.up('ArrowRight')
+            tool.evaluate('window.r235.release()')
+        events = tool.evaluate('window.r245Events')
+        recent = events[len(prior):]
+        assert any(e['type'] == 'keydown' and e['trusted'] and e['repeat'] and
+                   e['key'] == 'ArrowRight' and e['phase'] == 'Bridge connected' for e in recent), events
+        if variant == 'overlap':
+            assert any(e['type'] == 'keydown' and e['trusted'] and not e['repeat'] and
+                       e['key'] == 'ArrowLeft' and e['phase'] == 'Bridge connected' for e in prior), prior
+        else:
+            for event_type in ('blur', 'focus'):
+                assert any(e['type'] == event_type and e['trusted'] and
+                           e['phase'] == 'Bridge connected' for e in prior), prior
+        # Save flushes queued edits and awaits the command chain; do not infer
+        # project integrity from the local slider display alone.
+        with tool.expect_download() as info:
+            tool.locator('#save-project').click()
+        observed = float(json.loads(Path(info.value.path()).read_text(encoding='utf-8'))['instrument']['attack'])
+        expect(host).to_have_value(str(observed), timeout=10000)
+        trusted_input = any(e['type'] == 'input' and e['trusted'] for e in recent)
+        result = 'preserved' if abs(observed - baseline) < 1e-8 else 'wrong-project-edit'
+        # Positive control: a released key must not poison subsequent gestures.
+        control.focus()
+        control.press('End')
+        control.press('Tab')
+        expect(host).to_have_value('1', timeout=10000)
+        with tool.expect_download() as info:
+            tool.locator('#save-project').click()
+        assert float(json.loads(Path(info.value.path()).read_text(encoding='utf-8'))['instrument']['attack']) == 1
+        assert not errors, errors
+        print(json.dumps({'R245': 'diagnostic', 'source_blob': blob, 'workspace': kind,
+                          'variant': variant, 'baseline': baseline, 'observed': observed,
+                          'result': result, 'trusted_repeat': True, 'trusted_input': trusted_input,
+                          'portable_project_verified': True, 'fresh_edit_verified': True,
+                          'trusted_events': events}), flush=True)
     finally:
         context.close()
