@@ -28,7 +28,7 @@ let waveformKey = '';
 let waveformData = new Map();
 let mixerLayout = 'vertical';
 const pendingRanges = new Map();
-const textDrafts = new Set();
+const textDrafts = new Map();
 let pendingActions = 0;
 let unloadGuardActive = false;
 
@@ -519,16 +519,42 @@ function updateStats() {
 
 $('connect').addEventListener('click', () => run(async () => { flushRanges(); await commandChain; await controller.connect(sessionId); }));
 $('detach').addEventListener('click', () => run(async () => { flushRanges(); await commandChain; await controller.detach(); }, 'Working standalone with a stopped copy of the last project.'));
-$('project-name').addEventListener('change', event => enqueue({ type: 'project.rename', name: event.target.value }));
-$('bpm').addEventListener('change', event => enqueue({ type: 'transport.set', values: { bpm: Number(event.target.value) } }));
-for (const [id, current] of [['project-name', () => controller.project.name], ['bpm', () => String(controller.project.transport.bpm)]]) {
+for (const [id, current, command] of [
+  ['project-name', () => controller.project.name, value => ({ type: 'project.rename', name: value })],
+  ['bpm', () => String(controller.project.transport.bpm), value => ({ type: 'transport.set', values: { bpm: Number(value) } })],
+]) {
+  let focusedAuthority = null;
+  $(id).addEventListener('focus', () => { focusedAuthority = editAuthority(); });
   $(id).addEventListener('input', () => {
-    if ($(id).value === current()) textDrafts.delete(id);
-    else textDrafts.add(id);
+    const live = editAuthority();
+    const authority = focusedAuthority ?? live;
+    const draft = textDrafts.get(id);
+    // Keep the original authority for the lifetime of a draft, including
+    // further typing after the visible project has changed.
+    if (draft && !sameEditAuthority(draft, live)) { syncUnloadGuard(); return; }
+    if ($(id).value === current() && sameEditAuthority(authority, live)) textDrafts.delete(id);
+    else if (!draft) textDrafts.set(id, authority);
     syncUnloadGuard();
   });
-  // Existing change handlers enqueue the edit before this listener runs.
-  $(id).addEventListener('change', () => { textDrafts.delete(id); syncUnloadGuard(); });
+  $(id).addEventListener('change', event => {
+    const authority = textDrafts.get(id) ?? focusedAuthority ?? editAuthority();
+    const value = event.target.value;
+    textDrafts.delete(id);
+    if (!['standalone', 'connected'].includes(authority.mode) || !sameEditAuthority(authority, editAuthority())) {
+      event.target.value = current();
+      if (focusedAuthority) focusedAuthority = editAuthority();
+      feedback('Project ownership changed or is unavailable. Retry the edit in the current workspace.', true);
+      syncUnloadGuard();
+      return;
+    }
+    enqueue(command(value), undefined, authority);
+    syncUnloadGuard();
+  });
+  $(id).addEventListener('blur', () => {
+    focusedAuthority = null;
+    textDrafts.delete(id);
+    syncUnloadGuard();
+  });
 }
 for (const field of ['loop', 'metronome']) $(field).addEventListener('change', event => enqueue({ type: 'transport.set', values: { [field]: event.target.checked } }));
 for (const action of ['play', 'pause', 'stop', 'panic']) $(action).addEventListener('click', () => run(() => controller[action]()));
