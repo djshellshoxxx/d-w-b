@@ -5,6 +5,7 @@ import { encodePatternMidi } from './core/midi-export.js';
 import { renderTrackPreview } from './core/engine.js';
 import { bindWorkspaceLink, workspaceTarget } from './workspace-navigation.js';
 import { safeSession } from './core/session.js';
+import { MediaControlsView } from './media-controls.js';
 
 const kind = document.body.dataset.tool;
 const isPiano = kind === 'piano-roll';
@@ -27,14 +28,15 @@ let waveformKey = '';
 let waveformData = new Map();
 let mixerLayout = 'vertical';
 const pendingRanges = new Map();
-const textDrafts = new Set();
+const textDrafts = new Map();
 let pendingActions = 0;
 let unloadGuardActive = false;
 
 // A checkpoint is not durable until its transaction completes. Pending UI
 // commands, throttled sliders and uncommitted text also count as unsaved work.
 function needsUnloadWarning() {
-  return controller.mode === 'standalone' &&
+  // Connecting still owns unsaved local work until its checkpoint succeeds.
+  return ['standalone', 'connecting'].includes(controller.mode) &&
     (controller.dirty || pendingActions > 0 || pendingRanges.size > 0 || textDrafts.size > 0);
 }
 function warnBeforeUnload(event) {
@@ -100,10 +102,28 @@ app.innerHTML = `<div class="tool-shell">
   </section>
   <section class="panel telemetry-panel" aria-label="Audio system monitor"><div class="telemetry-engraving"><span>SYSTEM<br>MONITOR</span><small>ENGINE TELEMETRY</small></div><div class="screen-housing telemetry-housing"><dl class="tool-stats"><div class="tool-stat"><dt>Audio engine</dt><dd id="engine-state" class="mono">Idle</dd></div><div class="tool-stat"><dt>Active voices</dt><dd id="active-voices" class="mono">0</dd></div><div class="tool-stat"><dt>Sample rate</dt><dd id="sample-rate" class="mono">Not started</dd></div><div class="tool-stat"><dt>Project revision</dt><dd id="revision" class="mono">0</dd></div></dl></div></section>
   <div class="tool-notice" id="feedback" role="status" aria-live="polite">Opening your local workspace…</div>
-  <div class="tool-body">${isPiano ? pianoMarkup() : mixerMarkup()}<aside class="tool-sidebar">${soundControls()}<section class="panel"><h2>${isPiano ? 'A pattern of your own' : 'One mix, two views'}</h2><p>${isPiano ? 'Note length and velocity apply to newly placed notes. Click a piano key to audition it. This pattern is eight quarter-note beats long.' : 'Mute silences a track. Solo isolates selected tracks. The master fader controls their combined output. Meters report actual audio peaks.'}</p><p id="mode-description">Standalone mode owns its own audio and project. Connecting saves your local work before switching to the Bridge project.</p>${isPiano ? '<button class="button" id="starter-notes">Load starter notes</button>' : '<p>Audio-file channels and insert effects are planned. This prototype mixes its built-in synthesizer and drum sequence.</p>'}</section></aside></div>
+  ${isPiano ? '' : '<section class="panel media-controls" id="media-controls" hidden></section>'}
+  <div class="tool-body">${isPiano ? pianoMarkup() : mixerMarkup()}<aside class="tool-sidebar">${soundControls()}<section class="panel"><h2>${isPiano ? 'A pattern of your own' : 'One mix, two views'}</h2><p>${isPiano ? 'Note length and velocity apply to newly placed notes. Click a piano key to audition it. This pattern is eight quarter-note beats long.' : 'Mute silences a track. Solo isolates selected tracks. The master fader controls their combined output. Meters report actual audio peaks.'}</p><p id="mode-description">Standalone mode owns its own audio and project. Connecting saves your local work before switching to the Bridge project.</p>${isPiano ? '<button class="button" id="starter-notes">Load starter notes</button>' : '<p>Attach an imported mix in Bridge to control its stems here. Import WAVs in the separate Imported audio mixer. Insert effects for connected channels are planned.</p>'}</section></aside></div>
   </main><footer class="tool-footer"><span>Local audio · portable projects · optional Bridge connection</span><span>Session <span id="session-name" class="mono"></span></span></footer></div>`;
 
 window.name = workspaceTarget(kind, sessionId);
+const mediaView = isPiano ? null : new MediaControlsView($('media-controls'), {
+  read: () => ({
+    media: controller.mediaControls ?? null,
+    attached: controller.hasAttachedMix,
+    revision: controller.revision,
+    authority: controller.client,
+    epoch: controller.client?.epoch,
+    editable: controller.mode === 'connected',
+    reason: controller.mode === 'connecting' ? 'Connecting to Bridge. Stem controls will be available after the current mix arrives.' :
+      'Bridge disconnected. Reconnect to edit the attached stems.',
+  }),
+  dispatch: async command => {
+    flushRanges();
+    await commandChain;
+    await controller.dispatch(command);
+  },
+});
 for (const id of ['brand-link', 'bridge-link']) bindWorkspaceLink($(id), 'bridge', sessionId, message => feedback(message, true));
 bindWorkspaceLink($('other-tool-link'), isPiano ? 'mixer' : 'piano-roll', sessionId, message => feedback(message, true));
 $('session-name').textContent = sessionId;
@@ -124,10 +144,21 @@ async function run(action, success) {
   }
 }
 
-function enqueueAction(action, success) {
+// Bind queued edits to the authority that owned the visible control when
+// the edit was entered. Ordinary sequential edits within one authority
+// still compose without pinning their project revision.
+function editAuthority() {
+  return { mode: controller.mode, engine: controller.engine, client: controller.client, epoch: controller.client?.epoch };
+}
+function sameEditAuthority(a, b) {
+  return a.mode === b.mode && a.engine === b.engine && a.client === b.client && a.epoch === b.epoch;
+}
+function enqueueAction(action, success, authority = editAuthority()) {
   pendingActions++;
   syncUnloadGuard();
   commandChain = commandChain.then(async () => {
+    if (!['standalone', 'connected'].includes(authority.mode) || !sameEditAuthority(authority, editAuthority()))
+      throw new Error('Project ownership changed or is unavailable. Retry the edit in the current workspace.');
     await action();
     if (success) feedback(success);
   }).catch(error => { feedback(error?.message || 'This edit could not be applied.', true); syncProject(); })
@@ -135,8 +166,8 @@ function enqueueAction(action, success) {
   return commandChain;
 }
 
-function enqueue(commandOrFactory, success) {
-  return enqueueAction(() => controller.dispatch(typeof commandOrFactory === 'function' ? commandOrFactory() : commandOrFactory), success);
+function enqueue(commandOrFactory, success, authority = editAuthority()) {
+  return enqueueAction(() => controller.dispatch(typeof commandOrFactory === 'function' ? commandOrFactory() : commandOrFactory), success, authority);
 }
 
 function setInput(id, value) {
@@ -146,20 +177,95 @@ function setInput(id, value) {
   else input.value = value;
 }
 
-function queueRange(id, buildCommand) {
+function queueRange(id, buildCommand, readValue) {
   const input = $(id);
+  // A range change event can fire for each repeated keydown. Keep the
+  // gesture's authority until a new focus or explicit new adjustment begins.
+  let gestureAuthority = null;
+  let activePointer = null;
+  const clearPending = () => {
+    const pending = pendingRanges.get(id);
+    if (pending) clearTimeout(pending.timer);
+    pendingRanges.delete(id);
+  };
+  const restore = () => {
+    const value = readValue();
+    input.value = value;
+    updateRangeReadout(id, value);
+  };
+  const beginGesture = () => {
+    const live = editAuthority();
+    if (gestureAuthority && !sameEditAuthority(gestureAuthority, live)) {
+      clearPending();
+      restore();
+      syncUnloadGuard();
+    }
+    gestureAuthority = live;
+  };
+  const rejectStale = () => {
+    clearPending();
+    restore();
+    feedback('Project ownership changed or is unavailable. Retry the edit in the current workspace.', true);
+    syncUnloadGuard();
+  };
+  const valid = authority => ['standalone', 'connected'].includes(authority.mode) && sameEditAuthority(authority, editAuthority());
   const flush = () => {
     const pending = pendingRanges.get(id);
     if (!pending) return;
-    clearTimeout(pending.timer);
-    pendingRanges.delete(id);
-    enqueue(buildCommand(pending.value));
+    if (!valid(pending.authority)) { rejectStale(); return; }
+    clearPending();
+    enqueue(buildCommand(pending.value), undefined, pending.authority);
   };
+  const stalePointer = () => activePointer && !valid(activePointer.authority);
+  input.addEventListener('focus', () => {
+    if (stalePointer()) { rejectStale(); return; }
+    beginGesture();
+  });
+  input.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || event.isPrimary === false) return;
+    if (activePointer && activePointer.id !== event.pointerId) {
+      event.preventDefault();
+      return;
+    }
+    beginGesture();
+    activePointer = { id: event.pointerId, authority: gestureAuthority };
+  });
+  const endPointer = event => {
+    if (activePointer?.id === event.pointerId) activePointer = null;
+  };
+  // Window capture sees releases even when the pointer leaves the range.
+  window.addEventListener('pointerup', endPointer, true);
+  window.addEventListener('pointercancel', endPointer, true);
+  const keyAuthorities = new Map();
+  input.addEventListener('blur', () => keyAuthorities.clear());
+  input.addEventListener('keyup', event => keyAuthorities.delete(event.key));
+  input.addEventListener('keydown', event => {
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) return;
+    if (stalePointer()) { event.preventDefault(); rejectStale(); return; }
+    if (!event.repeat) {
+      beginGesture();
+      keyAuthorities.set(event.key, gestureAuthority);
+      return;
+    }
+    const origin = keyAuthorities.get(event.key);
+    if (!origin || !valid(origin)) {
+      // A later focus or different adjustment key must not renew this key.
+      event.preventDefault();
+      if (!gestureAuthority || !valid(gestureAuthority)) rejectStale();
+      else feedback('Project ownership changed or is unavailable. Retry the edit in the current workspace.', true);
+    }
+  });
   input.addEventListener('input', () => {
+    if (stalePointer()) { rejectStale(); return; }
+    const authority = gestureAuthority ??= editAuthority();
+    if (!valid(authority)) { rejectStale(); return; }
     const value = Number(input.value);
     const pending = pendingRanges.get(id);
-    if (pending) pending.value = value;
-    else pendingRanges.set(id, { value, timer: setTimeout(flush, 45), flush });
+    if (pending && sameEditAuthority(pending.authority, authority)) pending.value = value;
+    else {
+      clearPending();
+      pendingRanges.set(id, { value, authority, timer: setTimeout(flush, 45), flush });
+    }
     updateRangeReadout(id, value);
     syncUnloadGuard();
   });
@@ -185,15 +291,21 @@ function syncStatus() {
   const mode = controller.mode;
   $('connection-dot').className = `tool-state-dot ${mode}`;
   $('connection-state').textContent = { standalone: 'Standalone', connecting: 'Connecting…', connected: 'Bridge connected', disconnected: 'Bridge disconnected' }[mode] || mode;
-  $('connect').hidden = mode === 'connected';
-  $('connect').disabled = mode === 'connecting';
-  $('connect').textContent = mode === 'disconnected' ? 'Reconnect' : 'Connect to Bridge';
+  const connect = $('connect');
+  const connectHidden = mode === 'connected';
+  const connectDisabled = mode === 'connecting';
+  const connectLabel = mode === 'disconnected' ? 'Reconnect' : 'Connect to Bridge';
+  // Blur schedules syncProject during a native pointer gesture. Preserve the
+  // button's existing text node and attributes when its state is unchanged.
+  if (connect.hidden !== connectHidden) connect.hidden = connectHidden;
+  if (connect.disabled !== connectDisabled) connect.disabled = connectDisabled;
+  if (connect.textContent !== connectLabel) connect.textContent = connectLabel;
   $('detach').hidden = mode === 'standalone';
   const partial = controller.hasAttachedMix;
   $('detach').disabled = mode === 'connecting' || partial;
   $('save-project').disabled = mode === 'connecting' || partial;
   $('export-wav').disabled = exportingWav || mode === 'connecting' || partial;
-  $('loop').disabled = partial;
+  $('loop').disabled = mode === 'connecting' || mode === 'disconnected';
   if (isPiano) {
     $('piano-undo').disabled = mode !== 'standalone' || !controller.history.length;
     $('piano-redo').disabled = mode !== 'standalone' || !controller.future.length;
@@ -203,12 +315,13 @@ function syncStatus() {
   $('load-project').disabled = mode !== 'standalone';
   $('load-project').title = mode === 'standalone' ? '' : 'Load the connected project from the Bridge, or use standalone mode.';
   $('mode-description').textContent = partial
-    ? 'Audio is attached in Bridge. Save the complete bundle or export the mix WAV there. Detach the mix in Bridge to take a standalone copy.'
+    ? 'Audio follows the Bridge loop and transport. Save the complete bundle or export the complete mix once in Bridge. Detach the mix in Bridge to take a standalone copy.'
     : mode === 'connected'
     ? 'The Bridge owns audio, timing, and saving. Edits here update its project. Use standalone to take a stopped local copy with you.'
     : mode === 'disconnected'
       ? 'The Bridge stopped responding. Your last received project is kept here. Reconnect or use standalone to continue with a stopped local copy.'
       : 'Standalone mode owns its own audio and project. Connecting saves your local work before switching to the Bridge project.';
+  mediaView?.render();
 }
 
 function syncProject() {
@@ -430,11 +543,11 @@ async function renderWaveforms() {
 
 function bindMixer() {
   for (const id of ['keys', 'drums']) {
-    queueRange(`${id}-gain`, gain => ({ type: 'track.set', id, values: { gain } }));
-    queueRange(`${id}-pan`, pan => ({ type: 'track.set', id, values: { pan } }));
+    queueRange(`${id}-gain`, gain => ({ type: 'track.set', id, values: { gain } }), () => controller.project.tracks.find(track => track.id === id).gain);
+    queueRange(`${id}-pan`, pan => ({ type: 'track.set', id, values: { pan } }), () => controller.project.tracks.find(track => track.id === id).pan);
     for (const field of ['mute', 'solo']) $(`${id}-${field}`).addEventListener('click', () => enqueue(() => ({ type: 'track.set', id, values: { [field]: !controller.project.tracks.find(track => track.id === id)[field] } })));
   }
-  queueRange('master-gain', gain => ({ type: 'master.set', values: { gain } }));
+  queueRange('master-gain', gain => ({ type: 'master.set', values: { gain } }), () => controller.project.master.gain);
   $('layout-vertical').addEventListener('click', () => setMixerLayout('vertical'));
   $('layout-horizontal').addEventListener('click', () => setMixerLayout('horizontal'));
   setMixerLayout(mixerLayout);
@@ -477,21 +590,47 @@ function updateStats() {
 
 $('connect').addEventListener('click', () => run(async () => { flushRanges(); await commandChain; await controller.connect(sessionId); }));
 $('detach').addEventListener('click', () => run(async () => { flushRanges(); await commandChain; await controller.detach(); }, 'Working standalone with a stopped copy of the last project.'));
-$('project-name').addEventListener('change', event => enqueue({ type: 'project.rename', name: event.target.value }));
-$('bpm').addEventListener('change', event => enqueue({ type: 'transport.set', values: { bpm: Number(event.target.value) } }));
-for (const [id, current] of [['project-name', () => controller.project.name], ['bpm', () => String(controller.project.transport.bpm)]]) {
+for (const [id, current, command] of [
+  ['project-name', () => controller.project.name, value => ({ type: 'project.rename', name: value })],
+  ['bpm', () => String(controller.project.transport.bpm), value => ({ type: 'transport.set', values: { bpm: Number(value) } })],
+]) {
+  let focusedAuthority = null;
+  $(id).addEventListener('focus', () => { focusedAuthority = editAuthority(); });
   $(id).addEventListener('input', () => {
-    if ($(id).value === current()) textDrafts.delete(id);
-    else textDrafts.add(id);
+    const live = editAuthority();
+    const authority = focusedAuthority ?? live;
+    const draft = textDrafts.get(id);
+    // Keep the original authority for the lifetime of a draft, including
+    // further typing after the visible project has changed.
+    if (draft && !sameEditAuthority(draft, live)) { syncUnloadGuard(); return; }
+    if ($(id).value === current() && sameEditAuthority(authority, live)) textDrafts.delete(id);
+    else if (!draft) textDrafts.set(id, authority);
     syncUnloadGuard();
   });
-  // Existing change handlers enqueue the edit before this listener runs.
-  $(id).addEventListener('change', () => { textDrafts.delete(id); syncUnloadGuard(); });
+  $(id).addEventListener('change', event => {
+    const authority = textDrafts.get(id) ?? focusedAuthority ?? editAuthority();
+    const value = event.target.value;
+    textDrafts.delete(id);
+    if (!['standalone', 'connected'].includes(authority.mode) || !sameEditAuthority(authority, editAuthority())) {
+      event.target.value = current();
+      if (focusedAuthority) focusedAuthority = editAuthority();
+      feedback('Project ownership changed or is unavailable. Retry the edit in the current workspace.', true);
+      syncUnloadGuard();
+      return;
+    }
+    enqueue(command(value), undefined, authority);
+    syncUnloadGuard();
+  });
+  $(id).addEventListener('blur', () => {
+    focusedAuthority = null;
+    textDrafts.delete(id);
+    syncUnloadGuard();
+  });
 }
 for (const field of ['loop', 'metronome']) $(field).addEventListener('change', event => enqueue({ type: 'transport.set', values: { [field]: event.target.checked } }));
 for (const action of ['play', 'pause', 'stop', 'panic']) $(action).addEventListener('click', () => run(() => controller[action]()));
 $('waveform').addEventListener('change', event => enqueue({ type: 'instrument.set', values: { waveform: event.target.value } }));
-for (const field of ['attack', 'release', 'cutoff']) queueRange(field, value => ({ type: 'instrument.set', values: { [field]: value } }));
+for (const field of ['attack', 'release', 'cutoff']) queueRange(field, value => ({ type: 'instrument.set', values: { [field]: value } }), () => controller.project.instrument[field]);
 $('audition').addEventListener('click', () => run(() => controller.preview(60)));
 $('save-project').addEventListener('click', () => run(async () => { flushRanges(); await commandChain; await controller.save(); }, 'Project downloaded.'));
 $('load-project').addEventListener('click', () => $('project-file').click());
@@ -548,4 +687,4 @@ if (!initialized) {
 app.inert = false;
 app.removeAttribute('aria-busy');
 const statsTimer = initialized ? setInterval(updateStats, 100) : null;
-window.addEventListener('pagehide', () => { clearInterval(statsTimer); clearTimeout(waveformTimer); controller.close(); });
+window.addEventListener('pagehide', () => { clearInterval(statsTimer); clearTimeout(waveformTimer); mediaView?.close(); controller.close(); });

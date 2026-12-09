@@ -1,3 +1,4 @@
+@import url('./media-controls.css');
 /* Physical rack furniture surrounds flat, usable displays and native controls. */
 body[data-tool] { background: radial-gradient(ellipse at 50% 0, #393b35 0, #1c2020 44%, #101314 85%); }
 .tool-shell { --accent:#E8532A; max-width: 1480px; margin: 0 auto; padding: 0 26px 36px; color: #e8ece3; }
