@@ -219,8 +219,23 @@ function queueRange(id, buildCommand, readValue) {
   input.addEventListener('pointerdown', event => {
     if (event.button === 0 && event.isPrimary !== false) beginGesture();
   });
+  const keyAuthorities = new Map();
+  input.addEventListener('blur', () => keyAuthorities.clear());
+  input.addEventListener('keyup', event => keyAuthorities.delete(event.key));
   input.addEventListener('keydown', event => {
-    if (!event.repeat && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) beginGesture();
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) return;
+    if (!event.repeat) {
+      beginGesture();
+      keyAuthorities.set(event.key, gestureAuthority);
+      return;
+    }
+    const origin = keyAuthorities.get(event.key);
+    if (!origin || !valid(origin)) {
+      // A later focus or different adjustment key must not renew this key.
+      event.preventDefault();
+      if (!gestureAuthority || !valid(gestureAuthority)) rejectStale();
+      else feedback('Project ownership changed or is unavailable. Retry the edit in the current workspace.', true);
+    }
   });
   input.addEventListener('input', () => {
     const authority = gestureAuthority ??= editAuthority();

@@ -113,7 +113,7 @@ def check_text_authority_probe(browser, origin):
 
 
 def check_held_range_case(browser, origin, kind, source):
-    """R242: require trusted continued input and no cross-project mutation."""
+    """R242/R246: require a trusted continued key, canceled default, and no cross-project mutation."""
     from playwright.sync_api import TimeoutError as PlaywrightTimeout
     import hashlib
     blob = hashlib.sha1(f'blob {len(source)}\0'.encode() + source).hexdigest()
@@ -147,6 +147,7 @@ def check_held_range_case(browser, origin, kind, source):
           for (const type of ['focus','blur','keydown','keyup','input','change'])
             control.addEventListener(type, e => window.r239Events.push({
               type, trusted:e.isTrusted, key:e.key || null, repeat:!!e.repeat,
+              canceled:e.defaultPrevented,
               phase:document.getElementById('connection-state').textContent,
               value:Number(control.value)
             }));
@@ -173,12 +174,11 @@ def check_held_range_case(browser, origin, kind, source):
                     tool.keyboard.down('ArrowRight')
                     try:
                         tool.wait_for_function("""window.r239Events.some(e =>
-                            e.type === 'keydown' && e.trusted && e.repeat && e.phase === 'Bridge connected') &&
-                            window.r239Events.some(e => e.type === 'input' && e.trusted &&
-                            e.phase === 'Bridge connected')""", timeout=5000)
+                            e.type === 'keydown' && e.trusted && e.repeat && e.canceled &&
+                            e.key === 'ArrowRight' && e.phase === 'Bridge connected')""", timeout=5000)
                         reached = True
                     except PlaywrightTimeout:
-                        reason = 'no trusted continued input'
+                        reason = 'no trusted canceled continued keydown'
         finally:
             tool.keyboard.up('ArrowRight')
             tool.evaluate('window.r235.release()')
@@ -191,6 +191,8 @@ def check_held_range_case(browser, origin, kind, source):
         host_value = float(host.input_value())
         assert abs(observed - host_value) < 1e-8, (observed, host_value)
         assert reached, (kind, reason, events)
+        assert not any(e['type'] == 'input' and e['trusted'] and
+                       e['phase'] == 'Bridge connected' for e in events), events
         assert abs(observed - 0.4) < 1e-8, ('stale gesture modified Bridge', kind, observed, events)
         expect(control).to_have_value('0.4')
         # Fresh gesture must still work, even when the held gesture was canceled.
@@ -203,9 +205,9 @@ def check_held_range_case(browser, origin, kind, source):
             tool.locator('#save-project').click()
         assert abs(float(json.loads(Path(info.value.path()).read_text(encoding='utf-8'))['instrument']['attack']) - float(fresh)) < 1e-8
         assert not errors, errors
-        result = 'continued-input-no-mutation'
+        result = 'continued-key-canceled-no-mutation'
         print(json.dumps({'R242': 'production', 'source_blob': blob, 'workspace': kind,
-                          'continued_input_reached': reached, 'reason': reason,
+                          'continued_key_reached': reached, 'default_prevented': reached, 'reason': reason,
                           'initial': 0.4, 'observed': observed, 'result': result,
                           'portable_project_verified': True, 'fresh_edit_verified': True,
                           'trusted_events': events}), flush=True)
@@ -215,7 +217,7 @@ def check_held_range_case(browser, origin, kind, source):
 
 
 def check_keyboard_boundary_case(browser, origin, kind, source, variant):
-    """R245: diagnostic only; exercise actual served code and portable state."""
+    """R246: strict production regression for overlap and focus re-entry."""
     import hashlib
     assert variant in ('overlap', 'refocus')
     blob = hashlib.sha1(f'blob {len(source)}\0'.encode() + source).hexdigest()
@@ -247,6 +249,7 @@ def check_keyboard_boundary_case(browser, origin, kind, source, variant):
           for (const type of ['focus','blur','keydown','keyup','input','change'])
             control.addEventListener(type, e => window.r245Events.push({
               type, trusted:e.isTrusted, key:e.key || null, repeat:!!e.repeat,
+              canceled:e.defaultPrevented,
               phase:document.getElementById('connection-state').textContent,
               value:Number(control.value)
             }));
@@ -285,7 +288,8 @@ def check_keyboard_boundary_case(browser, origin, kind, source, variant):
         events = tool.evaluate('window.r245Events')
         recent = events[len(prior):]
         assert any(e['type'] == 'keydown' and e['trusted'] and e['repeat'] and
-                   e['key'] == 'ArrowRight' and e['phase'] == 'Bridge connected' for e in recent), events
+                   e['key'] == 'ArrowRight' and e['canceled'] and
+                   e['phase'] == 'Bridge connected' for e in recent), events
         if variant == 'overlap':
             assert any(e['type'] == 'keydown' and e['trusted'] and not e['repeat'] and
                        e['key'] == 'ArrowLeft' and e['phase'] == 'Bridge connected' for e in prior), prior
@@ -300,7 +304,11 @@ def check_keyboard_boundary_case(browser, origin, kind, source, variant):
         observed = float(json.loads(Path(info.value.path()).read_text(encoding='utf-8'))['instrument']['attack'])
         expect(host).to_have_value(str(observed), timeout=10000)
         trusted_input = any(e['type'] == 'input' and e['trusted'] for e in recent)
-        result = 'preserved' if abs(observed - baseline) < 1e-8 else 'wrong-project-edit'
+        assert not trusted_input, ('stale repeat emitted trusted input', kind, variant, recent)
+        assert abs(observed - baseline) < 1e-8, ('stale repeat changed portable project', kind, variant, observed, baseline)
+        expect(host).to_have_value(str(baseline), timeout=10000)
+        expect(control).to_have_value(str(baseline))
+        result = 'preserved'
         # Positive control: a released key must not poison subsequent gestures.
         control.focus()
         control.press('End')
@@ -310,9 +318,9 @@ def check_keyboard_boundary_case(browser, origin, kind, source, variant):
             tool.locator('#save-project').click()
         assert float(json.loads(Path(info.value.path()).read_text(encoding='utf-8'))['instrument']['attack']) == 1
         assert not errors, errors
-        print(json.dumps({'R245': 'diagnostic', 'source_blob': blob, 'workspace': kind,
+        print(json.dumps({'R246': 'production', 'source_blob': blob, 'workspace': kind,
                           'variant': variant, 'baseline': baseline, 'observed': observed,
-                          'result': result, 'trusted_repeat': True, 'trusted_input': trusted_input,
+                          'result': result, 'trusted_repeat': True, 'default_prevented': True, 'trusted_input': trusted_input,
                           'portable_project_verified': True, 'fresh_edit_verified': True,
                           'trusted_events': events}), flush=True)
     finally:
