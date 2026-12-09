@@ -76,22 +76,24 @@ function ui(controller) {
   const range=new EventTarget(); const pendingRanges=new Map(); const errors=[];
   const ctx={controller,pendingRanges,pendingActions:0,commandChain:Promise.resolve(),$:()=>range,syncUnloadGuard(){},feedback(message,error){if(error) errors.push(message);},syncProject(){},updateRangeReadout(){},setTimeout:fn=>fn,clearTimeout(){}};
   const api=runInNewContext(excerpt+'\n({queueRange,flushRanges,enqueueAction,enqueue,drain:()=>commandChain})',ctx);
-  api.queueRange('attack',attack=>({type:'instrument.set',values:{attack}}));
-  return {...api,errors,input(gain){range.value=String(gain);range.dispatchEvent(new Event('input'));},block(promise){ctx.commandChain=promise;}};
+  api.queueRange('attack',attack=>({type:'instrument.set',values:{attack}}),()=>controller.project.instrument.attack);
+  return {...api,errors,key(repeat=false){const event=new Event('keydown');Object.defineProperties(event,{key:{value:'ArrowRight'},repeat:{value:repeat}});range.dispatchEvent(event);},release(){const event=new Event('keyup');Object.defineProperty(event,'key',{value:'ArrowRight'});range.dispatchEvent(event);},input(gain){range.value=String(gain);range.dispatchEvent(new Event('input'));},value:()=>Number(range.value),block(promise){ctx.commandChain=promise;}};
 }
 const gain=p=>p.instrument.attack;
 for(const kind of ['mixer','piano-roll']) {
   test(`${kind}: range input while connecting cannot modify remote project after handshake`,{timeout:8000},async t=>{
     const {tool,host,session,holdWrite,commands,remote}=await setup(t,kind);const view=ui(tool);const gate=holdWrite();const initial=gain(remote());
-    const connect=tool.connect(session);connect.catch(()=>{});await entered(gate);assert.equal(tool.mode,'connecting');view.input(.13);
+    const connect=tool.connect(session);connect.catch(()=>{});await entered(gate);assert.equal(tool.mode,'connecting');view.key();view.input(.13);
     gate.release();await connect;await until(()=>host.peers.get(tool.client.id)?.state==='connected');
     view.flushRanges();await view.drain();assert.equal(commands.length,0);assert.equal(gain(remote()),initial);
-    view.input(.25);view.flushRanges();await view.drain();assert.equal(commands.length,1);assert.equal(gain(remote()),.25);
+    view.key(true);view.input(.23);view.flushRanges();await view.drain();assert.equal(commands.length,0);assert.equal(gain(remote()),initial);assert.equal(view.value(),initial);view.release();
+    view.key();view.input(.25);view.release();view.flushRanges();await view.drain();assert.equal(commands.length,1);assert.equal(gain(remote()),.25);
   });
   test(`${kind}: connected pending range cannot mutate detached local copy`,{timeout:8000},async t=>{
     const {tool,host,session,remote}=await setup(t,kind);const view=ui(tool);await tool.connect(session);await until(()=>host.peers.get(tool.client.id)?.state==='connected');const initial=gain(remote());
-    view.input(.14);await tool.detach();const revision=tool.revision;view.flushRanges();await view.drain();assert.equal(gain(tool.project),initial);assert.equal(tool.revision,revision);
-    view.input(.26);view.flushRanges();await view.drain();assert.equal(gain(tool.project),.26);
+    view.key();view.input(.14);await tool.detach();const revision=tool.revision;view.flushRanges();await view.drain();assert.equal(gain(tool.project),initial);assert.equal(tool.revision,revision);
+    view.key(true);view.input(.24);view.flushRanges();await view.drain();assert.equal(gain(tool.project),initial);assert.equal(tool.revision,revision);assert.equal(view.value(),initial);view.release();
+    view.key();view.input(.26);view.release();view.flushRanges();await view.drain();assert.equal(gain(tool.project),.26);
   });
   test(`${kind}: deferred ordinary edit cannot cross connection authority`,{timeout:8000},async t=>{
     const {tool,host,session,holdWrite,commands,remote}=await setup(t,kind);const view=ui(tool);const gate=holdWrite();let release;view.block(new Promise(r=>release=r));
@@ -101,8 +103,8 @@ for(const kind of ['mixer','piano-roll']) {
 for(const kind of ['mixer','piano-roll']) {
   test(`${kind}: valid coalesced range and sequential edits stay with their original authority`,{timeout:8000},async t=>{
     const {tool,host,session,commands,remote,other}=await setup(t,kind);const view=ui(tool);
-    view.input(.17);view.input(.33);view.flushRanges();await view.drain();assert.equal(gain(tool.project),.33);
+    view.key();view.input(.17);view.key(true);view.input(.33);view.release();view.flushRanges();await view.drain();assert.equal(gain(tool.project),.33);
     await tool.connect(session);await until(()=>host.peers.get(tool.client.id)?.state==='connected');assert.equal(gain((await other.read()).latest.project),.33);
-    view.enqueue(rename('Valid remote edit'));view.input(.48);view.input(.52);view.flushRanges();await view.drain();assert.equal(commands.length,2);assert.equal(remote().name,'Valid remote edit');assert.equal(gain(remote()),.52);assert.deepEqual(view.errors,[]);
+    view.enqueue(rename('Valid remote edit'));view.key();view.input(.48);view.key(true);view.input(.52);view.release();view.flushRanges();await view.drain();assert.equal(commands.length,2);assert.equal(remote().name,'Valid remote edit');assert.equal(gain(remote()),.52);assert.deepEqual(view.errors,[]);
   });
 }
