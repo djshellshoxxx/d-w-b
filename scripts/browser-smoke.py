@@ -21,6 +21,7 @@ from media_loop_checks import check_media_loop_engine
 from bridge_loop_checks import check_bridge_media_loop, expect_bridge_connected
 from bridge_stem_checks import check_bridge_stem_controls
 from bridge_transport_checks import check_bridge_urgent_transport
+from text_authority_probe import check_text_authority_probe
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -3007,6 +3008,7 @@ def run(browser_name):
                 check_live_media_engine(browser, origin)
                 check_media_loop_engine(browser, origin)
                 check_attachment(browser, origin)
+                check_text_authority_probe(browser, origin)
                 check_piano_export(browser, origin)
                 check_tool_startup_gate(browser, origin)
                 check_piano_live_history(browser, origin)
