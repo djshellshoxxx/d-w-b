@@ -110,6 +110,10 @@ def check_text_authority_probe(browser, origin):
     for kind in ('mixer', 'piano-roll'):
         for variant in ('overlap', 'refocus'):
             check_keyboard_boundary_case(browser, origin, kind, source, variant)
+    for kind in ('mixer', 'piano-roll'):
+        for transition in ('attach', 'detach'):
+            for mixed in (False, True):
+                check_pointer_boundary_case(browser, origin, kind, source, transition, mixed)
 
 
 def check_held_range_case(browser, origin, kind, source):
@@ -323,5 +327,127 @@ def check_keyboard_boundary_case(browser, origin, kind, source, variant):
                           'result': result, 'trusted_repeat': True, 'default_prevented': True, 'trusted_input': trusted_input,
                           'portable_project_verified': True, 'fresh_edit_verified': True,
                           'trusted_events': events}), flush=True)
+    finally:
+        context.close()
+
+
+def check_pointer_boundary_case(browser, origin, kind, source, transition, mixed):
+    """R248: diagnostic only; no observed input is not a safety pass."""
+    import hashlib
+    context = browser.new_context(accept_downloads=True, service_workers='block')
+    errors = []
+    try:
+        bridge, tool = context.new_page(), context.new_page()
+        for page in (bridge, tool):
+            page.on('pageerror', lambda error: errors.append(str(error)))
+        bridge.goto(origin + '/bridge/?session=r248', wait_until='domcontentloaded')
+        expect(bridge.locator('#owner-label')).to_have_text('Session owner', timeout=15000)
+        with tool.expect_response(lambda response: response.url == origin + '/src/tools.js') as module:
+            tool.goto(origin + '/' + kind + '/?session=r248', wait_until='domcontentloaded')
+        assert module.value.status == 200 and module.value.body() == source
+        expect(tool.locator('#connection-state')).to_have_text('Standalone', timeout=15000)
+        host, control = bridge.locator('#attack'), tool.locator('#attack')
+        if not host.is_visible():
+            bridge.locator('#advanced > summary').click()
+        expect(host).to_be_visible()
+        expect(control).to_be_visible()
+        host.fill('0.4')
+        host.press('Tab')
+        expect(host).to_have_value('0.4')
+        expect(bridge.locator('#undo')).to_be_enabled(timeout=10000)
+        if transition == 'attach':
+            tool.evaluate(GATE, kind)
+        tool.evaluate("""() => {
+          window.r248Events = [];
+          const el = document.getElementById('attack');
+          for (const type of ['pointerdown','pointermove','pointerup','pointercancel',
+             'gotpointercapture','lostpointercapture','focus','blur','keydown','keyup','input','change'])
+            el.addEventListener(type, e => window.r248Events.push({type, trusted:e.isTrusted,
+              key:e.key || null, canceled:e.defaultPrevented, buttons:e.buttons ?? null,
+              pointerType:e.pointerType || null, phase:document.getElementById('connection-state').textContent,
+              value:Number(el.value)}));
+        }""")
+        tool.locator('#connect').click()
+        if transition == 'attach':
+            tool.wait_for_function('window.r235.entered === true', timeout=10000)
+            expect(tool.locator('#connection-state')).to_have_text('Connecting…')
+        else:
+            expect(tool.locator('#connection-state')).to_have_text('Bridge connected', timeout=15000)
+        control.scroll_into_view_if_needed()
+        box = control.bounding_box()
+        assert box and box['width'] > 20
+        tool.mouse.move(box['x'] + box['width'] * 0.25, box['y'] + box['height'] / 2)
+        try:
+            tool.mouse.down()
+            tool.wait_for_function("window.r248Events.some(e => e.type === 'pointerdown' && e.trusted)", timeout=5000)
+            if transition == 'attach':
+                tool.evaluate('window.r235.release()')
+                expect(tool.locator('#connection-state')).to_have_text('Bridge connected', timeout=15000)
+                baseline = 0.4
+                phase = 'Bridge connected'
+            else:
+                # Ensure the old-project pointer edit is reflected before detaching.
+                expect(host).to_have_value(control.input_value(), timeout=10000)
+                baseline = float(host.input_value())
+                tool.locator('#detach').focus()
+                tool.keyboard.press('Enter')
+                expect(tool.locator('#connection-state')).to_have_text('Standalone', timeout=15000)
+                phase = 'Standalone'
+            before = tool.evaluate('window.r248Events.length')
+            if mixed:
+                control.focus()
+                tool.keyboard.press('ArrowLeft')
+            # Use current geometry: focus or the transition can scroll the page.
+            control.scroll_into_view_if_needed()
+            box = control.bounding_box()
+            assert box and box['width'] > 20
+            before_drag = tool.evaluate('window.r248Events.length')
+            tool.mouse.move(box['x'] + box['width'] * 0.8, box['y'] + box['height'] / 2, steps=4)
+        finally:
+            tool.mouse.up()
+            if transition == 'attach':
+                tool.evaluate('window.r235.release()')
+        events = tool.evaluate('window.r248Events')
+        recent = events[before_drag:]
+        key_inputs = [e['value'] for e in events[before:before_drag] if e['type'] == 'input' and e['trusted'] and e['phase'] == phase]
+        key_target = key_inputs[-1] if key_inputs else baseline
+        reached = any(e['type'] == 'pointermove' and e['trusted'] and e['buttons'] == 1 and
+                      e['phase'] == phase for e in recent)
+        native_input = any(e['type'] == 'input' and e['trusted'] and e['phase'] == phase for e in recent)
+        with tool.expect_download() as info:
+            tool.locator('#save-project').click()
+        observed = float(json.loads(Path(info.value.path()).read_text(encoding='utf-8'))['instrument']['attack'])
+        if transition == 'attach':
+            expect(host).to_have_value(str(observed), timeout=10000)
+        else:
+            expect(host).to_have_value(str(baseline), timeout=10000)
+        changed = abs(observed - baseline) > 1e-8
+        if changed and reached and native_input and abs(observed - key_target) > 1e-8:
+            result = 'unexpected-drag-edit'
+        elif changed:
+            result = 'changed-keyboard-or-ambiguous'
+        elif reached and native_input:
+            result = 'preserved-with-input'
+        else:
+            result = 'inconclusive-no-input'
+        # Positive control after the original pointer is released.
+        control.focus()
+        fresh = '1' if observed != 1 else '0.005'
+        control.press('End' if observed != 1 else 'Home')
+        control.press('Tab')
+        with tool.expect_download() as info:
+            tool.locator('#save-project').click()
+        assert abs(float(json.loads(Path(info.value.path()).read_text(encoding='utf-8'))['instrument']['attack']) - float(fresh)) < 1e-8
+        if transition == 'attach':
+            expect(host).to_have_value(fresh, timeout=10000)
+        else:
+            expect(host).to_have_value(str(baseline), timeout=10000)
+        assert not errors, errors
+        blob = hashlib.sha1(f'blob {len(source)}\0'.encode() + source).hexdigest()
+        print(json.dumps({'R248': 'diagnostic', 'source_blob': blob, 'workspace': kind,
+                          'transition': transition, 'mixed': mixed, 'baseline': baseline,
+                          'observed': observed, 'key_target': key_target, 'result': result, 'held_pointer_reached': reached,
+                          'native_input': native_input, 'portable_project_verified': True,
+                          'fresh_edit_verified': True, 'trusted_events': events}), flush=True)
     finally:
         context.close()
