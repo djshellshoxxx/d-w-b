@@ -110,11 +110,10 @@ def check_text_authority_probe(browser, origin):
 
 
 def check_held_range_case(browser, origin, kind, source):
-    """R239 diagnostic: distinguish trusted continued input from a canceled gesture."""
+    """R242: require trusted continued input and no cross-project mutation."""
     from playwright.sync_api import TimeoutError as PlaywrightTimeout
     import hashlib
     blob = hashlib.sha1(f'blob {len(source)}\0'.encode() + source).hexdigest()
-    assert blob == '2846eb9842853bd756ba063a0a68cfde21ee89b9', 'R239 diagnostic source pin changed'
     context = browser.new_context(accept_downloads=True, service_workers='block')
     errors = []
     try:
@@ -188,6 +187,9 @@ def check_held_range_case(browser, origin, kind, source):
         observed = float(json.loads(Path(info.value.path()).read_text(encoding='utf-8'))['instrument']['attack'])
         host_value = float(host.input_value())
         assert abs(observed - host_value) < 1e-8, (observed, host_value)
+        assert reached, (kind, reason, events)
+        assert abs(observed - 0.4) < 1e-8, ('stale gesture modified Bridge', kind, observed, events)
+        expect(control).to_have_value('0.4')
         # Fresh gesture must still work, even when the held gesture was canceled.
         control.focus()
         control.press('End' if abs(observed - 1) > 1e-8 else 'Home')
@@ -198,9 +200,8 @@ def check_held_range_case(browser, origin, kind, source):
             tool.locator('#save-project').click()
         assert abs(float(json.loads(Path(info.value.path()).read_text(encoding='utf-8'))['instrument']['attack']) - float(fresh)) < 1e-8
         assert not errors, errors
-        result = ('wrong-project-mutation' if abs(observed - 0.4) > 1e-8
-                  else 'continued-input-no-mutation' if reached else 'inconclusive')
-        print(json.dumps({'R239': 'diagnostic-only', 'workspace': kind,
+        result = 'continued-input-no-mutation'
+        print(json.dumps({'R242': 'production', 'source_blob': blob, 'workspace': kind,
                           'continued_input_reached': reached, 'reason': reason,
                           'initial': 0.4, 'observed': observed, 'result': result,
                           'portable_project_verified': True, 'fresh_edit_verified': True,

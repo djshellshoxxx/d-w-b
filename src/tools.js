@@ -177,22 +177,59 @@ function setInput(id, value) {
   else input.value = value;
 }
 
-function queueRange(id, buildCommand) {
+function queueRange(id, buildCommand, readValue) {
   const input = $(id);
+  // A range change event can fire for each repeated keydown. Keep the
+  // gesture's authority until a new focus or explicit new adjustment begins.
+  let gestureAuthority = null;
+  const clearPending = () => {
+    const pending = pendingRanges.get(id);
+    if (pending) clearTimeout(pending.timer);
+    pendingRanges.delete(id);
+  };
+  const restore = () => {
+    const value = readValue();
+    input.value = value;
+    updateRangeReadout(id, value);
+  };
+  const beginGesture = () => {
+    const live = editAuthority();
+    if (gestureAuthority && !sameEditAuthority(gestureAuthority, live)) {
+      clearPending();
+      restore();
+      syncUnloadGuard();
+    }
+    gestureAuthority = live;
+  };
+  const rejectStale = () => {
+    clearPending();
+    restore();
+    feedback('Project ownership changed or is unavailable. Retry the edit in the current workspace.', true);
+    syncUnloadGuard();
+  };
+  const valid = authority => ['standalone', 'connected'].includes(authority.mode) && sameEditAuthority(authority, editAuthority());
   const flush = () => {
     const pending = pendingRanges.get(id);
     if (!pending) return;
-    clearTimeout(pending.timer);
-    pendingRanges.delete(id);
+    if (!valid(pending.authority)) { rejectStale(); return; }
+    clearPending();
     enqueue(buildCommand(pending.value), undefined, pending.authority);
   };
+  input.addEventListener('focus', beginGesture);
+  input.addEventListener('pointerdown', event => {
+    if (event.button === 0 && event.isPrimary !== false) beginGesture();
+  });
+  input.addEventListener('keydown', event => {
+    if (!event.repeat && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) beginGesture();
+  });
   input.addEventListener('input', () => {
+    const authority = gestureAuthority ??= editAuthority();
+    if (!valid(authority)) { rejectStale(); return; }
     const value = Number(input.value);
-    const authority = editAuthority();
     const pending = pendingRanges.get(id);
     if (pending && sameEditAuthority(pending.authority, authority)) pending.value = value;
     else {
-      if (pending) clearTimeout(pending.timer);
+      clearPending();
       pendingRanges.set(id, { value, authority, timer: setTimeout(flush, 45), flush });
     }
     updateRangeReadout(id, value);
@@ -472,11 +509,11 @@ async function renderWaveforms() {
 
 function bindMixer() {
   for (const id of ['keys', 'drums']) {
-    queueRange(`${id}-gain`, gain => ({ type: 'track.set', id, values: { gain } }));
-    queueRange(`${id}-pan`, pan => ({ type: 'track.set', id, values: { pan } }));
+    queueRange(`${id}-gain`, gain => ({ type: 'track.set', id, values: { gain } }), () => controller.project.tracks.find(track => track.id === id).gain);
+    queueRange(`${id}-pan`, pan => ({ type: 'track.set', id, values: { pan } }), () => controller.project.tracks.find(track => track.id === id).pan);
     for (const field of ['mute', 'solo']) $(`${id}-${field}`).addEventListener('click', () => enqueue(() => ({ type: 'track.set', id, values: { [field]: !controller.project.tracks.find(track => track.id === id)[field] } })));
   }
-  queueRange('master-gain', gain => ({ type: 'master.set', values: { gain } }));
+  queueRange('master-gain', gain => ({ type: 'master.set', values: { gain } }), () => controller.project.master.gain);
   $('layout-vertical').addEventListener('click', () => setMixerLayout('vertical'));
   $('layout-horizontal').addEventListener('click', () => setMixerLayout('horizontal'));
   setMixerLayout(mixerLayout);
@@ -559,7 +596,7 @@ for (const [id, current, command] of [
 for (const field of ['loop', 'metronome']) $(field).addEventListener('change', event => enqueue({ type: 'transport.set', values: { [field]: event.target.checked } }));
 for (const action of ['play', 'pause', 'stop', 'panic']) $(action).addEventListener('click', () => run(() => controller[action]()));
 $('waveform').addEventListener('change', event => enqueue({ type: 'instrument.set', values: { waveform: event.target.value } }));
-for (const field of ['attack', 'release', 'cutoff']) queueRange(field, value => ({ type: 'instrument.set', values: { [field]: value } }));
+for (const field of ['attack', 'release', 'cutoff']) queueRange(field, value => ({ type: 'instrument.set', values: { [field]: value } }), () => controller.project.instrument[field]);
 $('audition').addEventListener('click', () => run(() => controller.preview(60)));
 $('save-project').addEventListener('click', () => run(async () => { flushRanges(); await commandChain; await controller.save(); }, 'Project downloaded.'));
 $('load-project').addEventListener('click', () => $('project-file').click());
