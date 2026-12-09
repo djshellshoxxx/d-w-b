@@ -128,6 +128,12 @@ def check_held_range_case(browser, origin, kind, source):
         assert module.value.status == 200 and module.value.body() == source
         expect(tool.locator('#connection-state')).to_have_text('Standalone', timeout=15000)
         host, control = bridge.locator('#attack'), tool.locator('#attack')
+        # Bridge's shared instrument is inside a collapsed Advanced control panel.
+        # Use the real UI disclosure; do not force interaction with a hidden input.
+        if not host.is_visible():
+            bridge.locator('#advanced > summary').click()
+        expect(host).to_be_visible()
+        expect(control).to_be_visible()
         host.fill('0.4')
         host.press('Tab')
         expect(bridge.locator('#undo')).to_be_enabled(timeout=10000)
