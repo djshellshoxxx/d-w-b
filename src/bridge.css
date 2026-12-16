@@ -25,11 +25,11 @@ body.rack-page { font: 500 14px/1.4 "Arial Narrow", "Roboto Condensed", "Helveti
 .dwb-app[data-readonly="1"] .dwb-bar__owner { color: #ffcf6a; }
 
 /* ---------------------------------------------------------------- status tray (service lamp strip) */
-.dwb-tray-host { position: relative; flex: 0 0 auto; z-index: 40; }
+.dwb-tray-host { position: relative; flex: 0 0 auto; z-index: 40; max-width: 100%; }
 .dwb-tray { background: #101113; border-bottom: 1px solid rgba(255,255,255,.14); font: 700 13px/1.3 "Arial Narrow", Arial, sans-serif; color: #e8e4da; }
 .dwb-tray[hidden] { display: none; }
-.dwb-tray__bar { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 2px max(10px, env(safe-area-inset-right)) 2px max(10px, env(safe-area-inset-left)); box-sizing: border-box; }
-.dwb-tray__line { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; letter-spacing: .02em; }
+.dwb-tray__bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-height: 40px; padding: 2px max(10px, env(safe-area-inset-right)) 2px max(10px, env(safe-area-inset-left)); box-sizing: border-box; }
+.dwb-tray__line { flex: 1 1 140px; min-width: 0; overflow-wrap: anywhere; letter-spacing: .02em; }
 .dwb-tray__count { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; color: #9a968b; }
 .dwb-tray__lamp { flex: 0 0 auto; width: 12px; height: 12px; border-radius: 50%; border: 1px solid rgba(0,0,0,.6); background: #2a2c30; }
 .dwb-tray__lamp[data-level="info"] { background: #6dd3ff; box-shadow: 0 0 8px #6dd3ff; }

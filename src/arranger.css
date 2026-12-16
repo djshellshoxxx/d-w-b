@@ -20,7 +20,7 @@
   --arr-ink: #170a0b; --arr-line: rgba(255, 176, 46, .22); --arr-line-minor: rgba(255, 176, 46, .07);
   --arr-pad: 10px; --arr-head: 260px;
 }
-.tool-shell.ed-song .panel.arr-deck { background: var(--ed-faceplate); padding: var(--dwb-tool-pad-y) var(--ed-pad) calc(var(--dwb-tool-pad-y) + 4px); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--ed-gap); align-content: start; }
+.tool-shell.ed-song .panel.arr-deck { background: var(--ed-faceplate); padding: var(--dwb-tool-pad-y) var(--ed-pad) calc(var(--dwb-tool-pad-y) + 4px); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--ed-gap); align-content: stretch; grid-template-rows: minmax(0, 1fr) auto; }
 .tool-shell.ed-song .panel.arr-deck > * { grid-column: 1 / -1; }
 .tool-shell.ed-song .tool-heading h1 { color: var(--ed-title); }
 
@@ -50,7 +50,7 @@
   box-shadow: inset 0 3px 8px rgba(0, 0, 0, .9), 0 1px 0 rgba(255, 255, 255, .14);
 }
 .editor-shell .arr-ruler-scale span { position: absolute; top: 0; bottom: 0; padding-left: 5px; border-left: 1px solid rgba(255, 176, 46, .55); color: var(--dwb-tool-lcd-ink); font: 700 11px/28px var(--dwb-tool-mono); letter-spacing: .02em; white-space: nowrap; }
-#arr-lanes { display: grid; gap: 10px; min-width: 0; counter-reset: arr-lane; }
+#arr-lanes { display: grid; flex: 1 1 auto; grid-auto-rows: minmax(min-content, 1fr); gap: 10px; min-width: 0; counter-reset: arr-lane; }
 #arr-lanes:empty { min-height: clamp(110px, 24dvh, 340px); place-items: center; border: 1px solid #000; border-radius: 3px; background: linear-gradient(180deg, #0b0607, #160c0e); box-shadow: inset 0 3px 8px rgba(0, 0, 0, .9); }
 #arr-lanes:empty::before { content: "NO CLIPS LOADED"; color: var(--ed-glass-dim); font: 700 13px/1.2 var(--dwb-tool-mono); letter-spacing: .18em; }
 
@@ -131,14 +131,18 @@
   .editor-shell .arr-transport #arr-export { grid-column: span 4; }
   .editor-shell .arr-transport #arr-save { grid-column: 1 / -1; }
 }
+@media (min-width: 640px) and (max-width: 1099px) {
+  .editor-shell .arr-side { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-areas: "files view" "history view" "info view"; }
+  .editor-shell .arr-files { grid-area: files; } .editor-shell .arr-history { grid-area: history; } .editor-shell .arr-side > #arr-info { grid-area: info; } .editor-shell .arr-view-group { grid-area: view; }
+}
 @media (min-width: 700px) {
-  .arr-lane { grid-template-columns: var(--arr-head) minmax(0, 1fr); grid-template-areas: "title track" "mix track" "edit edit"; }
+  .arr-lane { grid-template-columns: var(--arr-head) minmax(0, 1fr); grid-template-rows: auto 1fr auto; grid-template-areas: "title track" "mix track" "edit edit"; }
   .arr-lane > .arr-track { height: auto; min-height: 96px; }
   .editor-shell .arr-ruler { grid-template-columns: var(--arr-head) minmax(0, 1fr); }
   .editor-shell .arr-ruler-label { display: block; }
 }
 @media (min-width: 1100px) {
-  .editor-shell .arr-controls { grid-template-columns: clamp(290px, 23vw, 400px) minmax(0, 1fr); align-items: stretch; }
+  .editor-shell .arr-controls { grid-template-columns: clamp(290px, 23vw, 400px) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); align-items: stretch; }
   .editor-shell .arr-side { grid-template-columns: minmax(0, 1fr); }
   .tool-shell.ed-song { --arr-head: clamp(250px, 21vw, 340px); }
   .editor-shell .arr-transport .editor-row { grid-template-columns: repeat(12, minmax(0, 1fr)); }
@@ -147,7 +151,7 @@
   .editor-shell .arr-transport #arr-export { grid-column: span 3; }
   .editor-shell .arr-transport #arr-save { grid-column: span 3; }
 }
-@media (min-width: 768px) and (min-height: 640px) {
+@media (min-width: 1100px) and (min-height: 760px) {
   .editor-shell .arr-transport { position: sticky; bottom: 8px; z-index: 5; background: linear-gradient(rgba(0, 0, 0, .3), rgba(0, 0, 0, .3)), #2b1519; box-shadow: inset 0 2px 6px rgba(0, 0, 0, .55), 0 -6px 14px rgba(0, 0, 0, .55), 0 1px 0 rgba(255, 255, 255, .08); }
 }
 @media (min-width: 1920px) { .tool-shell.ed-song { --arr-pad: 14px; } .arr-track { height: clamp(110px, 13dvh, 200px); } }
