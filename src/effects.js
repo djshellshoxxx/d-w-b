@@ -25,6 +25,11 @@ let loadMessage = 'Layout ready. Load a WAV and render the built-in effect chain
 let storageFailed = false;
 const history = [];
 let layoutGeneration = 0;
+// Rack link (close-up / session pages only, see "rack link" at the end of this file). While `active`, the layout shown
+// is the rack's own effect devices: edits become rack commands, nothing is read from or written to local storage.
+const rack = { active: false, client: null, layoutFromRack: null, pending: new Map(), timers: new Map(), dragging: null };
+const RACK_DEBOUNCE_MS = 160;
+const RACK_HOLD_MS = 4000;
 try {
   const saved = localStorage.getItem(STORAGE_KEY);
   if (saved) { state = validateLayout(JSON.parse(saved)); loadMessage = 'Your standalone rack layout has been restored. Plugin hosts remain planned.'; }
@@ -39,6 +44,7 @@ function notify(message, error = false) {
 }
 
 function save() {
+  if (rack.active) return;
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     storageFailed = false;
@@ -51,6 +57,7 @@ function save() {
 }
 
 function commit(change, message, focusId, focusAction) {
+  if (rack.active) { notify('The rack owns placement and routing. Change them in the rack; this close-up edits settings and bypass.'); return; }
   layoutGeneration++;
   history.push(clone(state));
   if (history.length > 30) history.shift();
@@ -184,9 +191,10 @@ function render(focusId, focusAction) {
   $('connection-panel').hidden = state.view !== 'connections';
   $('front-view').setAttribute('aria-pressed', state.view === 'front');
   $('connections-view').setAttribute('aria-pressed', state.view === 'connections');
-  $('undo').disabled = !history.length;
-  $('add-device').disabled = state.devices.length >= MAX_DEVICES;
+  $('undo').disabled = !history.length || rack.active;
+  $('add-device').disabled = state.devices.length >= MAX_DEVICES || rack.active;
   renderConnections();
+  decorateRack();
   if (focusId) {
     const row = [...$('device-rack').children].find(element => element.dataset.id === focusId);
     const button = row?.querySelector(`[data-action="${focusAction || 'bypass'}"]:not(:disabled)`);
@@ -263,9 +271,18 @@ $('device-rack').addEventListener('click', event => {
     }, `${name} removed. The simple render chain closes around it; Undo restores it.`, focusId, 'bypass');
     if (!focusId) $('add-device').focus();
   }
-  else if (action === 'bypass') commit(() => { device.bypassed = !device.bypassed; }, `${name} ${device.bypassed ? 'enabled' : 'bypassed'} in the render chain.`, device.id, 'bypass');
-  else if (action === 'collapse') commit(() => { device.collapsed = !device.collapsed; }, `${name} panel ${device.collapsed ? 'expanded' : 'collapsed'}.`, device.id, 'collapse');
-  else if (action === 'expand') commit(() => { device.expanded = !device.expanded; }, `${name} display size changed.`, device.id, 'expand');
+  else if (action === 'bypass') {
+    if (rack.active) rackBypass(device, name);
+    else commit(() => { device.bypassed = !device.bypassed; }, `${name} ${device.bypassed ? 'enabled' : 'bypassed'} in the render chain.`, device.id, 'bypass');
+  }
+  else if (action === 'collapse') {
+    if (rack.active) rackLocalView(device, 'collapsed', 'collapse', `${name} panel ${device.collapsed ? 'expanded' : 'collapsed'} here.`);
+    else commit(() => { device.collapsed = !device.collapsed; }, `${name} panel ${device.collapsed ? 'expanded' : 'collapsed'}.`, device.id, 'collapse');
+  }
+  else if (action === 'expand') {
+    if (rack.active) rackLocalView(device, 'expanded', 'expand', `${name} display size changed here.`);
+    else commit(() => { device.expanded = !device.expanded; }, `${name} display size changed.`, device.id, 'expand');
+  }
   else if (action === 'route') {
     setView('connections');
     const routeRow = [...$('connection-list').children].find(element => element.dataset.routeId === device.id);
@@ -278,6 +295,10 @@ $('device-rack').addEventListener('click', event => {
 $('device-rack').addEventListener('pointerdown', event => {
   if (event.target.closest('input[data-parameter]')) layoutGeneration++;
 });
+
+// Which knob is under the pointer, so a rack update never moves it mid-gesture (rack link only reads this).
+$('device-rack').addEventListener('pointerdown', event => { rack.dragging = event.target.closest('input[data-parameter]'); });
+for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, () => { rack.dragging = null; });
 
 // Hardware gesture on the overlay slider: vertical drag, Shift = fine, double-click = factory value.
 bindKnobDrag($('device-rack'), 'input[data-parameter]', {
@@ -312,6 +333,10 @@ $('device-rack').addEventListener('change', event => {
   const key = input.dataset.parameter;
   const next = Number(input.value);
   const definition = TYPES[device.kind].parameters[key];
+  if (rack.active) {
+    if (Number.isFinite(next) && next >= definition.min && next <= definition.max) rackSchedule(device, key, next);
+    return;
+  }
   if (!Number.isFinite(next) || next < definition.min || next > definition.max || next === device.params[key]) return;
   const inputId = input.id;
   commit(() => { device.params[key] = next; }, `${deviceName(device.id)} ${definition.label}: ${valueLabel(next, definition)}. Render again to hear changes.`);
@@ -335,7 +360,7 @@ $('connection-list').addEventListener('change', event => {
 let draggingId = null;
 $('device-rack').addEventListener('dragstart', event => {
   const grip = event.target.closest('.rack-grip');
-  if (!grip) { event.preventDefault(); return; }
+  if (!grip || rack.active) { event.preventDefault(); return; }
   const row = grip.closest('[data-id]'); draggingId = row.dataset.id;
   event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', draggingId);
   row.classList.add('is-dragging');
@@ -420,3 +445,166 @@ bindWorkspaceLink($('effects-link'), 'effects', session, message => notify(messa
 render();
 notify(loadMessage, storageFailed);
 $('save-indicator').textContent = storageFailed ? 'Local layout unavailable' : 'Standalone local layout';
+
+// ---------------------------------------------------------------- rack link
+// A page opened with an explicit ?session= (the rack's close-up is ?embed=1&session=...) says hello on the session's
+// rack channel (src/rack/sync-client.js). While the owner page answers, the devices shown are the rack's own Contour,
+// Press and Drift units in the rack's signal order: knob and bypass edits are rack commands that the owner runs through
+// its dispatcher (one rack history: undo them in the rack), and the rack's changes (knobs, undo, other pages) show here.
+// Placement, order, routing, presets and the local layout belong to the rack or to standalone mode and are left alone.
+// Nothing answering means nothing below runs and this is the standalone page, unchanged. The sync client is imported
+// lazily so a standalone page loads no rack code.
+function rackDeviceRow(id) { return [...$('device-rack').children].find(element => element.dataset.id === id); }
+
+function rackKeyHeld(device, key) {
+  return rack.pending.has(`${device.id}:${key}`) || rack.dragging === rackDeviceRow(device.id)?.querySelector(`input[data-parameter="${key}"]`);
+}
+
+// Draw one parameter of one device from `state` without touching the rest of the row (focus and drags survive).
+function paintParam(device, key) {
+  const row = rackDeviceRow(device.id);
+  const input = row?.querySelector(`input[data-parameter="${key}"]`);
+  const definition = TYPES[device.kind]?.parameters?.[key];
+  if (!input || !definition) return;
+  const value = device.params[key];
+  const wrap = input.closest('.parameter');
+  input.value = String(value);
+  wrap.querySelector('output').textContent = valueLabel(value, definition);
+  setKnobVars(wrap.querySelector('.knob'), value, definition);
+  row.querySelector('.screen-plot').innerHTML = plotMarkup(device);
+  updateLadder(row, device);
+}
+
+function decorateRack() {
+  if (!rack.active) return;
+  const live = rack.client?.status === 'connected';
+  for (const button of $('device-rack').querySelectorAll('[data-action="up"],[data-action="down"],[data-action="remove"]')) button.disabled = true;
+  for (const grip of $('device-rack').querySelectorAll('.rack-grip')) grip.draggable = false;
+  for (const control of $('device-rack').querySelectorAll('input[data-parameter],[data-action="bypass"]')) control.disabled = !live;
+  for (const select of $('connection-list').querySelectorAll('select')) select.disabled = true;
+  for (const label of $('device-rack').querySelectorAll('.device-footnote > span:nth-child(2)')) label.textContent = 'RACK DEVICE';
+}
+
+function updateRackLink() {
+  if (!rack.active) return;
+  const live = rack.client?.status === 'connected';
+  document.body.dataset.rackLink = live ? 'connected' : 'lost';
+  $('mode-text').textContent = live ? 'Linked to the rack · live settings' : 'Rack not answering';
+  $('link-state').textContent = live ? 'ATTACHED' : 'NOT ANSWERING';
+  $('link-detail').textContent = live ? `Rack session ${session} · revision ${rack.client.revision}` : 'Showing the last known settings';
+  $('link-note').textContent = live
+    ? 'Knobs and bypass here change the rack\'s own Contour, Press and Drift units and can be undone in the rack. Placement and routing are edited in the rack.'
+    : 'Editing is paused until the rack answers again.';
+  $('save-indicator').textContent = 'Linked to the rack · nothing is saved on this page';
+  $('rack-open').disabled = true;
+  decorateRack();
+}
+
+const rackStructure = layout => JSON.stringify([layout.chain, layout.devices.map(device => [device.id, device.kind, device.bypassed])]);
+const rackSignature = layout => JSON.stringify([layout.chain, layout.devices.map(device => [device.id, device.kind, device.bypassed, device.params])]);
+
+function applyRackState() {
+  if (!rack.client?.state) return;
+  const layout = rack.layoutFromRack(rack.client.state);
+  const first = !rack.active;
+  const previous = state;
+  const structureChanged = first || rackStructure(layout) !== rackStructure(previous);
+  const changed = first || rackSignature(layout) !== rackSignature(previous);
+  for (const device of layout.devices) {
+    const old = first ? null : previous.devices.find(item => item.id === device.id);
+    if (old) { device.collapsed = old.collapsed; device.expanded = old.expanded; }
+  }
+  layout.view = first ? 'front' : previous.view;
+  // A value the user sent is held until the rack shows it (or four seconds pass): the echo of an older step must not jerk the knob back.
+  const now = performance.now();
+  for (const [key, entry] of rack.pending) {
+    const device = layout.devices.find(item => item.id === entry.id);
+    if (!device || device.params[entry.key] === entry.value || (entry.sent && now > entry.until)) rack.pending.delete(key);
+  }
+  layoutGeneration++;
+  if (first) history.length = 0;
+  rack.active = true;
+  state = layout;
+  if (changed) invalidateAudio();
+  if (structureChanged) {
+    const active = document.activeElement;
+    const row = active?.closest?.('#device-rack [data-id]');
+    const action = active?.dataset?.action;
+    render(row && action ? row.dataset.id : undefined, action);
+    if (active?.id && !(row && action)) document.getElementById(active.id)?.focus({ preventScroll: true });
+  } else {
+    for (const device of state.devices) {
+      for (const key of Object.keys(TYPES[device.kind].parameters)) {
+        const input = rackDeviceRow(device.id)?.querySelector(`input[data-parameter="${key}"]`);
+        if (input && Number(input.value) !== device.params[key] && !rackKeyHeld(device, key)) paintParam(device, key);
+      }
+    }
+  }
+  updateRackLink();
+  if (first) notify(`Linked to the rack (session ${session}): showing its ${state.devices.length} effect device(s). Settings and bypass you change here are rack edits; undo them in the rack.`);
+}
+
+function onRackStatus() {
+  if (!rack.active) return;
+  updateRackLink();
+  if (rack.client.status === 'lost') notify('The rack stopped answering. Showing its last known settings; editing is paused until it answers again.', true);
+  else if (rack.client.status === 'connected') notify('The rack is answering again.');
+}
+
+function rackSchedule(device, key, value) {
+  const id = `${device.id}:${key}`;
+  rack.pending.set(id, { id: device.id, key, value, sent: false, until: 0 });
+  clearTimeout(rack.timers.get(id));
+  rack.timers.set(id, setTimeout(() => rackFlush(id), RACK_DEBOUNCE_MS));
+}
+
+// One command per gesture: a drag changes once on release; key repeat and fast steps merge into the last value, so the
+// rack records one undo step instead of one per step (the owner does not coalesce remote commands).
+async function rackFlush(id) {
+  clearTimeout(rack.timers.get(id));
+  rack.timers.delete(id);
+  const entry = rack.pending.get(id);
+  if (!entry) return;
+  const device = state.devices.find(item => item.id === entry.id);
+  if (!device || device.params[entry.key] === entry.value) { rack.pending.delete(id); return; }
+  entry.sent = true;
+  entry.until = performance.now() + RACK_HOLD_MS;
+  const definition = TYPES[device.kind].parameters[entry.key];
+  const result = await rack.client.setParam(entry.id, entry.key, entry.value);
+  if (rack.pending.get(id) !== entry) return;
+  if (result.ok) { notify(`${deviceName(device.id)} ${definition.label}: ${valueLabel(entry.value, definition)}. Applied to the rack; undo it there.`); return; }
+  rack.pending.delete(id);
+  notify(`${deviceName(device.id)} ${definition.label} was not changed: ${result.error}`, true);
+  const current = state.devices.find(item => item.id === entry.id);
+  if (current) paintParam(current, entry.key);
+}
+
+async function rackBypass(device, name) {
+  const next = !device.bypassed;
+  const result = await rack.client.bypass(device.id, next);
+  notify(result.ok ? `${name} ${next ? 'bypassed' : 'enabled'} in the rack. Undo it there.` : `${name} was not changed: ${result.error}`, !result.ok);
+}
+
+function rackLocalView(device, field, action, message) {
+  device[field] = !device[field];
+  render(device.id, action);
+  notify(message);
+}
+
+function flushRackPending() {
+  for (const id of [...rack.timers.keys()]) rackFlush(id);
+}
+
+async function linkRack() {
+  let module;
+  try { module = await import('./rack/sync-client.js'); } catch { return; }
+  const client = new module.RackSyncClient({ session, kind: 'effects' });
+  rack.client = client;
+  rack.layoutFromRack = module.layoutFromRack;
+  client.addEventListener('state', applyRackState);
+  client.addEventListener('status', onRackStatus);
+  if (!client.start()) return;
+  window.addEventListener('pagehide', () => { flushRackPending(); client.stop(); });
+}
+
+if (new URLSearchParams(location.search).has('session') && session === querySession && typeof BroadcastChannel === 'function') linkRack();

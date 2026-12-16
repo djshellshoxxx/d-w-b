@@ -8,7 +8,7 @@
   <header class="topbar">
     <a class="brand" id="bridge-link" href="../bridge/" target="_blank" rel="noopener"><span class="brand-mark" aria-hidden="true">dæ</span><span>dæwæb<small>DAW WEB</small></span></a>
     <nav aria-label="Workspace"><a id="bridge-nav" href="../bridge/" target="_blank" rel="noopener">Bridge ↗</a><a id="mixer-link" href="../mixer/" target="_blank" rel="noopener">Mixer ↗</a><a id="effects-link" class="nav-active" href="./">Effects rack</a></nav>
-    <span class="mode-label"><span class="status-dot" aria-hidden="true"></span> Standalone · offline effects</span>
+    <span class="mode-label"><span class="status-dot" aria-hidden="true"></span> <span id="mode-text">Standalone · offline effects</span></span>
   </header>
   <main id="effects-main">
     <section class="effects-title"><div><p class="eyebrow">dæwæb modular studio</p><h1>Effects rack<span>.</span></h1><p class="muted">Arrange the equipment. Follow the connections.</p></div><p class="preview-disclosure">Local WAV processing.<br><strong>Plugin hosting remains planned.</strong></p></section>
@@ -48,7 +48,7 @@
       <aside class="rack-notes" aria-label="Rack controls guide">
         <section class="side-unit"><span class="device-number">WORKSPACE</span><h2>Placement &amp; signal</h2><p>Drag a device header to move it, or use its up/down buttons. Its routes stay attached.</p><p>Use <strong>Connections</strong> to change the signal order. Removing a device closes the gap in this simple chain.</p><p>Undo restores the last layout or control change.</p></section>
         <section class="side-unit"><h2>Rack preset</h2><p>Save device settings, panel positions, and signal routing as one portable file.</p><button id="rack-save" type="button">Save rack preset</button><label class="field">Open rack preset<input id="rack-open" type="file" accept=".daewaeb-fx,application/json"></label></section>
-        <section class="side-unit connection-status"><span class="device-number">BRIDGE LINK</span><div class="mini-screen"><span class="screen-heading">CONNECTION</span><strong>NOT ATTACHED</strong><span>Standalone offline effects</span></div><p>This page has its own saved layout. Bridge audio and project state are unchanged.</p></section>
+        <section class="side-unit connection-status"><span class="device-number">BRIDGE LINK</span><div class="mini-screen"><span class="screen-heading">CONNECTION</span><strong id="link-state">NOT ATTACHED</strong><span id="link-detail">Standalone offline effects</span></div><p id="link-note">This page has its own saved layout. Bridge audio and project state are unchanged.</p></section>
         <section class="side-unit"><span class="device-number">PLUGIN DISPLAYS</span><h2>Rack-mounted CRTs</h2><p>WebCLAP and WAM 2 slots reserve a live display area for the plugin's interface.</p><p>The bezel surrounds the controls; the plugin display stays flat, readable and expandable.</p></section>
         <section class="side-unit"><span class="device-number">KNOBS</span><h2>Turn, nudge, reset</h2><p>Drag a knob up or down. Hold Shift for fine steps. Arrow keys, Page Up/Down, Home and End also work. Double-click a knob to reset it.</p></section>
       </aside>
