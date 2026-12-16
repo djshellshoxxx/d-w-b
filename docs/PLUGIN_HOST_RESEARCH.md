@@ -317,7 +317,7 @@ Verified (all numbers from `scripts/plugin-qa.py`, `tests/plugin-*.test.js`, `np
 | timestamped automation | Clack gain, daewaeb Invert, Burns lowpass change at the stamped sample (offset 0 samples; at quantum 128/256/1024/4096) |
 | latency | Signalsmith limiter 882 samples, crunch 32, all others 0; Burns hint (128) ignored |
 | lifecycle | 20x load/dispose per plugin: 0 retained nodes, heap growth under 0.05 MiB (realtime context) |
-| failure model | flipped byte, truncation, corrupt header, hung fetch, unknown id, unsupported entry, bad state: always a placeholder, rack keeps passing audio, saved blob returned unchanged, retry works, 800 ms timeout gives a placeholder after 801 ms |
+| failure model (S9, 26/26) | flipped byte, truncation, corrupt header (WCLAP) and a tampered WAM script: all `hash-mismatch`, never executed; hung fetch (`timeout` placeholder after 801 ms for an 800 ms limit); unknown id; unsupported entry; saved-build hash differing from the bundled one. Each gives a placeholder, the rack keeps passing audio (max diff 0 vs unplugged), the saved blob comes back unchanged, `retry()` returns a working instance once the asset is fixed, `AbortSignal` gives `AbortError`, nothing leaks. Bad-state blobs are covered by the node tests |
 
 Findings that changed the code:
 1. Offline contexts deliver main-thread messages late: added `instance.sync()` and the `suspend(0)` recipe. Firefox has no `OfflineAudioContext.suspend()`; there the QA posts before `startRendering()` (best effort) and still measured offset 0.

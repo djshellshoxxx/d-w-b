@@ -174,7 +174,20 @@
 }
 #tool-app .mixer-workspace:not(.horizontal) .channel-strip > * { grid-column: 1 / -1; min-width: 0; margin: 0; }
 #tool-app .mixer-workspace:not(.horizontal) .channel-strip > .channel-heading { text-align: center; }
-#tool-app .mixer-workspace:not(.horizontal) .master-strip { position: sticky; left: var(--dwb-tool-gap); z-index: 3; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .2), 6px 0 14px rgba(0, 0, 0, .55), 0 3px 8px rgba(0, 0, 0, .7); }
+#tool-app .mixer-workspace:not(.horizontal) .master-strip { position: sticky; left: var(--dwb-tool-gap); z-index: 3; scroll-snap-align: none; }
+/* Phones and narrow windows: strips scroll sideways with snap, the master strip stays pinned at the left edge. */
+@media (max-width: 760px) {
+  #tool-app .mixer-workspace:not(.horizontal) .mixer-channels { scroll-snap-type: x mandatory; scroll-padding-inline-start: calc(128px + 6px + var(--dwb-tool-gap)); }
+  #tool-app .mixer-workspace:not(.horizontal) .master-strip { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .2), 8px 0 14px rgba(0, 0, 0, .6), 0 3px 8px rgba(0, 0, 0, .7); }
+}
+/* Below 1700px the voice module and notes sit under the console so it spans the whole width; wider screens keep them beside it. */
+@media (max-width: 1699px) {
+  #tool-app .tool-body { grid-template-columns: minmax(0, 1fr); }
+  #tool-app .tool-sidebar { grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); align-items: stretch; }
+}
+@container (max-width: 160px) {
+  #tool-app .channel-kicker { gap: 4px; font-size: 9px; letter-spacing: .08em; }
+}
 @container (min-width: 300px) {
   #tool-app .mixer-workspace:not(.horizontal) .channel-strip > .channel-heading { grid-row: 1; }
   #tool-app .mixer-workspace:not(.horizontal) .channel-strip > .fader-area { grid-column: 1; grid-row: 2 / 7; }
