@@ -332,6 +332,69 @@ async ({ liveEnabled }) => {
     }
   }
 
+  // ---- S9: patchbay, device -> patchbay -> device (real descriptors, real validation) ---------------------------
+  {
+    const S = 'S9 patchbay: device -> patchbay -> device';
+    const core = await import('/src/rack/core/rack-state.js');
+    const patchGraph = await import('/src/rack/core/patch-graph.js');
+    const deps = await audio.loadCoreDeps();
+    check(S, 'rack-core validators are loaded (the runtime validates the rack for real)', deps.authoritative === true);
+    // The device under test is a real `synth` unit; only its audio adapter is swapped for an oscillator (no MIDI key needed).
+    const qaLeft = (context, device) => {
+      const osc = context.createOscillator(); osc.frequency.value = 440; osc.start(0);
+      const level = context.createGain(); level.gain.value = AMP;
+      const merge = context.createChannelMerger(2);
+      const out = context.createGain();
+      out.channelCount = 2; out.channelCountMode = 'explicit'; out.channelInterpretation = 'speakers';
+      osc.connect(level); level.connect(merge, 0, 0); merge.connect(out);
+      return { inputs: {}, outputs: { out }, params: {}, dispose() { try { osc.stop(); } catch {} out.disconnect(); } };
+    };
+    const build = (cables, { bypassBay = false } = {}) => {
+      const one = id => ({ id, kind: id === 'synth' ? 'synth' : id === 'bay' ? 'patchbay' : 'monitor', name: id, bypassed: id === 'bay' && bypassBay, collapsed: false, params: id === 'mon' ? { level: 0.8 } : {} });
+      return core.validateRack({ version: 1, cabinets: [{ id: 'one', slots: ['synth', 'bay', 'mon'] }], devices: ['synth', 'bay', 'mon'].map(one), cables, view: 'front', selection: [] });
+    };
+    const wire = (id, from, fp, to, tp) => ({ id, from: { device: from, port: fp }, to: { device: to, port: tp } });
+    const play = async (rack, source, seconds = 0.6) => {
+      const context = new OfflineAudioContext(2, Math.ceil(seconds * SR), SR);
+      const registry = createDefaultRegistry();
+      registry.register('synth', source);
+      const runtime = new RackRuntime({ context, registry, deps });
+      const report = runtime.apply(rack);
+      const buffer = await context.startRendering();
+      runtime.flush();
+      runtime.dispose();
+      return { buffer, report };
+    };
+    const feed = wire('c1', 'synth', 'out', 'bay', 'in-05');
+    const take = wire('c2', 'bay', 'out-05', 'mon', 'in');
+    const lonely = wire('c0', 'synth', 'out', 'mon', 'in');
+    const base = await play(build([lonely]), qaOsc);
+    const direct440 = rms(base.buffer, 0.1, 0.5);
+    near(S, 'direct synth -> monitor rms (reference)', direct440, EXPECT_DIRECT, EXPECT_DIRECT * 0.005);
+    // legality is the real patch-graph rule: stereo jack in, stereo jack out, no dual-mono flag
+    const probe = core.createDefaultRack();
+    const legal = patchGraph.canConnect(probe, { device: 'synth', port: 'out' }, { device: 'monitor', port: 'in' });
+    check(S, 'real rule: a stereo output may feed stereo jacks (control)', legal.ok && legal.dualMono === false, legal);
+    const through = await play(build([feed, take]), qaOsc);
+    check(S, 'the rack with the patchbay validated and every cable resolved', through.report.unresolved.length === 0 && through.report.errors.length === 0 && through.report.audioCables === 2, through.report);
+    check(S, 'the patchbay runs on its own adapter', through.report.adapters.bay === 'patchbay', through.report.adapters);
+    near(S, 'through the patchbay (in-05 -> out-05): level equals direct', rms(through.buffer, 0.1, 0.5), direct440, direct440 * 0.005);
+    near(S, 'through the patchbay: 440 Hz bin vs rms (no distortion)', goertzel(through.buffer, 440, 0.1, 0.5) / Math.SQRT2 / rms(through.buffer, 0.1, 0.5), 1, 0.01);
+    check(S, 'through the patchbay: finite samples', allFinite(through.buffer));
+    const cut = await play(build([feed]), qaOsc);
+    check(S, 'nothing leaves the patchbay without an output cable (silent)', peak(cut.buffer, 0.1, 0.5) < 10 ** (-90 / 20), peak(cut.buffer, 0.1, 0.5));
+    const other = await play(build([feed, wire('c2', 'bay', 'out-06', 'mon', 'in')]), qaOsc);
+    check(S, 'a different point stays separate: in-05 does not reach out-06 (silent)', peak(other.buffer, 0.1, 0.5) < 10 ** (-90 / 20), peak(other.buffer, 0.1, 0.5));
+    const lifted = await play(build([feed, take], { bypassBay: true }), qaOsc);
+    check(S, 'a bypassed patchbay lifts its wires (silent)', peak(lifted.buffer, 0.1, 0.5) < 10 ** (-90 / 20), peak(lifted.buffer, 0.1, 0.5));
+    // stereo image: a left-only source stays left-only through the points
+    const dl = await play(build([lonely]), qaLeft);
+    const tl = await play(build([feed, take]), qaLeft);
+    check(S, 'left-only reference: left carries the tone, right is silent', rms(dl.buffer, 0.1, 0.5, 0) > 0.1 && rms(dl.buffer, 0.1, 0.5, 1) < 1e-4, { L: rms(dl.buffer, 0.1, 0.5, 0), R: rms(dl.buffer, 0.1, 0.5, 1) });
+    near(S, 'left-only through the patchbay: left level equals direct', rms(tl.buffer, 0.1, 0.5, 0), rms(dl.buffer, 0.1, 0.5, 0), rms(dl.buffer, 0.1, 0.5, 0) * 0.005);
+    check(S, 'left-only through the patchbay: right stays silent (stereo image kept)', rms(tl.buffer, 0.1, 0.5, 1) < 1e-4, rms(tl.buffer, 0.1, 0.5, 1));
+  }
+
   // ---- S8: live (real-time) -----------------------------------------------------------------------------
   if (!liveEnabled) skip('S8 live engine + fake microphone', 'disabled with --no-live');
   else {

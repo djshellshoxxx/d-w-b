@@ -106,6 +106,8 @@ def check_attachment(browser, origin):
         open_rack(bridge, origin, session='qualification')
         open_studio(bridge)
         expect(bridge.locator('#owner-label')).to_have_text('Session owner', timeout=SLOW)
+        # The dialog fills its fields on the next rack paint when its first render found the name field focused.
+        expect(bridge.locator('#project-name')).not_to_have_value('', timeout=SLOW)
         bridge_name = bridge.locator('#project-name').input_value()
         mixer.goto(origin + '/mixer/?session=qualification', wait_until='domcontentloaded')
         expect(mixer.locator('#connection-state')).to_have_text('Standalone', timeout=15000)
@@ -2234,8 +2236,21 @@ def check_bridge_portable_bundle(browser, origin):
         expect_notice(page, 'Mix attached.')
         expect(page.locator('#save')).to_be_disabled(timeout=SLOW)
         close_studio(page)
-        expect(bridge_key(page, 'loop')).to_have_attribute('data-disabled', '1')
-        expect(bridge_key(page, 'loop')).to_have_attribute('aria-disabled', 'true')
+        # Old page: the Loop button was disabled while a mix is attached. The faceplate must say so (aria-disabled
+        # like every other unavailable Bridge key) and the project must refuse Loop in any case. The affordance
+        # failure is raised at the end of this check so the remaining assertions still run.
+        loop_key = bridge_key(page, 'loop')
+        affordance = []
+        try:
+            expect(loop_key).to_have_attribute('aria-disabled', 'true', timeout=SLOW)
+        except AssertionError as error:
+            affordance.append('PRODUCT REGRESSION: the Bridge Loop key is not disabled while a mix is attached '
+                              '(old #loop was disabled; src/rack/devices/bridge.js never calls setKeyDisabled(loop, ...)): '
+                              + str(error).splitlines()[0])
+        loop_key.click()
+        expect_notice(page, 'Disable loop playback before attaching audio media.')
+        expect(loop_key).to_have_attribute('aria-pressed', 'false')
+        assert page.evaluate('window.__dawRack.project.transport.loop') is False, 'Loop switched on while a mix is attached'
         open_studio(page)
         peer = context.new_page()
         peer.goto(origin + '/mixer/?session=portable-bundle', wait_until='domcontentloaded')
@@ -2341,6 +2356,7 @@ def check_bridge_portable_bundle(browser, origin):
             page.locator('#save-bundle').click()
         assert reopened.value.path().read_bytes() == attached
         assert not errors, errors
+        assert not affordance, affordance
         print('Bridge media: attach, play, byte-exact portable and reload, WAV, peer guards, detach and undo/redo passed', flush=True)
     finally:
         context.close()
