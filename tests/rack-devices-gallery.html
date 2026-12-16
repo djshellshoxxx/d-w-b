@@ -1,0 +1,99 @@
+<!doctype html>
+<!-- Dev-only gallery for the rack device fronts (not shipped). Default = the whole default rack with the real
+     fronts from src/rack/devices. ?demo=devices = only workstream C1 units (power, bridge, sequencer, synth,
+     drums, mixer, monitor, recorder), ?kind=<kind> = one unit alone (used by scripts/rack-devices-qa.py).
+     Flags: ?live=none|sample (telemetry; none shows the honest no-data states), ?animate=1 (moving playheads,
+     fake only in this gallery), ?route=chassis|ctx (how actions reach the app), ?view=rear, ?plain=1,
+     ?contrast=high, ?motion=reduce. window.__devices exposes the view, history, live and the action log. MIT licence. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Rack devices gallery</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/src/rack/ui/rack.css">
+<style>html, body { margin: 0; background: #060708; }</style>
+</head>
+<body>
+<main><h1 class="dwb-sr">dæwæb rack device fronts gallery</h1><div id="root"></div></main>
+<script type="module">
+import { RackView } from '/src/rack/ui/chassis.js';
+import { createDefaultRack, RackHistory, validateRack } from '/src/rack/core/rack-state.js';
+import { renderFront, preloadFronts } from '/src/rack/devices/index.js';
+
+const q = new URLSearchParams(location.search);
+const root = document.getElementById('root');
+const MINE = ['power', 'bridge', 'sequencer', 'synth', 'drums', 'mixer', 'monitor', 'recorder'];
+
+function demoState() {
+  const only = q.get('kind');
+  const kinds = only ? [only] : MINE;
+  const devices = kinds.map(k => ({ id: k, kind: k }));
+  const wide = kinds.length > 4 && !only;
+  const cab = ids => ({ id: `cab-${ids[0]}`, slots: ids });
+  const cabinets = wide ? [cab(kinds.slice(0, 4)), cab(kinds.slice(4))] : [cab(kinds), { id: 'spare', slots: [] }];
+  return validateRack({ version: 1, cabinets, devices, cables: [], view: 'front', selection: [] });
+}
+
+const NOTES = [[0, 60, 1, .9], [1, 64, 1, .7], [2, 67, 1.5, .8], [3.5, 72, .5, .5], [4, 62, 1, .95], [5, 65, 1, .6], [6, 69, 1.5, .85], [7.5, 71, .5, .3], [0.5, 55, .5, .7], [2.5, 52, 1, .8], [4.5, 57, .5, .45], [6.5, 50, 1, .7]]
+  .map(([beat, pitch, duration, velocity]) => ({ beat, pitch, duration, velocity }));
+const DRUMS = [];
+for (let s = 0; s < 32; s += 1) { const b = s / 4; if (s % 8 === 0 || s % 8 === 5) DRUMS.push({ beat: b, voice: 'kick', velocity: s % 16 === 0 ? 1 : .8 }); if (s % 8 === 4) DRUMS.push({ beat: b, voice: 'snare', velocity: .9 }); if (s % 2 === 0) DRUMS.push({ beat: b, voice: 'hat', velocity: s % 4 === 0 ? .8 : .45 }); }
+
+function sampleLive(state, tick = 0) {
+  const live = { meters: {}, status: {}, telemetry: {} };
+  const beat = (tick * 0.05) % 8;
+  const peak = id => 0.18 + 0.5 * Math.abs(Math.sin(tick * 0.03 + id.length));
+  for (const d of state.devices) {
+    live.meters[d.id] = { peak: peak(d.id), rms: peak(d.id) * 0.6 };
+    const t = {};
+    switch (d.kind) {
+      case 'power': Object.assign(t, { audioState: 'running', sampleRate: 48000, baseLatency: 0.0107, outlets: [true, true, true, true, true, true, true, false], nightMode: false }); break;
+      case 'bridge': Object.assign(t, { position: 17.37 + beat, playing: true, paused: false, bpm: 120, beatsPerBar: 4, loop: true, click: false, master: 0.7, owner: true, peers: ['Piano Roll', 'Mixer', 'Effects', 'Recorder', 'Arranger'].map((name, i) => ({ name, connected: i < 3 })), saveStatus: 'saved', projectName: 'Harbour Demo', canUndo: true, canRedo: false, attachedMix: '', link: 'connected', engine: 'running' }); break;
+      case 'sequencer': Object.assign(t, { notes: NOTES, drums: DRUMS, beats: 8, playheadBeat: beat, bpm: 120, beatsPerBar: 4, midiPerSec: 14, status: 'playing', playing: true, tool: 'draw', snap: 2, velocity: 100, link: 'connected', engine: 'running' }); break;
+      case 'synth': Object.assign(t, { peak: peak(d.id), voices: 2, link: 'connected', engine: 'running' }); break;
+      case 'drums': Object.assign(t, { drums: DRUMS, beats: 8, playheadBeat: beat, peak: peak(d.id), link: 'connected', engine: 'running' }); break;
+      case 'mixer': Object.assign(t, { channels: [['keys', 'Keys'], ['drums', 'Drums'], ['rec', 'Rec'], ['edit', 'Editor'], ['arr', 'Arr'], ['c6', 'Ch 6'], ['c7', 'Ch 7'], ['c8', 'Ch 8']].map(([id, name], i) => ({ id, name, peak: i < 5 ? 0.05 + 0.55 * Math.abs(Math.sin(tick * 0.03 + i)) : 0 })), master: 0.6, link: 'connected', engine: 'running' }); break;
+      case 'monitor': Object.assign(t, { peak: 0.55, peakL: 0.55, peakR: 0.48, engine: 'running' }); break;
+      case 'recorder': Object.assign(t, { state: 'idle', elapsedSec: 0, peak: 0.12, peakL: 0.12, peakR: 0.1, inputs: 2, channels: 2, phantomSupported: false, link: 'connected', engine: 'running' }); break;
+      default: break;
+    }
+    live.telemetry[d.id] = t;
+  }
+  return live;
+}
+
+const demo = q.get('demo');
+const history = new RackHistory(demo === 'devices' || q.get('kind') ? demoState() : createDefaultRack());
+const noLive = q.get('live') === 'none';
+let live = noLive ? { meters: {}, status: {}, telemetry: {} } : sampleLive(history.state, 0);
+const actions = [];
+const log = (device, name, payload) => actions.push({ id: device.id, kind: device.kind, name, payload });
+const viaChassis = q.get('route') === 'chassis';
+
+await preloadFronts(q.get('kind') ? [q.get('kind')] : demo === 'devices' ? [] : undefined);
+const view = new RackView(root, {
+  getState: () => history.state,
+  dispatch(cmd, meta) { const r = history.apply(cmd, meta); view.update(history.state, live); return r; },
+  renderFront: (device, ctx) => renderFront(device, viaChassis ? ctx : { ...ctx, action: (name, payload) => log(device, name, payload) }),
+  onAction: (device, name, value) => log(device, name, { value }),
+  theme: { plain: q.get('plain') === '1', contrast: q.get('contrast') ?? 'normal', motion: q.get('motion') ?? 'auto' }
+});
+if (q.get('view') === 'rear') history.apply({ type: 'setView', view: 'rear' });
+view.update(history.state, live);
+let tick = 0, raf = 0;
+if (q.get('animate') === '1' && !noLive) {
+  const loop = () => { tick++; live = sampleLive(history.state, tick); view.update(history.state, live); raf = requestAnimationFrame(loop); };
+  raf = requestAnimationFrame(loop);
+}
+window.__devices = {
+  view, history, actions,
+  get live() { return live; },
+  setLive(next) { live = next; view.update(history.state, live); },
+  sampleLive: t => sampleLive(history.state, t),
+  stop() { cancelAnimationFrame(raf); }
+};
+document.documentElement.dataset.ready = '1';
+</script>
+</body>
+</html>

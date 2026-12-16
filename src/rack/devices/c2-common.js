@@ -4,11 +4,13 @@
 // action protocol, and small pure helpers. Nothing here touches the document at import time, so the pure
 // parts are unit-tested in node. Every number that reaches the screen comes from real params or real live
 // data; a missing reading prints an em dash. MIT licence.
-import { panel, h, led, knob } from '../ui/kit.js';
+import { panel, h, led, knob, ladder, button } from '../ui/kit.js';
 import { getKind } from '../core/device-kinds.js';
 import { scene, mountScene, clamp, fin, EM_DASH } from './draw/scene.js';
+import { makeAction, readLive } from './draw/parts.js';
+import { formatPeakDb } from './draw/format.js';
 
-export { EM_DASH, clamp, fin, scene };
+export { EM_DASH, clamp, fin, scene, readLive };
 
 const STYLE_ID = 'dwb-c2-style';
 
@@ -86,6 +88,12 @@ const C2_CSS = `
 .c2-jog::after { content: ""; position: absolute; left: 50%; top: 50%; width: 26%; height: 26%; transform: translate(-50%, -50%); border-radius: 50%; background: radial-gradient(circle at 40% 34%, #2c2e33, #0c0c0e); box-shadow: inset 0 calc(.6 * var(--mm)) calc(1 * var(--mm)) rgba(0,0,0,.9), 0 1px 0 rgba(255,255,255,.35); }
 .c2-text { font-family: var(--font); }
 .c2-bay { position: relative; display: block; flex: none; width: calc(var(--w) * var(--mm)); max-width: 100%; height: calc(var(--h) * var(--mm)); border-radius: calc(.8 * var(--mm)); background: linear-gradient(180deg, #050506, #111214); box-shadow: inset 0 calc(.8 * var(--mm)) calc(1.6 * var(--mm)) #000, 0 1px 0 rgba(255,255,255,.28); overflow: hidden; }
+.c2-meter { display: flex; align-items: center; gap: calc(1.2 * var(--mm)); min-width: 0; }
+.c2-meter__name { flex: none; width: 3.4em; font: 800 max(8px, calc(2.3 * var(--mm)))/1 var(--font); letter-spacing: .12em; text-transform: uppercase; color: var(--legend, var(--ink)); opacity: .9; text-align: right; pointer-events: none; }
+.c2-meter .dwb-ladder[data-orient="h"] { width: calc(var(--lw, 26) * var(--mm)); min-width: 40px; height: calc(3.8 * var(--mm)); min-height: 8px; }
+.c2-meter__val { flex: none; min-width: 5.4ch; font: 700 max(8px, calc(2.3 * var(--mm)))/1 var(--mono); color: var(--legend, var(--ink)); opacity: .92; text-align: right; font-variant-numeric: tabular-nums; pointer-events: none; }
+.c2-stack { display: flex; flex-direction: column; align-items: stretch; justify-content: center; gap: calc(1.4 * var(--mm)); min-width: 0; }
+.c2-keys { display: flex; align-items: flex-end; justify-content: center; gap: max(6px, calc(2 * var(--mm))); }
 .c2-sr { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .dwb-panel[data-device-kind] .dwb-btn[aria-disabled="true"] { opacity: .45; cursor: not-allowed; filter: saturate(.6); }
 @media (prefers-reduced-motion: reduce) { .c2-hot { transition: none; } }
@@ -315,35 +323,14 @@ export function addHotspot(screenHandle, label, onActivate) {
 }
 
 /**
- * Build the action emitter for a front. With `ctx.action` the app owns routing; without it the front raises
- * the same `input` event a panel button raises, which RackView already routes to `onAction`.
- * @param {{device:{id:string,kind:string},action?:(name:string,payload?:object)=>void}} ctx
+ * Build the action emitter for a front: `ctx.action(name, payload)` when the app supplied it (index.js then also
+ * routes panel button actions there), else DOM events from the panel (`input` with `{action}` for the chassis
+ * `onAction`, plus `dwb-device-action` carrying the payload).
+ * @param {{action?:Function}} ctx
  * @param {()=>HTMLElement|null} getEl
  * @returns {(name:string,payload?:object)=>void}
  */
-export function makeFire(ctx, getEl) {
-  return (name, payload = {}) => {
-    if (typeof ctx.action === 'function') { ctx.action(name, payload); return; }
-    getEl()?.dispatchEvent(new CustomEvent('input', { bubbles: true, detail: { action: name, value: 1, payload, source: 'user' } }));
-  };
-}
-
-/**
- * Route panel button actions through `ctx.action` (when the app provided one): a momentary button press
- * (value 1) becomes `action(name, {})` and the raw event stops here so it is not delivered twice.
- * @param {HTMLElement} el panel element
- * @param {{action?:Function}} ctx
- * @param {(name:string,payload?:object)=>void} fire
- */
-export function interceptActions(el, ctx, fire) {
-  if (typeof ctx.action !== 'function') return;
-  el.addEventListener('input', e => {
-    const d = e.detail;
-    if (!d || typeof d.action !== 'string' || d.source === 'c2-passthrough') return;
-    e.stopPropagation();
-    if (d.value === 1 || d.value === true) fire(d.action, d.payload ?? {});
-  });
-}
+export function makeFire(ctx, getEl) { return makeAction(ctx, getEl); }
 
 /**
  * Wrap a kit panel into a front: finish, device-kind attribute, link lamp under the nameplate, action
@@ -361,7 +348,6 @@ export function buildFront(ctx, spec, o) {
   el.dataset.deviceKind = o.kind;
   if (o.finish) applyFinish(el, o.finish);
   const fire = makeFire(ctx, () => el);
-  interceptActions(el, ctx, fire);
   let current = device;
   let lastLive = ctx.live ?? {};
   let state = ctx.state ?? null;
@@ -393,6 +379,7 @@ export function buildFront(ctx, spec, o) {
     refreshLamp();
     o.onState?.(next);
   };
+  el.dwb.state = el.dwbState;
   refreshLamp();
   return { el, fire, lamp: badge, refreshLamp, current: () => current, live: () => lastLive, state: () => state };
 }
@@ -434,6 +421,58 @@ export function registerControls(el, handles) {
   for (const handle of handles) if (handle.param) el.dwb.controls.set(handle.param, handle);
   const base = el.dwb.destroy;
   el.dwb.destroy = () => { base(); for (const handle of handles) handle.destroy?.(); };
+}
+
+/**
+ * Level meter row: printed name, horizontal LED ladder and a dB readout. `set(undefined)` = no reading
+ * (dark ladder, em dash); the ladder never moves on its own.
+ * @param {string} label printed name ("In", "Out")
+ * @param {{segments?:number,rangeDb?:number,width?:number}} [o] `width` in mm
+ * @returns {{el:HTMLElement,ladder:ReturnType<typeof ladder>,set:(peak:number|null|undefined)=>void}}
+ */
+export function meterRow(label, o = {}) {
+  const l = ladder({ segments: o.segments ?? 12, horizontal: true, rangeDb: o.rangeDb ?? 42, label: `${label} level` });
+  const val = h('span', { class: 'c2-meter__val', text: EM_DASH });
+  const el = h('div', { class: 'c2-meter', style: o.width ? { '--lw': o.width } : undefined }, h('span', { class: 'c2-meter__name', 'aria-hidden': 'true', text: label }), l.el, val);
+  let last = EM_DASH;
+  return {
+    el, ladder: l,
+    set(peak) {
+      const ok = typeof peak === 'number' && Number.isFinite(peak) && peak >= 0;
+      l.set(ok ? peak : 0);
+      const text = ok ? formatPeakDb(peak) : EM_DASH;
+      if (text !== last) { last = text; val.textContent = text; }
+    }
+  };
+}
+
+/**
+ * A momentary key that fires a named action once per press (never on release) through `fire`. The raw kit
+ * event is stopped here so the app sees exactly one `action(name, payload)` call per press.
+ * `setDisabled(true)` greys the key and ignores presses (`aria-disabled`, still focusable so it can explain itself).
+ * @param {(name:string,payload?:object)=>void} fire
+ * @param {string} name action name
+ * @param {{label:string,key?:string,shape?:string,led?:string|boolean,legend?:'cap'|'above'|'below',w?:number,h?:number,payload?:()=>object,title?:string}} o
+ * @returns {{el:HTMLElement,control:HTMLElement,setDisabled:(on:boolean,why?:string)=>void,setLed:(on:boolean)=>void,destroy:()=>void}}
+ */
+export function actionKey(fire, name, o) {
+  const key = button({ action: name, label: o.label, mode: 'momentary', shape: o.shape ?? 'rubber', key: o.key ?? 'grey', led: o.led, legend: o.legend ?? 'below', w: o.w, h: o.h });
+  let disabled = false;
+  key.control.dataset.c2Action = name;
+  if (o.title) key.control.title = o.title;
+  key.control.addEventListener('input', e => {
+    e.stopPropagation();
+    if (e.detail?.value === 1 && !disabled) fire(name, o.payload?.() ?? {});
+  });
+  return {
+    el: key.el, control: key.control,
+    setDisabled(on, why) {
+      disabled = on === true;
+      if (disabled) { key.control.setAttribute('aria-disabled', 'true'); if (why) key.control.title = why; } else { key.control.removeAttribute('aria-disabled'); key.control.title = o.title ?? ''; }
+    },
+    setLed(on) { key.led?.set(on === true); },
+    destroy() { key.destroy(); }
+  };
 }
 
 /**

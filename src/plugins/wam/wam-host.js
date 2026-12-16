@@ -251,16 +251,23 @@ export class WamInstance extends BaseInstance {
    * @param {HTMLElement} container
    */
   createGui(container) {
-    if (this.disposed || !this.hasNativeGui || !container) return Promise.resolve(null);
+    if (this.disposed || !container) return Promise.resolve(null);
     const generation = ++this.#guiGen;
     return this.#guiQueue.run(async () => {
       this.#destroyGuiNow();
       if (generation !== this.#guiGen || this.disposed) return null;
-      let element;
-      try { element = await withTimeout(this.#wam.createGui(), 'createGui', 15000); }
-      catch (error) { this.addWarning(`editor failed: ${error?.message ?? error}`); return null; }
-      if (!element) return null;
-      if (generation !== this.#guiGen || this.disposed) { try { this.#wam.destroyGui(element); } catch { /* ignore */ } return null; }
+      let element = null;
+      if (this.hasNativeGui) {
+        try { element = await withTimeout(this.#wam.createGui(), 'createGui', 15000); }
+        catch (error) { this.addWarning(`editor failed: ${error?.message ?? error}`); }
+      }
+      if (generation !== this.#guiGen || this.disposed) { if (element) { try { this.#wam.destroyGui(element); } catch { /* ignore */ } } return null; }
+      if (!element) {
+        // No native editor (or it failed): the generic parameter panel keeps every parameter reachable.
+        this.#gui = mountParameterPanel(container, this, { panel: await this.parameterPanel() });
+        this.emit('gui', 'open');
+        return this.#gui;
+      }
       container.appendChild(element);
       this.#gui = { kind: 'wam', element, destroy: () => { if (this.#gui?.element === element) this.destroyGui(); } };
       this.emit('gui', 'open');
@@ -271,8 +278,10 @@ export class WamInstance extends BaseInstance {
     const gui = this.#gui;
     if (!gui) return;
     this.#gui = null;
-    try { gui.element.remove?.(); } catch { /* ignore */ }
-    try { this.#wam.destroyGui(gui.element); } catch { /* the plugin may already have torn it down */ }
+    if (gui.kind === 'wam') {
+      try { gui.element.remove?.(); } catch { /* ignore */ }
+      try { this.#wam.destroyGui(gui.element); } catch { /* the plugin may already have torn it down */ }
+    } else { try { gui.destroy(); } catch { /* ignore */ } }
     this.emit('gui', 'closed');
   }
   /** Close the editor only (wam.destroyGui). The audio node, parameters and state are untouched. */

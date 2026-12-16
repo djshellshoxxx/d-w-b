@@ -221,7 +221,7 @@ export function rail(children, label) {
 /**
  * Row of indicator LEDs with printed numbers under each.
  * @param {number} n
- * @param {{color?:string,size?:number,columns?:number,names?:string[]}} [o]
+ * @param {{color?:string,size?:number,columns?:number,names?:string[],marks?:string[]}} [o] `names` = accessible names, `marks` = printed text
  * @returns {{el:HTMLElement,leds:object[],set:(i:number,on:boolean,title?:string)=>void}}
  */
 export function ledRow(n, o = {}) {
@@ -230,7 +230,7 @@ export function ledRow(n, o = {}) {
   for (let i = 0; i < n; i++) {
     const l = led({ color: o.color ?? 'green', size: o.size ?? 2.8, on: false, label: o.names?.[i] ?? `${i + 1}` });
     leds.push(l);
-    cells.push(h('span', { class: 'dwb-dev-ledcell' }, l.el, h('i', { 'aria-hidden': 'true', text: o.names?.[i]?.slice(0, 3) ?? String(i + 1) })));
+    cells.push(h('span', { class: 'dwb-dev-ledcell' }, l.el, h('i', { 'aria-hidden': 'true', text: o.marks?.[i] ?? String(i + 1) })));
   }
   const el = h('div', { class: 'dwb-dev-ledrow', style: { '--cols': o.columns ?? n } }, ...cells);
   return { el, leds, set(i, on, title) { const l = leds[i]; if (!l) return; l.set(on); if (title !== undefined) cells[i].title = title; } };

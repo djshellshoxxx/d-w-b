@@ -99,10 +99,12 @@ const guarded = (mod, ctx, label) => {
  * @param {object} ctx
  */
 function routeActions(el, ctx) {
-  if (typeof ctx.action !== 'function') return;
+  if (typeof ctx.action !== 'function' || el.dataset.routed === '1') return;
+  el.dataset.routed = '1';
   el.addEventListener('input', e => {
     const d = e.detail;
     if (!d || typeof d.action !== 'string' || d.action.startsWith('chassis:')) return;
+    e.stopImmediatePropagation();
     e.stopPropagation();
     ctx.action(d.action, { ...(d.payload ?? {}), value: d.value });
   });

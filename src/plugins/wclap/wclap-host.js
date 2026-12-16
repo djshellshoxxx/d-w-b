@@ -199,21 +199,24 @@ export class WclapInstance extends BaseInstance {
 
   /* ----- editor ----- */
   /**
-   * Open the plugin's own editor (clap.webview/3 in a sandboxed iframe). Resolves null when the plugin has none: use parameterPanel()/mountPanel().
-   * Opening and closing the editor never resets or reconnects the processor.
+   * Open the plugin's editor: its own clap.webview/3 page in a sandboxed iframe, or (no webview, or the editor failed) the generic parameter panel,
+   * so every plugin has a reachable editor. `handle.kind` is 'webview' or 'parameters'. Opening and closing never resets or reconnects the processor.
    * @param {HTMLElement} container
    * @param {{width?: number, height?: number}} [size]
    */
   createGui(container, size = {}) {
-    if (this.disposed || !this.hasNativeGui || !container) return Promise.resolve(null);
+    if (this.disposed || !container) return Promise.resolve(null);
     const generation = ++this.#guiGen;
     return this.#guiQueue.run(async () => {
       this.#destroyGuiNow();
       if (generation !== this.#guiGen || this.disposed) return null;
-      let handle;
-      try { handle = await createWebviewEditor({ container, node: this.#node, files: this.#files ?? undefined, size, shouldAbort: () => generation !== this.#guiGen || this.disposed }); }
-      catch (error) { this.addWarning(`editor failed: ${error?.message ?? error}`); return null; }
-      if (!handle) return null;
+      let handle = null;
+      if (this.hasNativeGui) {
+        try { handle = await createWebviewEditor({ container, node: this.#node, files: this.#files ?? undefined, size, shouldAbort: () => generation !== this.#guiGen || this.disposed }); }
+        catch (error) { this.addWarning(`editor failed: ${error?.message ?? error}`); }
+      }
+      if (generation !== this.#guiGen || this.disposed) { handle?.destroy(); return null; }
+      if (!handle) handle = mountParameterPanel(container, this, { panel: await this.parameterPanel() });
       if (generation !== this.#guiGen || this.disposed) { handle.destroy(); return null; }
       this.#gui = handle; this.emit('gui', 'open');
       return handle;
