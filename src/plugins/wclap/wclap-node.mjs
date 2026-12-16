@@ -162,6 +162,8 @@ function nodeClass() {
     }
     async params() { return (await this.#rpc({ type: 'params' })).params; }
     async diag() { return this.#rpc({ type: 'diag' }); }
+    /** value_to_text for up to 64 [paramId, value] pairs (used to label stepped parameters). */
+    async paramTexts(items) { return (await this.#rpc({ type: 'texts', items })).texts; }
     /** clap.webview/3: tell the plugin its UI is open and get the start URI (null if the plugin has no webview). */
     async openWebview() { return (await this.#rpc({ type: 'webview-open', open: true })).uri; }
     closeWebview() { if (!this.disposed && !this.failed) this.port.postMessage({ type: 'webview-open', open: false, reqId: 0 }); }

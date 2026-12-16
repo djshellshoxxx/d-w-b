@@ -87,6 +87,7 @@ class WclapProcessor extends AudioWorkletProcessor {
         case 'save': { const bytes = this.plugin.saveState(); this.reply(m, { type: 'state', bytes, error: bytes ? undefined : 'plugin did not return state (or it exceeded the limit)' }, bytes ? [bytes.buffer] : []); break; }
         case 'load': { const ok = m.bytes instanceof Uint8Array && m.bytes.length <= LIMITS.maxStateBytes && this.plugin.loadState(m.bytes, clampInt(m.maxChunk, 1, 1 << 30, 1 << 30)); this.reply(m, { type: 'loaded', ok }); break; }
         case 'params': this.reply(m, { type: 'params', params: this.plugin.params(), paramsTruncated: !!this.plugin.paramsTruncated }); break;
+        case 'texts': { const items = Array.isArray(m.items) ? m.items.slice(0, 64) : []; this.reply(m, { type: 'texts', texts: items.map(it => (Array.isArray(it) && Number.isFinite(it[0]) && Number.isFinite(it[1]) ? this.plugin.paramText(it[0] >>> 0, it[1]) : null)) }); break; }
         case 'diag': this.reply(m, { type: 'diag', ...this.stats, queued: this.queue.length, memoryBytes: this.mod.memoryBytes(), failed: this.failed }); break;
         case 'webview-open': { const wv = this.plugin.webview(); this.plugin.setWebviewOpen(!!m.open && !!wv); this.reply(m, { type: 'webview-uri', uri: wv ? wv.uri : null }); break; }
         case 'webview-receive': { const wv = this.plugin.webviewOpen ? this.plugin.webview() : null; if (wv && m.bytes instanceof Uint8Array) wv.send(m.bytes); break; }
