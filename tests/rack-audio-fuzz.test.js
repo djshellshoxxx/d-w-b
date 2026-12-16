@@ -72,7 +72,9 @@ function assertParamsFinite(context) {
   }
 }
 
-for (const seed of [1, 2, 3, 0xdecade, 0xfeed]) {
+// RACK_AUDIO_FUZZ_EXTRA=N adds N more deterministic seeds (soak runs); default is the fixed set.
+const EXTRA_SEEDS = Math.min(500, Math.max(0, Number.parseInt(process.env.RACK_AUDIO_FUZZ_EXTRA ?? '0', 10) || 0));
+for (const seed of [1, 2, 3, 0xdecade, 0xfeed, ...Array.from({ length: EXTRA_SEEDS }, (_, i) => 1000 + i)]) {
   test(`fuzz seed ${seed}: random rack edits keep the graph consistent and leak-free`, () => {
     const rng = xorshift(seed);
     const { context, timers, runtime } = makeRuntime();
