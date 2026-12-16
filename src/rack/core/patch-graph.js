@@ -100,16 +100,18 @@ export function strictKeys(obj, required, optional, where) {
 }
 
 /**
- * Validate an id string.
+ * Validate an id string: `[A-Za-z0-9_-]{1,64}` and never a name inherited from Object.prototype
+ * (`__proto__`, `constructor`, `toString`, ...) or `prototype`, so ids are safe as plain-object keys.
  * @param {unknown} id
  * @param {string} where label used in messages
  * @returns {string}
  */
 export function checkId(id, where) {
-  if (typeof id !== 'string' || !ID_PATTERN.test(id)) throw new RackError('invalid-id', `${where} id must match [A-Za-z0-9_-]{1,64}.`);
+  if (typeof id !== 'string' || !ID_PATTERN.test(id) || id in Object.prototype || id === 'prototype') throw new RackError('invalid-id', `${where} id must match [A-Za-z0-9_-]{1,64} and not be a reserved name.`);
   return id;
 }
 
+/** Human-readable text for each canConnect/cable rejection reason code. */
 export const CABLE_REASONS = Object.freeze({
   'bad-reference': 'Connection endpoint is malformed.',
   'unknown-device': 'Device does not exist.',

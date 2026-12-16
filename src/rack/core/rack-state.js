@@ -42,7 +42,7 @@ function normalizeParams(descriptor, raw, where) {
   if (raw !== undefined) strictKeys(raw, [], Object.keys(descriptor.params), `${where} params`);
   const out = {};
   for (const [key, def] of Object.entries(descriptor.params)) {
-    const value = raw?.[key] ?? def.initial;
+    const value = raw !== undefined && Object.hasOwn(raw, key) ? raw[key] : def.initial;
     if (typeof value !== 'number' || !Number.isFinite(value) || value < def.min || value > def.max) fail('invalid-param', `${where} param "${key}" must be a number in ${def.min}..${def.max}.`);
     out[key] = value === 0 ? 0 : value;
   }
@@ -230,17 +230,18 @@ export function createDefaultRack() {
     dev('wclap', 'plugin-wclap'), dev('wam', 'plugin-wam')
   ];
   const cabinets = [
-    { id: 'sources', slots: ['power', 'bridge', 'sequencer', 'synth', 'drums'] },
-    { id: 'mix', slots: ['mixer', 'eq', 'comp', 'delay', 'monitor'] },
-    { id: 'tools', slots: ['recorder', 'editor', 'arranger', 'export', 'wclap', 'wam'] }
+    { id: 'sources', slots: ['power', 'bridge', 'sequencer', 'synth', 'drums', 'recorder'] },
+    { id: 'mix', slots: ['mixer', 'eq', 'comp', 'delay', 'monitor', 'export', 'arranger'] },
+    { id: 'tools', slots: ['editor', 'wclap', 'wam'] }
   ];
   const cables = [];
   const patch = (from, fromPort, to, toPort) => cables.push({ id: `c${cables.length + 1}`, from: { device: from, port: fromPort }, to: { device: to, port: toPort } });
   ['sequencer', 'synth', 'drums', 'mixer', 'eq', 'comp', 'delay', 'recorder', 'editor', 'arranger', 'export']
     .forEach((id, i) => patch('bridge', `link${i + 1}`, id, 'link'));
   patch('bridge', 'clock', 'drums', 'clock-in');
+  patch('bridge', 'clock', 'sequencer', 'sync-in');
   patch('sequencer', 'midi-out', 'synth', 'midi-in');
-  patch('sequencer', 'midi-out', 'drums', 'midi-in');
+  patch('sequencer', 'drums-out', 'drums', 'midi-in');
   ['synth', 'drums', 'recorder', 'editor', 'arranger'].forEach((id, i) => patch(id, 'out', 'mixer', `ch${i + 1}`));
   patch('mixer', 'master-out', 'eq', 'in');
   patch('eq', 'out', 'comp', 'in');
@@ -798,6 +799,7 @@ export function setPlugin(state, args) {
 export function addCabinet(state, args = {}) {
   state = ready(state);
   const a = opts(args, [], ['id'], 'addCabinet');
+  if (state.cabinets.length >= RACK_LIMITS.maxCabinets) fail('limit', `At most ${RACK_LIMITS.maxCabinets} cabinets.`);
   const draft = thaw(state);
   const used = new Set(draft.cabinets.map(c => c.id));
   const id = a.id === undefined ? freeSeq('cab', used) : checkId(a.id, 'cabinet');
@@ -888,16 +890,16 @@ function applyAutoRules(draft, device) {
       const free = getKind(bridge.kind).ports.find(p => p.type === 'link' && p.dir === 'out' && isFree(draft, bridge, p.id, 'out'));
       if (free) tryConnect(draft, { device: bridge.id, port: free.id }, { device: device.id, port: linkIn.id });
     }
-    const clockIn = descriptor.ports.find(p => p.id === 'clock-in' && isFree(draft, device, p.id, 'in'));
+    const clockIn = descriptor.ports.find(p => (p.id === 'clock-in' || p.id === 'sync-in') && isFree(draft, device, p.id, 'in'));
     if (clockIn) tryConnect(draft, { device: bridge.id, port: 'clock' }, { device: device.id, port: clockIn.id });
   }
   switch (descriptor.role) {
     case 'sequencer':
-      for (const target of draft.devices.filter(d => roleOf(d) === 'instrument' && isFree(draft, d, 'midi-in', 'in'))) tryConnect(draft, { device: device.id, port: 'midi-out' }, { device: target.id, port: 'midi-in' });
+      for (const target of draft.devices.filter(d => roleOf(d) === 'instrument' && isFree(draft, d, 'midi-in', 'in'))) tryConnect(draft, { device: device.id, port: getKind(target.kind).feed }, { device: target.id, port: 'midi-in' });
       break;
     case 'instrument': {
       const sequencer = draft.devices.find(d => roleOf(d) === 'sequencer');
-      if (sequencer && isFree(draft, device, 'midi-in', 'in')) tryConnect(draft, { device: sequencer.id, port: 'midi-out' }, { device: device.id, port: 'midi-in' });
+      if (sequencer && isFree(draft, device, 'midi-in', 'in')) tryConnect(draft, { device: sequencer.id, port: descriptor.feed }, { device: device.id, port: 'midi-in' });
       toMixerChannel(draft, device);
       break;
     }

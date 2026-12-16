@@ -117,8 +117,9 @@ test('cablesInto/cablesFrom filter by device and port', () => {
   const s = createDefaultRack();
   assert.equal(cablesInto(s, 'mixer').length, 5 + 1);
   assert.equal(cablesInto(s, 'mixer', 'ch1').length, 1);
-  assert.equal(cablesFrom(s, 'bridge').length, 12);
-  assert.equal(cablesFrom(s, 'sequencer', 'midi-out').length, 2);
+  assert.equal(cablesFrom(s, 'bridge').length, 13, '11 session links and the clock to two units');
+  assert.equal(cablesFrom(s, 'sequencer', 'midi-out').length, 1);
+  assert.equal(cablesFrom(s, 'sequencer', 'drums-out').length, 1);
   assert.deepEqual(cablesFrom(s, 'ghost'), []);
 });
 
@@ -178,7 +179,7 @@ test('cloneData and strictKeys reject hostile data without mutating it', () => {
   assert.doesNotThrow(() => strictKeys({ a: 1 }, ['a'], ['b'], 'x'));
   assert.equal(isPlainObject(Object.create(null)), true);
   assert.equal(isPlainObject(new Map()), false);
-  for (const id of ['', 'a b', 'a'.repeat(65), 5, null, '__proto__!', 'é']) assert.throws(() => checkId(id, 'x'), RackError);
+  for (const id of ['', 'a b', 'a'.repeat(65), 5, null, '__proto__!', 'é', '__proto__', 'constructor', 'prototype', 'toString', 'hasOwnProperty', 'valueOf']) assert.throws(() => checkId(id, 'x'), RackError, String(id));
   assert.equal(checkId('ok-1_A', 'x'), 'ok-1_A');
 });
 

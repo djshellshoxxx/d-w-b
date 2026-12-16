@@ -8,6 +8,13 @@ import { PROJECT_LIMITS } from '../src/core/project.js';
 const EXPECTED = ['power', 'bridge', 'sequencer', 'synth', 'drums', 'mixer', 'contour-eq', 'press-compressor', 'drift-delay', 'recorder',
   'audio-editor', 'arranger', 'export', 'patchbay', 'plugin-wclap', 'plugin-wam', 'monitor'];
 
+test('heights and models follow the hardware reference (42U across the default studio)', () => {
+  const units = Object.fromEntries(Object.entries(DEVICE_KINDS).map(([k, d]) => [k, d.units]));
+  assert.deepEqual(units, { power: 1, bridge: 2, sequencer: 4, synth: 2, drums: 2, mixer: 3, 'contour-eq': 1, 'press-compressor': 1, 'drift-delay': 1,
+    recorder: 3, 'audio-editor': 4, arranger: 4, export: 2, patchbay: 2, 'plugin-wclap': 5, 'plugin-wam': 5, monitor: 2 });
+  assert.deepEqual(Object.values(DEVICE_KINDS).map(d => d.model).filter(m => /^(BR-01|PC-4|SY-2|MX-5|EQ-3|CP-1|DL-2|RC-3|WE-4|AR-4|EX-2|PB-48|PWR-8|HX-C|HX-W)$/.test(m)).length, 15);
+});
+
 test('all required device kinds exist, are frozen and carry the descriptor fields', () => {
   assert.deepEqual(Object.keys(DEVICE_KINDS).sort(), [...EXPECTED].sort());
   assert.equal(Object.isFrozen(DEVICE_KINDS), true);
@@ -68,6 +75,16 @@ test('hardware-style port sets: Bridge, mixer, recorder, monitor, sidechains, pl
     assert.equal(findKindPort(k, 'sidechain').sidechain, true);
   }
   assert.equal(DEVICE_KINDS.patchbay.ports.length, 48);
+  for (const n of [1, 2, 3, 4]) { assert.equal(findKindPort('sequencer', `gate${n}`).type, 'cv'); assert.equal(findKindPort('sequencer', `pitch${n}`).dir, 'out'); }
+  for (const [kind, d] of Object.entries(DEVICE_KINDS)) if (d.role === 'instrument') {
+    const feed = findKindPort('sequencer', d.feed);
+    assert.ok(feed && feed.type === 'midi' && feed.dir === 'out', `${kind} is fed by a sequencer MIDI output`);
+    assert.equal(findKindPort(kind, 'midi-in').type, 'midi');
+  }
+  assert.equal(findKindPort('synth', 'midi-in').side, 'front');
+  assert.equal(findKindPort('plugin-wam', 'midi-in').side, 'front');
+  assert.equal(findKindPort('recorder', 'headphone').side, 'front');
+  assert.equal(findKindPort('bridge', 'headphone').side, 'front');
   assert.equal(DEVICE_KINDS['drift-delay'].delay, true);
   assert.equal(DEVICE_KINDS.power.ports.length, 0);
 });

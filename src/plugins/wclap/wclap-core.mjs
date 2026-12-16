@@ -78,7 +78,7 @@ export function makeWasiStubs(getMemory, { onWrite = () => {} } = {}) {
     fd_read: () => 52, fd_seek: () => 70,
     fd_write: (fd, iovs, n, nwritten) => {
       const v = dv(); let total = 0, text = '';
-      for (let i = 0; i < n; i++) { const p = v.getUint32(iovs + i * 8, true), l = v.getUint32(iovs + i * 8 + 4, true); text += textDecoder.decode(new Uint8Array(getMemory().buffer, p, l).slice()); // .slice() on the VIEW copies to non-shared memory; TextDecoder rejects SharedArrayBuffer views total += l; }
+      for (let i = 0; i < n; i++) { const p = v.getUint32(iovs + i * 8, true), l = v.getUint32(iovs + i * 8 + 4, true); text += textDecoder.decode(new Uint8Array(getMemory().buffer, p, l).slice() /* VIEW.slice() copies to non-shared memory; TextDecoder rejects SharedArrayBuffer views */); total += l; }
       onWrite(fd, text); v.setUint32(nwritten, total, true); return 0;
     },
     proc_exit: code => { throw new Error('WCLAP called proc_exit(' + code + ')'); },
@@ -294,8 +294,12 @@ export class WclapPlugin {
     const uri = m.readCstrFixed(buf, cap), self = this;
     return { uri, resource(path) { const mime = m.malloc(128); self.sink = []; const ok = self.#call('clap.webview/3', 1, m.cstr(path), mime, 128, self.ostream); const chunks = self.sink; self.sink = null;
       if (!ok) return null; const bytes = new Uint8Array(chunks.reduce((a, c) => a + c.length, 0)); let o = 0; for (const c of chunks) { bytes.set(c, o); o += c.length; } return { mime: m.readCstrFixed(mime, 128), bytes }; },
+      /** host -> plugin message (clap_plugin_webview.receive). Only valid while open. */
       send(bytes) { const b = m.malloc(bytes.length || 1); m.u8().set(bytes, b); return !!self.#call('clap.webview/3', 2, b, bytes.length); } };
   }
+
+  /** Mark the webview open/closed: while closed, the plugin's host->UI sends fail (clap_host_webview.send must return false). */
+  setWebviewOpen(open) { this.webviewOpen = !!open; }
 
   /* ---- lifecycle ---- */
   activate(sampleRate, minFrames, maxFrames) {

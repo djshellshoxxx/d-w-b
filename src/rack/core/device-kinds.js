@@ -89,29 +89,37 @@ const patchbayPorts = () => range(24, n => n).flatMap(n => {
 const patchbayPaths = () => range(24, n => [`in-${String(n).padStart(2, '0')}`, `out-${String(n).padStart(2, '0')}`]);
 
 const pluginPorts = () => [
-  audioIn('in', 'Audio in'), audioIn('sidechain', 'Sidechain in', 'rear', { sidechain: true }), midiIn('rear'),
-  audioOut('out', 'Audio out')
+  audioIn('in', 'Audio in'), audioIn('sidechain', 'Sidechain in', 'rear', { sidechain: true }), midiIn('front'),
+  ...range(4, n => port(`mod${n}`, `Param mod ${n}`, 'in', 'cv', 'rear')), audioOut('out', 'Audio out')
 ];
 const pluginParams = () => ({ gain: { label: 'Output trim', min: -24, max: 12, step: 0.5, initial: 0, unit: ' dB' } });
 
 /**
- * Raw descriptor table. `role` drives autoConnect; `delay` flags a device whose internal path
- * may close a feedback loop; `paths` lists internal [inPort, outPort] signal paths
- * (default: every non-link input reaches every non-link output).
+ * Raw descriptor table (models, heights and port sets follow docs/HARDWARE_REFERENCE.md section 4).
+ * `role` drives autoConnect; `delay` flags a device whose internal path may close a feedback loop;
+ * `paths` lists internal [inPort, outPort] signal paths (default: every non-link input reaches every
+ * non-link output); `feed` names the sequencer output port that drives an instrument.
  */
 const RAW = [
-  { kind: 'power', name: 'Lightning', model: 'PW-1', units: 1, role: 'power', ports: [],
+  { kind: 'power', name: 'Lightning', model: 'PWR-8', units: 1, role: 'power', ports: [],
     params: { on: { label: 'Mains', min: 0, max: 1, step: 1, initial: 1, unit: '' } },
-    hardwareRef: 'Furman PL-8 style 1U power conditioner with switch and pilot lamp' },
+    hardwareRef: 'Furman PL-PLUS C / M-8x2: 1U power conditioner, rocker switch and pilot lamp' },
   { kind: 'bridge', name: 'Bridge', model: 'BR-01', units: 2, role: 'clock', tool: 'bridge',
-    ports: [...range(12, n => port(`link${n}`, `Link ${n}`, 'out', 'link', 'rear')), port('clock', 'Clock out', 'out', 'cv', 'rear')],
-    params: { tempo: { label: 'Tempo', min: PROJECT_LIMITS.bpm.min, max: PROJECT_LIMITS.bpm.max, step: 1, initial: 120, unit: ' BPM' }, level: pct('Level', 0.7) },
-    paths: [], hardwareRef: 'Rackmount master clock / sync box (Roland SBX-1 class) with session link hub' },
-  { kind: 'sequencer', name: 'Piano Roll', model: 'PR-3', units: 3, role: 'sequencer', tool: 'piano-roll',
-    ports: [linkIn(), midiIn('front', 'midi-in'), port('midi-out', 'MIDI out', 'out', 'midi', 'rear')],
-    params: {}, hardwareRef: 'Hardware sequencer / MPC-style note grid with MIDI DIN in front, out at rear' },
-  { kind: 'synth', name: 'Instruments', model: 'SY-1', units: 3, role: 'instrument', tool: 'instruments',
-    ports: [linkIn(), midiIn('rear'), port('mod', 'Mod CV in', 'in', 'cv', 'rear'), audioOut('out', 'Audio out')],
+    ports: [...range(12, n => port(`link${n}`, `Link ${n}`, 'out', 'link', 'rear')), port('clock', 'Clock out', 'out', 'cv', 'rear'), audioOut('headphone', 'Phones', 'front')],
+    params: { tempo: { label: 'Tempo', min: PROJECT_LIMITS.bpm.min, max: PROJECT_LIMITS.bpm.max, step: 1, initial: 120, unit: ' BPM' }, level: pct('Level', 0.7), 'hp-level': pct('Phones', 0.6) },
+    paths: [], hardwareRef: 'MOTU MIDI Timepiece AV / Alesis ADAT XT: rack sync master with time display, transport and session ports' },
+  { kind: 'sequencer', name: 'Piano Roll', model: 'PC-4', units: 4, role: 'sequencer', tool: 'piano-roll',
+    ports: [
+      linkIn(), midiIn('front', 'midi-in'), port('sync-in', 'Sync in', 'in', 'cv', 'rear'),
+      port('midi-out', 'MIDI out', 'out', 'midi', 'rear'), port('drums-out', 'Drums out', 'out', 'midi', 'rear'),
+      ...range(4, n => port(`gate${n}`, `Gate ${n}`, 'out', 'cv', 'rear')), ...range(4, n => port(`pitch${n}`, `Pitch CV ${n}`, 'out', 'cv', 'rear'))
+    ],
+    params: {}, hardwareRef: 'Yamaha QY700 / Alesis MMT-8 hardware sequencers with a large graphic LCD, MIDI DIN in front' },
+  { kind: 'synth', name: 'Instruments', model: 'SY-2', units: 2, role: 'instrument', tool: 'instruments', feed: 'midi-out',
+    ports: [
+      linkIn(), midiIn('front'), port('gate-in', 'Gate in', 'in', 'cv', 'rear'), port('pitch-in', 'Pitch CV in', 'in', 'cv', 'rear'),
+      port('mod', 'Mod in (cutoff)', 'in', 'cv', 'rear'), audioOut('out', 'Audio out')
+    ],
     params: {
       level: pct('Level', 0.7),
       waveform: { label: 'Waveform', min: 0, max: 3, step: 1, initial: 1, unit: '', options: ['sine', 'triangle', 'sawtooth', 'square'] },
@@ -119,11 +127,11 @@ const RAW = [
       release: { label: 'Release', min: PROJECT_LIMITS.release.min, max: PROJECT_LIMITS.release.max, step: 0.01, initial: 0.2, unit: ' s', curve: 'log' },
       cutoff: { label: 'Cutoff', min: PROJECT_LIMITS.cutoff.min, max: PROJECT_LIMITS.cutoff.max, step: 10, initial: 8000, unit: ' Hz', curve: 'log' }
     },
-    hardwareRef: 'Rackmount virtual-analog module (Korg MS-20 / Moog Sub-style voice with CV in)' },
-  { kind: 'drums', name: 'Drums', model: 'DR-2', units: 2, role: 'instrument', tool: 'instruments',
+    hardwareRef: 'Korg Triton Rack / Roland XV-5080: 2U sound module, four real-time knobs, MIDI in and phones at the front' },
+  { kind: 'drums', name: 'Drums', model: 'DR-2', units: 2, role: 'instrument', tool: 'instruments', feed: 'drums-out',
     ports: [linkIn(), midiIn('rear'), port('clock-in', 'Clock in', 'in', 'cv', 'rear'), audioOut('out', 'Audio out')],
-    params: { level: pct('Level', 0.65) }, hardwareRef: 'Rackmount drum machine (Roland TR-style, clock in and stereo out)' },
-  { kind: 'mixer', name: 'Mixer', model: 'MX-8', units: 4, role: 'mixer', tool: 'mixer',
+    params: { level: pct('Level', 0.65) }, hardwareRef: 'Roland TR-style rack drum machine: clock in, MIDI in and a stereo output pair' },
+  { kind: 'mixer', name: 'Mixer', model: 'MX-5', units: 3, role: 'mixer', tool: 'mixer',
     ports: [
       linkIn(),
       ...range(8, n => audioIn(`ch${n}`, `Ch ${n} in`)),
@@ -131,40 +139,43 @@ const RAW = [
       audioIn('aux1-return', 'Aux 1 return'), audioIn('aux2-return', 'Aux 2 return'),
       audioOut('master-out', 'Master out', 'rear', { main: true }), audioOut('headphone', 'Phones', 'front')
     ],
-    params: mixerParams(), paths: mixerPaths(), hardwareRef: 'Rack line mixer (Mackie 1202 / Allen & Heath ZED class): 8 stereo ch, 2 aux, master, phones' },
-  { kind: 'contour-eq', name: EFFECT_TYPES.eq.name, model: 'EQ-3', units: 2, role: 'effect', tool: 'effects', effect: 'eq',
+    params: mixerParams(), paths: mixerPaths(), hardwareRef: 'Alesis iMultiMix 9R / PreSonus StudioLive RM16AI: 3U rack mixer, strips with faders and meters, aux send/return, phones' },
+  { kind: 'contour-eq', name: EFFECT_TYPES.eq.name, model: 'EQ-3', units: 1, role: 'effect', tool: 'effects', effect: 'eq',
     ports: [linkIn(), audioIn('in', 'Audio in'), audioOut('out', 'Audio out')],
-    params: copyParams(EFFECT_TYPES.eq.parameters), hardwareRef: 'Three-band program equaliser (API 550 / Neve 1073 style)' },
-  { kind: 'press-compressor', name: EFFECT_TYPES.compressor.name, model: 'CP-1', units: 2, role: 'effect', tool: 'effects', effect: 'compressor',
+    params: copyParams(EFFECT_TYPES.eq.parameters), hardwareRef: 'Behringer Ultra-Q PEQ2200 / dbx 215s: 1U equaliser with LED in/out ladders' },
+  { kind: 'press-compressor', name: EFFECT_TYPES.compressor.name, model: 'CP-1', units: 1, role: 'effect', tool: 'effects', effect: 'compressor',
     ports: [linkIn(), audioIn('in', 'Audio in'), audioIn('sidechain', 'Sidechain in', 'rear', { sidechain: true }), audioOut('out', 'Audio out')],
-    params: copyParams(EFFECT_TYPES.compressor.parameters), hardwareRef: 'FET/VCA compressor with external sidechain (UREI 1176 / dbx 160 class)' },
-  { kind: 'drift-delay', name: EFFECT_TYPES.delay.name, model: 'DL-2', units: 2, role: 'effect', tool: 'effects', effect: 'delay', delay: true,
+    params: copyParams(EFFECT_TYPES.compressor.parameters), hardwareRef: 'dbx 166xs / UREI 1176: compressor with gain-reduction ladder and sidechain insert' },
+  { kind: 'drift-delay', name: EFFECT_TYPES.delay.name, model: 'DL-2', units: 1, role: 'effect', tool: 'effects', effect: 'delay', delay: true,
     ports: [linkIn(), audioIn('in', 'Audio in'), audioOut('out', 'Audio out')],
-    params: copyParams(EFFECT_TYPES.delay.parameters), hardwareRef: 'Tape/analogue echo (Roland RE-201 Space Echo / Boss DD-class)' },
-  { kind: 'recorder', name: 'Recorder', model: 'RC-2', units: 2, role: 'source', tool: 'recorder',
-    ports: [linkIn(), audioIn('in', 'Line in', 'front'), port('mic', 'Mic in', 'in', 'audio', 'front', { mono: true }), audioOut('out', 'Playback out')],
-    params: { 'input-gain': { label: 'Input gain', min: 0, max: 1, step: 0.01, initial: 0.5, unit: '' } },
-    hardwareRef: 'Multitrack field recorder (Tascam DP / Zoom R-series): combo mic/line inputs on the front panel' },
-  { kind: 'audio-editor', name: 'Audio Editor', model: 'AE-1', units: 3, role: 'source', tool: 'audio-editor',
+    params: copyParams(EFFECT_TYPES.delay.parameters), hardwareRef: 'TC Electronic D-Two / Zoom RFX-2000: 1U delay with tap tempo and numeric time display' },
+  { kind: 'recorder', name: 'Recorder', model: 'RC-3', units: 3, role: 'source', tool: 'recorder',
+    ports: [linkIn(), audioIn('in', 'Line in', 'front'), port('mic', 'Mic in', 'in', 'audio', 'front', { mono: true }), audioOut('out', 'Playback out'), audioOut('headphone', 'Phones', 'front')],
+    params: {
+      'input-gain': pct('Input gain', 0.5), monitor: pct('Monitor', 0.5),
+      phantom: { label: '48 V', min: 0, max: 1, step: 1, initial: 0, unit: '' }
+    },
+    hardwareRef: 'Alesis ADAT HD24 / Tascam DA-30: 3U recorder, bar meters, combo mic/line inputs and phones on the front' },
+  { kind: 'audio-editor', name: 'Audio Editor', model: 'WE-4', units: 4, role: 'source', tool: 'audio-editor',
     ports: [linkIn(), audioOut('out', 'Audio out')], params: { level: pct('Level', 0.7) },
-    hardwareRef: 'Hardware sampler / waveform editor with trim display (Akai MPC / Roland SP class)' },
-  { kind: 'arranger', name: 'Arranger', model: 'AR-1', units: 3, role: 'source', tool: 'arranger',
+    hardwareRef: 'Akai S6000 / Alesis MasterLink ML-9600: sampler-editor with a large screen, jog wheel and trim controls' },
+  { kind: 'arranger', name: 'Arranger', model: 'AR-4', units: 4, role: 'source', tool: 'arranger',
     ports: [linkIn(), audioOut('out', 'Audio out')], params: { level: pct('Level', 0.7) },
-    hardwareRef: 'Hardware timeline arranger / song mode sequencer (Akai MPC Song mode class)' },
-  { kind: 'export', name: 'Export', model: 'EX-1', units: 1, role: 'sink', tool: 'export',
+    hardwareRef: 'Roland VS-2480 / Alesis HD24: timeline workstation with wide screen, jog wheel and locate keys' },
+  { kind: 'export', name: 'Export', model: 'EX-2', units: 2, role: 'sink', tool: 'export',
     ports: [linkIn(), audioIn('in', 'Mix in', 'rear', { multi: true })], params: {}, paths: [],
-    hardwareRef: 'Rack CD/digital mastering recorder (Tascam CD-RW class)' },
-  { kind: 'patchbay', name: 'Patchbay', model: 'PB-24', units: 1, role: 'utility',
+    hardwareRef: 'Alesis MasterLink ML-9600 / Tascam CD-RW900: 2U mastering recorder with a create-file button' },
+  { kind: 'patchbay', name: 'Patchbay', model: 'PB-48', units: 2, role: 'utility',
     ports: patchbayPorts(), params: {}, paths: patchbayPaths(),
-    hardwareRef: 'ART P48 / Behringer PX3000 style 1U patchbay, 24 normalled points' },
-  { kind: 'plugin-wclap', name: 'WebCLAP', model: 'PH-C', units: 2, role: 'host', adapter: 'wclap',
-    ports: pluginPorts(), params: pluginParams(), hardwareRef: 'Plugin host rack unit (UAD-2 / Waves SoundGrid style) running a CLAP module' },
-  { kind: 'plugin-wam', name: 'WAM 2', model: 'PH-W', units: 2, role: 'host', adapter: 'wam',
-    ports: pluginPorts(), params: pluginParams(), hardwareRef: 'Plugin host rack unit (UAD-2 / Waves SoundGrid style) running a Web Audio Module' },
+    hardwareRef: 'Behringer Ultrapatch Pro PX3000: 24 normalled channels, 48 balanced jacks, normal/half-normal/thru' },
+  { kind: 'plugin-wclap', name: 'WebCLAP', model: 'HX-C', units: 5, role: 'host', adapter: 'wclap',
+    ports: pluginPorts(), params: pluginParams(), hardwareRef: 'Muse Research Receptor: plugin host rack with a monitor window, push encoders and MIDI in on the front' },
+  { kind: 'plugin-wam', name: 'WAM 2', model: 'HX-W', units: 5, role: 'host', adapter: 'wam',
+    ports: pluginPorts(), params: pluginParams(), hardwareRef: 'Muse Research Receptor: plugin host rack with a monitor window, push encoders and MIDI in on the front' },
   { kind: 'monitor', name: 'Monitor', model: 'MN-2', units: 2, role: 'sink',
     ports: [audioIn('in', 'Mix in', 'rear', { multi: true }), audioOut('speakers', 'Speakers out'), audioOut('headphone', 'Phones', 'front')],
     params: { level: pct('Level', 0.8), 'hp-level': pct('Phones', 0.6) },
-    hardwareRef: 'Monitor controller (Mackie Big Knob / PreSonus Monitor Station): speaker out, phones jack at the front' }
+    hardwareRef: 'Mackie Big Knob / PreSonus Monitor Station: monitor controller, speaker outs at the rear and phones on the front' }
 ];
 
 const defaultPaths = ports => {

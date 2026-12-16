@@ -28,18 +28,18 @@ const PARAMS = {
 let counter = 0;
 
 export class FakeNode extends EventTarget {
-  constructor(context, type, extra = {}) {
+  constructor(context, kind, extra = {}) {
     super();
     this.context = context;
-    this.type = type;
+    this.kind = kind;
     this.uid = ++counter;
     this.out = new Map(); // destination -> count
     this.inputs = new Set();
     this.disposed = false;
     this.fill = 0;
     Object.assign(this, extra);
-    for (const name of PARAMS[type] ?? []) this[name] = new FakeParam(name === 'gain' && type === 'gain' ? 1 : 0);
-    this.numberOfInputs = type === 'oscillator' || type === 'source' ? 0 : 1;
+    for (const name of PARAMS[kind] ?? []) this[name] = new FakeParam(name === 'gain' && kind === 'gain' ? 1 : 0);
+    this.numberOfInputs = kind === 'oscillator' || kind === 'source' ? 0 : 1;
     context.nodes.push(this);
   }
   connect(destination, output = 0, input = 0) {
@@ -115,7 +115,7 @@ export function audible(from, to, { passThrough = () => true } = {}) {
   while (queue.length) {
     const node = queue.shift();
     if (node === to) return true;
-    if (node.type === 'gain' && node !== from && !(node.gain.value > 0)) continue;
+    if (node.kind === 'gain' && node !== from && !(node.gain.value > 0)) continue;
     if (!passThrough(node)) continue;
     for (const next of node.out.keys()) {
       if (!seen.has(next)) { seen.add(next); queue.push(next); }

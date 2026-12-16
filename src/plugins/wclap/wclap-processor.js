@@ -13,7 +13,8 @@ class WclapProcessor extends AudioWorkletProcessor {
     try {
       this.mod = WclapModule.fromCompiled({ module: o.module, info: o.info, path: o.path || '/plugin', maximumMemoryPages: o.maximumMemoryPages });
       this.plugin = this.mod.createPlugin(o.pluginId);
-      this.plugin.on('state-dirty', () => { this.dirtyState = true; }).on('params-rescan', f => this.port.postMessage({ type: 'params-rescan', flags: f }));
+      this.plugin.on('webview-message', bytes => this.port.postMessage({ type: 'webview-message', bytes }, [bytes.buffer]))
+        .on('state-dirty', () => { this.dirtyState = true; }).on('params-rescan', f => this.port.postMessage({ type: 'params-rescan', flags: f }));
       this.plugin.activate(sampleRate, 1, MAX_FRAMES);
       this.plugin.startProcessing();
       this.inCh = this.plugin.ports.inputs.reduce((n, p) => n + p.channels, 0) ? this.plugin.ports.inputs[0].channels : 0;
@@ -38,6 +39,8 @@ class WclapProcessor extends AudioWorkletProcessor {
         case 'save': { const bytes = this.plugin.saveState(); this.port.postMessage({ type: 'state', reqId: m.reqId, bytes }, bytes ? [bytes.buffer] : []); break; }
         case 'load': this.port.postMessage({ type: 'loaded', reqId: m.reqId, ok: this.plugin.loadState(m.bytes) }); break;
         case 'params': this.port.postMessage({ type: 'params', reqId: m.reqId, params: this.plugin.params() }); break;
+        case 'webview-open': { const wv = this.plugin.webview(); this.plugin.setWebviewOpen(m.open); this.port.postMessage({ type: 'webview-uri', reqId: m.reqId, uri: wv ? wv.uri : null }); break; }
+        case 'webview-receive': { const wv = this.plugin.webview(); if (wv) wv.send(m.bytes); break; }
         case 'dispose': this.disposed = true; this.plugin.stopProcessing(); this.plugin.destroy(); this.mod.deinit(); this.port.postMessage({ type: 'disposed', reqId: m.reqId }); break;
       }
     } catch (e) { this.fail(e); }

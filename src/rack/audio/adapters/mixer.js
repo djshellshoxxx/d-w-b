@@ -70,7 +70,7 @@ export function createMixerAdapter(context, device, services = {}) {
     chSum.connect(gain);
     gain.connect(gate.node);
     gate.node.connect(jack);
-    sends.push({ n, jack, gate });
+    sends.push({ n, jack, gate, gain });
   }
 
   const inputs = dict();
@@ -234,7 +234,7 @@ export function createMixerAdapter(context, device, services = {}) {
       if (routing && lastExternalSolo) routing.setExternalSolo(false);
       const nodes = [chSum, bus, hp, masterOut, phonesOut, bypass.node, hpBypass.node];
       for (const r of returns) nodes.push(r.jack, r.gain);
-      for (const s of sends) nodes.push(s.jack, s.gate.node);
+      for (const s of sends) nodes.push(s.jack, s.gate.node, s.gain);
       for (const node of nodes) safeDisconnect(node);
       if (ownMaster) { safeDisconnect(ownMaster.gain); safeDisconnect(ownMaster.analyser); }
     },

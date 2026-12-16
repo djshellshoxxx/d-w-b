@@ -56,6 +56,18 @@ for (const c of [wclapCases[0], wclapCases[1]]) {
   try { const { assert, label, events, ...args } = c; const r = await run('wclapFuzz', args); console.log('  ', JSON.stringify(r)); check('no traps/errors', r.errors.length === 0, r.errors[0]?.slice(0, 160)); check('finite output', r.finite); }
   catch (e) { check('ran', false, String(e).slice(0, 300)); }
 }
+console.log('\n== WCLAP clap.webview/3 GUI bridge: Signalsmith Chorus UI in sandboxed srcdoc iframe <-> AudioWorklet plugin');
+try {
+  const r = await run('wclapWebview', { url: W + 'signalsmith-basics/basics.wclap.tar.gz', pluginId: 'uk.co.signalsmith.basics.chorus', keep: true }); console.log('  ', JSON.stringify(r));
+  check('get_uri returned a bundle file: URI', /^file:\/\/\/plugin\/html\/index\.html/.test(r.uri)); check('iframe is cross-origin (sandbox opaque origin)', r.sandboxedOpaque);
+  check('UI posted ArrayBuffer messages to host, plugin replied', r.msgsFromUi >= 1 && r.msgsToUi >= 1, `ui->plugin ${r.msgsFromUi}, plugin->ui ${r.msgsToUi}`);
+  const frame = page.frames().find(f => f !== page.mainFrame()); const ui = await frame.evaluate(() => ({ ranges: document.querySelectorAll('.param-range-value').length, canvases: document.querySelectorAll('canvas').length, labels: [...document.querySelectorAll('label,legend,output,h1,h2')].slice(0, 6).map(e => e.textContent.trim()).filter(Boolean) }));
+  console.log('  ', JSON.stringify(ui)); check('UI rendered live dial controls from plugin param info', ui.ranges >= 3 && ui.canvases >= 3, `${ui.ranges} dials, ${ui.canvases} canvases`);
+  const before = await run('wvParams'); const box = await frame.locator('.param-range-value').first().boundingBox(); await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2); await page.mouse.down(); await page.mouse.move(box.x + box.width / 2, box.y - 90, { steps: 8 }); await page.mouse.up();
+  await page.waitForTimeout(400); const after = await run('wvParams'); console.log('  ', JSON.stringify(before.map(p => p.text)), '->', JSON.stringify(after.map(p => p.text)));
+  check('moving a UI control changed the plugin parameter (UI -> receive() -> params)', JSON.stringify(before) !== JSON.stringify(after));
+  await run('wvClose');
+} catch (e) { check('ran', false, String(e).slice(0, 300)); }
 const wam = [
   { label: 'Burns Synth-101 (instrument)', pluginUrl: A + 'wam/burns-synth101/index.js', kind: 'instrument' },
   { label: 'Burns Simple Delay (effect)', pluginUrl: A + 'wam/burns-delay/index.js', kind: 'effect' },

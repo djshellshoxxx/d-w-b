@@ -44,6 +44,7 @@ export class WclapNode extends AudioWorkletNode {
     this.port.onmessage = e => { const m = e.data;
       if (m.type === 'ready') this.#resolveReady(m); else if (m.type === 'error') { this.errors.push(m.message); this.#rejectReady(new Error(m.message)); this.dispatchEvent(Object.assign(new Event('wclap-error'), { message: m.message })); }
       else if (m.type === 'out-events') this.outEvents.push(...m.events);
+      else if (m.type === 'webview-message') this.onWebviewMessage?.(m.bytes);
       else if (m.reqId) { this.#pending.get(m.reqId)?.(m); this.#pending.delete(m.reqId); } };
   }
   #resolveReady; #rejectReady;
@@ -53,5 +54,24 @@ export class WclapNode extends AudioWorkletNode {
   async saveState() { return (await this.#rpc({ type: 'save' })).bytes; }
   async loadState(bytes) { return (await this.#rpc({ type: 'load', bytes }, [bytes.buffer])).ok; }
   async params() { return (await this.#rpc({ type: 'params' })).params; }
+  /** clap.webview/3: tell the plugin its UI is open and get the start URI (null if the plugin has no webview). */
+  async openWebview() { return (await this.#rpc({ type: 'webview-open', open: true })).uri; }
+  closeWebview() { this.port.postMessage({ type: 'webview-open', open: false, reqId: 0 }); }
+  /** UI -> plugin bytes (ArrayBuffer/TypedArray from window.parent.postMessage in the webview). */
+  webviewSend(data) { const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength); const copy = bytes.slice(); this.port.postMessage({ type: 'webview-receive', bytes: copy }, [copy.buffer]); }
   async dispose() { await this.#rpc({ type: 'dispose' }); this.disconnect(); }
+}
+
+/** Turns a bundle's `file:///plugin/<path>` start page into a self-contained srcdoc: relative <script src>/<link href>/<img src> are inlined or turned into data: URLs,
+ *  so no service worker or file server is needed. Mount it in `<iframe sandbox="allow-scripts">` (opaque origin: plugin UI code cannot touch the host page). */
+export function bundleToSrcdoc(files, uri) {
+  const rel = decodeURIComponent(uri.replace(/^file:\/\/\/plugin\//, '').replace(/[?#].*/, '')), dir = rel.includes('/') ? rel.replace(/[^/]*$/, '') : '';
+  const doc = new DOMParser().parseFromString(new TextDecoder().decode(files[rel]), 'text/html');
+  const resolve = href => { const parts = (dir + href).split('/'), out = []; for (const x of parts) { if (x === '..') out.pop(); else if (x && x !== '.') out.push(x); } return out.join('/'); };
+  const mime = f => /\.js$/.test(f) ? 'text/javascript' : /\.css$/.test(f) ? 'text/css' : /\.svg$/.test(f) ? 'image/svg+xml' : /\.png$/.test(f) ? 'image/png' : /\.woff2$/.test(f) ? 'font/woff2' : 'application/octet-stream';
+  const dataUrl = f => { let b = ''; for (const x of files[f]) b += String.fromCharCode(x); return `data:${mime(f)};base64,${btoa(b)}`; };
+  for (const el of doc.querySelectorAll('script[src]')) { const f = resolve(el.getAttribute('src')); if (!files[f]) continue; el.removeAttribute('src'); el.textContent = new TextDecoder().decode(files[f]).replace(/<\/script/gi, '<\\/script'); }
+  for (const el of doc.querySelectorAll('link[rel=stylesheet][href]')) { const f = resolve(el.getAttribute('href')); if (!files[f]) continue; const st = doc.createElement('style'); st.textContent = new TextDecoder().decode(files[f]); el.replaceWith(st); }
+  for (const el of doc.querySelectorAll('img[src]')) { const f = resolve(el.getAttribute('src')); if (files[f]) el.setAttribute('src', dataUrl(f)); }
+  return '<!doctype html>' + doc.documentElement.outerHTML;
 }

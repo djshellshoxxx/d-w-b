@@ -4,7 +4,9 @@ import { getKind, RACK_LIMITS } from './device-kinds.js';
 
 /** EIA-310 19-inch rack: overall panel width, one rack unit, usable opening between the rails. */
 export const RACK_WIDTH_MM = 482.6;
+/** One rack unit pitch (1.75 in). */
 export const U_MM = 44.45;
+/** Opening between the rails (17.75 in). */
 export const USABLE_MM = 450.85;
 /** Width of each ear (mounting flange) = (panel width - opening) / 2 = 15.875 mm (5/8 in). */
 export const EAR_MM = (RACK_WIDTH_MM - USABLE_MM) / 2;
@@ -13,9 +15,12 @@ export const HOLE_SPACING_MM = 465.1;
 /** Real panels are 1/32 in shorter than the U pitch so neighbours do not touch. */
 export const PANEL_GAP_MM = 0.79;
 
+/** Unit height clamp (CSS px per rack unit); content that cannot fit at the minimum scrolls. */
 export const UNIT_PX_MIN = 52;
 export const UNIT_PX_MAX = 96;
+/** A cabinet narrower than this uses compact faceplates. */
 export const COMPACT_BELOW_PX = 640;
+/** Viewport widths at which the layout moves to 3 and 2 cabinets. */
 export const BREAKPOINT_THREE_CABINETS = 1500;
 export const BREAKPOINT_TWO_CABINETS = 900;
 
@@ -74,43 +79,35 @@ const clamp = (value, lo, hi) => Math.min(hi, Math.max(lo, value));
 
 const totalU = items => items.reduce((sum, item) => sum + item.u, 0);
 
-function splitColumn(column) {
-  let best = 1, bestDiff = Infinity;
-  let left = 0;
-  const total = totalU(column);
-  for (let k = 1; k < column.length; k++) {
-    left += column[k - 1].u;
-    const diff = Math.abs(total - 2 * left);
-    if (diff < bestDiff) { bestDiff = diff; best = k; }
+/** Cut an ordered item list into `count` contiguous groups of near-equal height (>= 1 item each). */
+function partition(items, count) {
+  const groups = Math.min(count, items.length);
+  if (groups <= 1) return [items];
+  const total = totalU(items);
+  const out = [];
+  let from = 0, acc = 0;
+  for (let g = 1; g < groups; g++) {
+    const goal = total * g / groups;
+    let cut = from + 1, running = acc + items[from].u;
+    // advance while the next boundary is at least as close to the goal, keeping one item for each later group
+    while (cut < items.length - (groups - g) && Math.abs(running + items[cut].u - goal) <= Math.abs(running - goal)) running += items[cut++].u;
+    out.push(items.slice(from, cut));
+    acc = running;
+    from = cut;
   }
-  return [column.slice(0, best), column.slice(best)];
+  out.push(items.slice(from));
+  return out;
 }
 
+/** Keep the user's cabinets when the column count matches; otherwise reflow evenly in order. */
 function rebalance(columns, count) {
-  const cols = columns.map(c => [...c]);
-  while (cols.length < count) {
-    let target = -1;
-    for (let i = 0; i < cols.length; i++) {
-      if (cols[i].length >= 2 && (target < 0 || totalU(cols[i]) > totalU(cols[target]))) target = i;
-    }
-    if (target < 0) break;
-    cols.splice(target, 1, ...splitColumn(cols[target]));
-  }
-  while (cols.length > count) {
-    let at = 0, least = Infinity;
-    for (let i = 0; i + 1 < cols.length; i++) {
-      const sum = totalU(cols[i]) + totalU(cols[i + 1]);
-      if (sum < least) { least = sum; at = i; }
-    }
-    cols.splice(at, 2, [...cols[at], ...cols[at + 1]]);
-  }
-  return cols;
+  return columns.length === count ? columns : partition(columns.flat(), count);
 }
 
 /**
  * Solve the layout so cabinets fill the viewport exactly. Cabinet count follows the width
- * (>=1500: 3, >=900: 2, else 1); user cabinets are merged or split (deterministically, balancing
- * height) to match. Unit height = viewportH / cabinet units clamped to 52..96 px, so content that
+ * (>=1500: 3, >=900: 2, else 1); when the user's cabinet count differs, the devices are reflowed in
+ * order into equal-height columns (deterministic); when it matches, the cabinets are kept as they are. Unit height = viewportH / cabinet units clamped to 52..96 px, so content that
  * fits fills the height exactly; shorter content gets a trailing blank filler panel; taller
  * content scrolls (scroll:true) at 52 px/U. Column widths are integers summing to viewportW.
  * @param {{viewportW:number, viewportH:number, devices:Array<{id:string,kind:string,collapsed?:boolean}>,
@@ -165,13 +162,14 @@ export function computeLayout(input) {
 
 /**
  * Nearest insertion boundary for a vertical position inside one laid-out cabinet.
- * @param {{id:string, slots:Array}} cabinet entry from computeLayout().cabinets
+ * @param {{id:string, slots:Array}} cabinet entry from computeLayout().cabinets (arguments may be given as (y, cabinet))
  * @param {number} y pixels from the cabinet top
  * @returns {{boundary:number, y:number, cabinet:string, index:number}} `boundary` counts real slots
  *   above the drop line; `cabinet`/`index` are the source cabinet id and slot index to pass to
  *   moveDevice (insert before that index).
  */
 export function nearestSlot(cabinet, y) {
+  if (typeof cabinet === 'number' && typeof y === 'object') [cabinet, y] = [y, cabinet];
   if (!cabinet || !Array.isArray(cabinet.slots)) throw new TypeError('nearestSlot needs a laid-out cabinet.');
   if (typeof y !== 'number' || Number.isNaN(y)) throw new TypeError('y must be a number.');
   const real = cabinet.slots.filter(slot => !slot.filler);

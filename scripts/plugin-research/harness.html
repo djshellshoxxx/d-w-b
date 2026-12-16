@@ -3,7 +3,7 @@
 <title>plugin host harness</title>
 <body><div id="gui"></div>
 <script type="module">
-import { WclapNode, fetchWasm, fetchBundle, inspectWclap } from '/src/plugins/wclap/wclap-node.mjs';
+import { WclapNode, fetchWasm, fetchBundle, inspectWclap, bundleToSrcdoc } from '/src/plugins/wclap/wclap-node.mjs';
 import { initializeWamHost } from '/src/plugins/assets/wam/sdk/index.js';
 
 const rms = a => Math.sqrt(a.reduce((s, x) => s + x * x, 0) / (a.length || 1));
@@ -88,6 +88,22 @@ window.qa = {
     if (kind === 'instrument') { node.scheduleEvents({ type: 'wam-midi', time: ctx.currentTime, data: { bytes: [0x80, 69, 0] } }); await new Promise(res => setTimeout(res, 1500)); an.getFloatTimeDomainData(td); r.afterRelease = +rms(td).toFixed(5); }
     node.destroy(); await ctx.close(); return r;
   },
+  /** clap.webview/3 end to end: worklet plugin <-> sandboxed iframe (srcdoc) via parent postMessage(ArrayBuffer). */
+  wclapWebview: async ({ url, pluginId, keep }) => {
+    const ctx = new AudioContext({ sampleRate: 48000 }), { wasm, files } = await fetchBundle(url), node = await WclapNode.create(ctx, { bytes: wasm, pluginId }); await node.ready;
+    const r = { uri: await node.openWebview() }, fromUi = [], toUi = [];
+    const iframe = document.createElement('iframe'); iframe.setAttribute('sandbox', 'allow-scripts'); iframe.style.cssText = 'width:640px;height:360px;border:0';
+    iframe.srcdoc = bundleToSrcdoc(files, r.uri); r.srcdocBytes = iframe.srcdoc.length;
+    window.addEventListener('message', e => { if (e.source === iframe.contentWindow && e.data instanceof ArrayBuffer) { fromUi.push(e.data.byteLength); node.webviewSend(e.data); } });
+    node.onWebviewMessage = bytes => { toUi.push(bytes.byteLength); iframe.contentWindow.postMessage(bytes.buffer, '*'); };
+    document.getElementById('gui').appendChild(iframe); await new Promise(res => setTimeout(res, 1500));
+    const doc = iframe.contentDocument; r.sandboxedOpaque = doc === null; // null => cross-origin => sandbox works
+    r.msgsFromUi = fromUi.length; r.msgsToUi = toUi.length; r.firstFromUi = fromUi[0]; r.firstToUi = toUi[0];
+    if (keep) { window.__wv = { node, iframe, ctx }; return r; }
+    node.closeWebview(); iframe.remove(); await node.dispose(); await ctx.close(); return r;
+  },
+  wvParams: async () => (await window.__wv.node.params()).map(p => ({ name: p.name, value: p.value, text: p.text })),
+  wvClose: async () => { const { node, iframe, ctx } = window.__wv; node.closeWebview(); iframe.remove(); await node.dispose(); await ctx.close(); return true; },
   /** WAM 2 GUI lifecycle on a realtime context: createGui -> mount -> destroyGui -> createGui again, processor kept. */
   wamGui: async ({ pluginUrl }) => {
     const ctx = new AudioContext(), [groupId] = await initializeWamHost(ctx);
