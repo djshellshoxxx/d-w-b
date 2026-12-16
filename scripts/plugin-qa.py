@@ -104,18 +104,22 @@ async ({ base, mode, browserName, only, quick }) => {
     const d = await descOf(id, extra); if (state) d.state = state;
     return dev('plug', plugKind(d.adapter), { bypassed, plugin: d });
   };
+  // Messages posted to a worklet before startRendering() may reach the processor after block 0, or after the whole render, so every offline run
+  // delivers its parameter changes and MIDI inside a suspend(0) callback and waits for instance.sync() (a round trip) before resuming.
   async function render(seconds, devices, cables, { sr = SR, ch = 2, loader = LOADER, midi = [], before = null, at = [] } = {}) {
     const r = rig(seconds, { sr, ch, loader });
     r.runtime.apply({ devices, cables });
     for (const d of devices) if (d.kind.startsWith('plugin-')) await r.runtime.getAdapter(d.id).whenSettled();
-    if (before) await before(r);
-    for (const m of midi) r.runtime.sendMidi('seq', m);
-    for (const [time, fn] of at) r.context.suspend(time).then(async () => { await fn(r); r.context.resume(); });
-    const buffer = await r.context.startRendering();
-    r.runtime.flush();
     const adapter = devices.some(d => d.id === 'plug') ? r.runtime.getAdapter('plug') : null;
-    const result = { buffer, runtime: r.runtime, context: r.context, adapter, instance: adapter?.instance ?? null };
-    return result;
+    const barrier = async () => { await adapter?.instance?.sync?.(); };
+    const suspended = [r.context.suspend(0).then(async () => {
+      try { if (before) await before(r); for (const m of midi) r.runtime.sendMidi('seq', m); await barrier(); } finally { r.context.resume(); }
+    })];
+    for (const [time, fn] of at) suspended.push(r.context.suspend(time).then(async () => { try { await fn(r); await barrier(); } finally { r.context.resume(); } }));
+    const buffer = await r.context.startRendering();
+    await Promise.all(suspended);
+    r.runtime.flush();
+    return { buffer, runtime: r.runtime, context: r.context, adapter, instance: adapter?.instance ?? null };
   }
   const finish = r => { r.runtime.dispose(); };
   const ready = r => r.adapter?.status?.state === 'ready' && r.instance?.status?.state === 'ready';

@@ -198,6 +198,7 @@ export class WamInstance extends BaseInstance {
     this.#scheduleRefresh(Math.min(5000, (time - now) * 1000 + 80));
     return true;
   }
+  async sync() { if (!this.disposed) await withTimeout(this.#node.getParameterValues(false), 'sync'); }
   getParam(id) { const v = this.#values.get(String(id)); return v === undefined ? NaN : v; }
   async refreshParams() {
     const values = await withTimeout(this.#node.getParameterValues(false), 'getParameterValues');

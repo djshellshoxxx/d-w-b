@@ -8,8 +8,8 @@ import { getKind } from '../core/device-kinds.js';
 import { EQ_BANDS } from '../../core/effects-nodes.js';
 import { polylinePath, segmentsPath, rectsPath } from './draw/scene.js';
 import {
-  scene, clamp, fin, EM_DASH, buildFront, groupFrame, makeKnob, registerControls, mountScreen, addHotspot, meterRow,
-  logSpace, signed, readLive, decorateKnob
+  scene, clamp, fin, EM_DASH, buildFront, knobGroup, fillSpacer, registerControls, mountScreen, addHotspot, meterRow,
+  logSpace, signed, readLive
 } from './c2-common.js';
 import { h } from '../ui/kit.js';
 
@@ -196,7 +196,7 @@ export function front(ctx) {
   const built = buildFront(ctx, spec, {
     kind: KIND,
     finish: 'matteBlack',
-    lampColor: 'cyan',
+    lampColor: 'green',
     onUpdate: (next, live) => { params = { ...next.params }; paint(live); },
     onLive: live => paintMeters(live)
   });
@@ -205,17 +205,12 @@ export function front(ctx) {
   if (!kdef) throw new Error('contour-eq descriptor missing');
 
   // band knobs under a printed bracket
-  const group = groupFrame('EQ · 3 BAND', { gap: 12, gapMin: 18, titleGap: 3.2 });
-  const knobs = EQ_BANDS.map(([, , id]) => {
-    const k = makeKnob(KIND, id, device, { label: id === 'low' ? 'Low' : id === 'mid' ? 'Mid' : 'High', size: 10, cap: 'silver', style: 'skirt' });
-    decorateKnob(k, { marks: [{ at: 0, text: '-12' }, { at: 0.5, text: '0', radius: 1.12 }, { at: 1, text: '+12' }], sub: BAND_SUB[id] });
-    group.row.append(k.el);
-    return k;
-  });
-  registerControls(el, knobs);
-  el.dwb.byId.get('bands').el.replaceChildren(group.el);
-  el.dwb.byId.get('bands').el.style.setProperty('width', 'auto');
-  el.dwb.byId.get('bands').el.style.setProperty('height', 'auto');
+  const marks = [[-12, '-12'], [0, '0'], [12, '+12']];
+  const group = knobGroup(KIND, device, 'EQ · 3 BAND', EQ_BANDS.map(([, , id]) => ({
+    id, label: id === 'low' ? 'Low' : id === 'mid' ? 'Mid' : 'High', size: 10, cap: 'silver', marks, sub: BAND_SUB[id]
+  })), { gap: 12, gapMin: 18, titleGap: 3.2 });
+  registerControls(el, group.knobs);
+  fillSpacer(el, 'bands', group.el);
 
   // screen
   const scr = el.dwb.byId.get('curve');
@@ -226,11 +221,7 @@ export function front(ctx) {
   // meters
   const inRow = meterRow('In', { width: 22 });
   const outRow = meterRow('Out', { width: 22 });
-  const stack = h('div', { class: 'c2-stack' }, inRow.el, outRow.el);
-  const meters = el.dwb.byId.get('meters').el;
-  meters.replaceChildren(stack);
-  meters.style.setProperty('width', 'auto');
-  meters.style.setProperty('height', 'auto');
+  fillSpacer(el, 'meters', h('div', { class: 'c2-stack' }, inRow.el, outRow.el));
 
   function paintMeters(live) {
     const { t, m } = readLive(live, device.id, KIND);

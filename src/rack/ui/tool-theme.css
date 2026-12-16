@@ -173,7 +173,7 @@ body:has(.tool-shell), body:has(.effects-shell), body[data-tool] {
 .tool-panel-head:not(:first-child) { margin: 0; border: 1px solid #000; border-radius: 3px; padding: 10px 14px; box-shadow: inset 0 2px 5px rgba(0, 0, 0, .55), 0 1px 0 rgba(255, 255, 255, .1); }
 .tool-panel-head h2, .tool-panel-head p { margin: 0; }
 .tool-panel-head p { color: var(--dwb-tool-ink-dim); font-size: 12px; max-width: 70ch; }
-:where(.tool-shell, .effects-shell) h2 { font: 800 15px/1.15 var(--dwb-tool-font); letter-spacing: .1em; text-transform: uppercase; color: var(--dwb-tool-ink); margin: 0; text-shadow: 0 1px 0 rgba(0, 0, 0, .55); }
+:where(.tool-shell, .effects-shell) h2 { font: 800 15px/1.15 var(--dwb-tool-font); letter-spacing: .1em; text-transform: uppercase; color: inherit; margin: 0; }
 :where(.tool-shell, .effects-shell) h3 { font: 800 16px/1.15 var(--dwb-tool-font); letter-spacing: .03em; margin: 0; }
 :where(.tool-shell, .effects-shell) :is(.panel, .tool-heading) p { color: var(--dwb-tool-ink-dim); }
 .tool-sidebar { display: grid; gap: var(--dwb-tool-gap); align-content: start; }
@@ -304,6 +304,12 @@ body:has(.tool-shell), body:has(.effects-shell), body[data-tool] {
 :where(.tool-shell, .effects-shell) details > summary::marker { color: var(--dwb-tool-lcd-ink); }
 :where(.tool-rack, .effects-shell main) a:not(.button):not(.brand):not(.cdl-home) { color: var(--dwb-tool-link); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
 :where(.tool-rack, .effects-shell main) a:not(.button):not(.brand):not(.cdl-home):hover { color: #fff; }
+
+/* ------------------------------------------------------------------ compat: per-tool css written for the old light panels */
+.tool-shell.media-shell .media-controls > label.field { color: var(--dwb-tool-legend); font-size: 11px; }
+.tool-shell.media-shell .media-stop, .tool-shell.media-shell .media-check { color: var(--dwb-tool-ink); }
+.tool-shell .media-strip output { color: var(--dwb-tool-lcd-ink); }
+.tool-shell .media-strip .media-check, .tool-shell.media-shell .media-strip .media-check { color: var(--dwb-tool-steel-ink); }
 
 /* ------------------------------------------------------------------ foot of the cabinet + network brand footer */
 .tool-footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 20px; padding: 8px calc(var(--dwb-tool-rail) + 12px); background: linear-gradient(180deg, var(--dwb-tool-deep-hi), var(--dwb-tool-deep-lo)); border-top: 1px solid #000; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .12); color: var(--dwb-tool-ink-dim); font: 600 12px/1.5 var(--dwb-tool-font); letter-spacing: .03em; flex: none; }

@@ -48,6 +48,12 @@ export class BaseInstance {
     })();
     return this.#disposing;
   }
+  /**
+   * Barrier: resolves once everything posted to the plugin so far (events, parameter changes) has been RECEIVED by its audio-thread half.
+   * Needed on an OfflineAudioContext, where messages posted before startRendering() can arrive after block 0 (or after the render): call it
+   * from a ctx.suspend() callback, then resume. A live AudioContext never needs it. Placeholders resolve immediately.
+   */
+  async sync() {}
   /** Subclass hook: stop audio, free the plugin. May be async. */
   async release() {}
 }

@@ -4,13 +4,12 @@
 // the front MIDI IN DIN. The screen opens the Piano Roll close-up (action `open`). The kind has no rack
 // parameters: edit settings are actions. Telemetry: see live-contract `sequencer`. MIT licence.
 import {
-  panel, wireLifecycle, makeAction, ensureDeviceStyles, h, button, knob, lcd, jack, legend, chip, linkStatus, tintPanel, sectionItems, stateKey,
-  openableScreen, onInput, setKeyDisabled
+  panel, wireLifecycle, makeAction, ensureDeviceStyles, h, button, knob, lcd, jack, chip, linkStatus, tintPanel, sectionItems, stateKey,
+  openableScreen, onInput
 } from './draw/parts.js';
 import { mountScene } from './draw/scene.js';
 import { rollScene } from './draw/roll.js';
 import { lcdRow } from './draw/format.js';
-import { EM_DASH } from './draw/scene.js';
 
 /** Kind id. */
 export const KIND = 'sequencer';
@@ -20,6 +19,7 @@ export const ACTIONS = Object.freeze(['tool-select', 'tool-draw', 'tool-erase', 
 export const HOLD_ACTIONS = Object.freeze([]);
 /** This kind has no descriptor parameters. */
 export const PARAMS = Object.freeze([]);
+const OPEN = 'open';
 /** Snap labels for the snap knob. */
 export const SNAPS = Object.freeze(['1/1', '1/2', '1/4', '1/8', '1/16', '1/32']);
 
@@ -58,7 +58,7 @@ export function spec(device, descriptor) {
     units: descriptor.units, name: device.name ?? descriptor.name, model: descriptor.model, deviceId: device.id,
     theme: { finish: 'black', accent: '#6fe3ff', legend: '#6fe3ff' },
     sections: [
-      { caption: 'Edit', items: [{ type: 'spacer', w: 40, h: 112 }] },
+      { caption: 'Edit', items: [{ type: 'spacer', w: 42, h: 74 }] },
       { caption: 'Phrase canvas', grow: 4, items: [{ type: 'screen', id: 'roll', w: 270, h: 142, kind: 'crt', tint: 'cyan', label: 'Piano roll screen' }] },
       { caption: 'Control', items: [{ type: 'spacer', w: 66, h: 112 }] }
     ]
@@ -83,13 +83,13 @@ export function front(ctx) {
   openableScreen(scr, act, descriptor.tool ?? 'piano-roll', 'Piano roll screen');
 
   // --- left strip: tool keys + grid knobs
-  const tools = ['select', 'draw', 'erase'].map(name => ({ name, key: button({ action: `tool-${name}`, label: name[0].toUpperCase() + name.slice(1), mode: 'toggle', led: 'red', key: 'black', w: 13, h: 7.5, on: name === 'select' }) }));
+  const tools = ['select', 'draw', 'erase'].map(name => ({ name, key: button({ action: `tool-${name}`, label: name[0].toUpperCase() + name.slice(1), mode: 'toggle', led: 'red', key: 'black', w: 10, h: 7, on: name === 'select' }) }));
   for (const { name, key } of tools) key.control.addEventListener('input', () => { for (const o of tools) if (o.name !== name) o.key.set(false); });
   const snap = knob({ label: 'Snap', size: 13, cap: 'silver', min: 0, max: 5, step: 1, initial: 2, options: [...SNAPS] });
   const vel = knob({ label: 'Velocity', size: 13, cap: 'silver', min: 1, max: 127, step: 1, initial: 100 });
   onInput(snap, v => act('snap', { value: v })); onInput(vel, v => act('velocity', { value: v }));
   sectionItems(el, 0).replaceChildren(h('div', { class: 'dwb-dev-stack' },
-    h('div', { class: 'dwb-dev-stack' }, ...tools.map(t => t.key.el)),
+    h('div', { class: 'dwb-dev-keygrid', style: { '--cols': 3 } }, ...tools.map(t => t.key.el)),
     h('div', { class: 'dwb-dev-row' }, snap.el, vel.el)));
 
   // --- right strip: status, transport, jack
@@ -99,9 +99,8 @@ export function front(ctx) {
   const stop = stateKey({ label: 'Stop', action: 'stop', glyph: 'stop', key: 'black', w: 11, h: 7 });
   const undo = stateKey({ label: 'Undo', action: 'undo', glyph: 'undo', key: 'black', w: 11, h: 7 });
   const redo = stateKey({ label: 'Redo', action: 'redo', glyph: 'redo', key: 'black', w: 11, h: 7 });
-  const openKey = button({ action: 'open', label: 'Open', key: 'black', w: 13, h: 6, legend: 'cap' });
-  openKey.control.addEventListener('click', e => e.stopPropagation());
-  openKey.control.addEventListener('pointerdown', () => {}, { passive: true });
+  const openKey = button({ label: 'Open', mode: 'momentary', key: 'black', w: 13, h: 6, legend: 'cap', title: 'Open the Piano Roll close-up' });
+  onInput(openKey, v => { if (v >= 0.5) act(OPEN, { tool: descriptor.tool ?? 'piano-roll' }); });
   const midi = jack({ device: device.id, port: 'midi-in', type: 'midi', dir: 'in', shape: 'din5', label: 'MIDI in', name: `${device.name ?? descriptor.name}: MIDI in` });
   sectionItems(el, 2).replaceChildren(h('div', { class: 'dwb-dev-stack' }, h('div', { class: 'dwb-dev-inset' }, display.el), link.el,
     h('div', { class: 'dwb-dev-keygrid', style: { '--cols': 2 } }, play.el, stop.el, undo.el, redo.el), openKey.el, midi.el));
@@ -115,7 +114,6 @@ export function front(ctx) {
     if (t?.tool) for (const o of tools) o.key.set(o.name === t.tool);
     if (typeof t?.snap === 'number') snap.set(t.snap);
     if (typeof t?.velocity === 'number') vel.set(t.velocity);
-    void legend; void setKeyDisabled; void EM_DASH;
   };
   wireLifecycle(el, device, KIND, paint, () => { mounted.destroy(); snap.destroy(); vel.destroy(); });
   el.dwbUpdate(device, ctx.live);

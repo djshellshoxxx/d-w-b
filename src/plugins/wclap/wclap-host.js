@@ -106,6 +106,7 @@ export class WclapInstance extends BaseInstance {
   get files() { return this.#files; }
   get meta() { return this.#meta; }
   /** Plugin-reported counters (processed blocks, dropped events, errors, memory bytes): leak and health checks. */
+  async sync() { if (this.#node) await this.#node.diag(); }
   async diag() { if (!this.#node) throw new PluginError('disposed', 'plugin instance is disposed'); return this.#node.diag(); }
 
   /* ----- parameters ----- */
