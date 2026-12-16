@@ -326,7 +326,7 @@ export function normalizeSpec(spec) {
   });
   return {
     units, finish: pick(theme.finish ?? spec.finish, FINISHES, 'black'), accent: color(theme.accent), legend: color(theme.legend),
-    name: str(spec.name ?? spec.unitSpec?.name), model: str(spec.model ?? spec.unitSpec?.model, 16), power: spec.power !== false,
+    name: str(spec.name ?? spec.unitSpec?.name), model: str(spec.model ?? spec.unitSpec?.model, 16), power: spec.power === true,
     heightMm: round(U_MM * units - PANEL_GAP_MM, 3), widthMm: RACK_WIDTH_MM, sections
   };
 }

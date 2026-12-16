@@ -714,18 +714,23 @@ export class RackStore extends EventTarget {
    * @returns {Promise<{token:string, revision:number, savedAt:string, unchanged:boolean, backups:object[], evicted:object[]}>}
    * @throws {RackError} invalid rack; {RackStoreError} 'not-loaded' | 'read-only' | 'conflict' | 'closed'
    */
-  async save(rack, options = {}) {
-    this.#assertOpen();
-    if (options.backup !== undefined && !BACKUP_OPTIONS.includes(options.backup)) throw new RackError('bad-command', 'Unknown backup label.');
-    const state = validateRack(rack);
-    if (!this.#loaded) throw new RackStoreError('Load the saved rack before saving, so existing data is never overwritten unreviewed.', 'not-loaded');
-    if (!this.#writer) throw new RackStoreError('Another page owns this rack. This page is read-only; export the rack file to keep changes.', 'read-only');
-    if (this.#state === 'conflict') throw new RackStoreError('Another page changed the saved rack. Reload before saving.', 'conflict');
-    const backup = options.backup ?? this.#pending?.backup;
-    this.#pending = { rack: state, text: JSON.stringify(state), backup };
+  save(rack, options = {}) {
+    try {
+      this.#assertOpen();
+      if (options.backup !== undefined && !BACKUP_OPTIONS.includes(options.backup)) throw new RackError('bad-command', 'Unknown backup label.');
+      const state = validateRack(rack);
+      if (!this.#loaded) throw new RackStoreError('Load the saved rack before saving, so existing data is never overwritten unreviewed.', 'not-loaded');
+      if (!this.#writer) throw new RackStoreError('Another page owns this rack. This page is read-only; export the rack file to keep changes.', 'read-only');
+      if (this.#state === 'conflict') throw new RackStoreError('Another page changed the saved rack. Reload before saving.', 'conflict');
+      const backup = options.backup ?? this.#pending?.backup;
+      this.#pending = { rack: state, text: JSON.stringify(state), backup };
+    } catch (error) {
+      return Promise.reject(error);
+    }
     if (!this.#firstAt) this.#firstAt = this.#clock();
     if (this.#state !== 'saving') this.#setState('dirty');
     const settled = new Promise((resolve, reject) => { this.#waiters.push({ resolve, reject }); });
+    // Fire-and-forget callers must not trigger unhandledrejection: failures are reported through status/events.
     settled.catch(() => {});
     if (options.immediate) this.flush().catch(() => {});
     else this.#schedule();
