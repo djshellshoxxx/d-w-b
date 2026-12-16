@@ -72,7 +72,7 @@
 }
 .tool-shell.ed-rec .rec-ladder::before { background: rgba(143, 247, 230, .13); }
 .tool-shell.ed-rec .rec-ladder::after { background: linear-gradient(90deg, #35e873 0 70%, #ffd23a 70% 90%, #ff4a3d 90%); clip-path: inset(0 calc(100% - var(--lv) * 100%) 0 0); }
-.tool-shell.ed-rec .rec-hold { left: calc(var(--hold) * 100% - 3.3333%); right: auto; width: 3.3333%; background: #fff; opacity: min(1, calc(var(--hold) * 100)); z-index: 1; }
+.tool-shell.ed-rec .rec-hold { left: calc(var(--hold) * 100% - 3.3333%); right: auto; width: 3.3333%; box-sizing: border-box; border-right: 2px solid transparent; background: #fff padding-box; -webkit-mask: none; mask: none; opacity: min(1, calc(var(--hold) * 100)); z-index: 1; }
 .tool-shell.ed-rec .rec-scale { position: relative; height: 15px; color: var(--ed-glass-dim); font: 700 11px/15px var(--dwb-tool-mono); }
 .tool-shell.ed-rec .rec-scale i { position: absolute; top: 0; font-style: normal; transform: translateX(-50%); }
 .tool-shell.ed-rec .rec-scale i:nth-child(1) { left: 0; transform: none; }
