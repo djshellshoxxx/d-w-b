@@ -25,3 +25,5 @@ Thumbs.db
 
 # Local tool state
 .serena/
+__pycache__/
+*.pyc
