@@ -1,7 +1,7 @@
 // Piano-roll thumbnail scene for the PC-4 / DR-2 screens: key strip, beat and bar grid, note blocks
 // (three velocity bands), drum lanes and a playhead, all from the real project notes passed in. With no
 // data it returns an honest dark grid and `empty: true`. Pure; unit-tested in node. MIT licence.
-import { scene, rectsPath, segmentsPath, polylinePath, clamp, fin, num, EM_DASH } from './scene.js';
+import { scene, rectsPath, segmentsPath, polylinePath, clamp, fin, EM_DASH } from './scene.js';
 
 const BLACK = new Set([1, 3, 6, 8, 10]);
 /** Drum voices in lane order (top to bottom). */
@@ -148,4 +148,3 @@ export function stepScene(o = {}) {
   return scene(w, h, layers, texts, { empty: noData, label: noData ? 'Drum pattern: no data' : `Drum pattern: ${drums.length} hits` });
 }
 
-export { num };

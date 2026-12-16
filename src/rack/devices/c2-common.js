@@ -1,0 +1,461 @@
+// Shared plumbing for the WS-C2 faceplates (effects trio, audio editor, arranger, export, patchbay,
+// plugin hosts): one injected stylesheet for what the UI kit does not draw (printed knob scales, screen
+// overlays, hot-spots, lamps, a decorative jog wheel), a panel wrapper that wires the update hooks and the
+// action protocol, and small pure helpers. Nothing here touches the document at import time, so the pure
+// parts are unit-tested in node. Every number that reaches the screen comes from real params or real live
+// data; a missing reading prints an em dash. MIT licence.
+import { panel, h, led, knob } from '../ui/kit.js';
+import { getKind } from '../core/device-kinds.js';
+import { scene, mountScene, clamp, fin, EM_DASH } from './draw/scene.js';
+
+export { EM_DASH, clamp, fin, scene };
+
+const STYLE_ID = 'dwb-c2-style';
+
+/** Finish presets from docs/HARDWARE_REFERENCE.md section 4 (CSS custom properties on the panel element). */
+export const FINISHES = Object.freeze({
+  matteBlack: { '--p1': '#222326', '--p2': '#121315', '--ear1': '#34363a', '--ear2': '#17181a' },
+  pewter: { '--p1': '#4a4d53', '--p2': '#2c2e33', '--ear1': '#5a5d63', '--ear2': '#2e3035' },
+  silver: { '--p1': '#d4d6da', '--p2': '#a9acb2', '--ear1': '#c9cbd0', '--ear2': '#979aa1' },
+  aubergine: { '--p1': '#3d2c4d', '--p2': '#1f1530', '--ear1': '#4b385d', '--ear2': '#241a33' },
+  forest: { '--p1': '#2b3a31', '--p2': '#141d18', '--ear1': '#34463b', '--ear2': '#18241d' },
+  oxblood: { '--p1': '#5a2a2e', '--p2': '#2b1215', '--ear1': '#6a3438', '--ear2': '#31161a' },
+  paper: { '--p1': '#e6e6e1', '--p2': '#c4c4be', '--ear1': '#d5d5cf', '--ear2': '#adada6' },
+  clapBlue: { '--p1': '#2b3a4c', '--p2': '#141c27', '--ear1': '#35465b', '--ear2': '#18212d' },
+  wamGreen: { '--p1': '#2b3d34', '--p2': '#131e19', '--ear1': '#344a3f', '--ear2': '#18261f' }
+});
+
+/** Screen phosphor / glass palettes for `mountScreen` (solid colours so contrast can be checked). */
+export const TINTS = Object.freeze({
+  cyan: { '--scr-bg': '#031416', '--scr-ink': '#5ef2e4', '--scr-dim': '#2b8f88', '--scr-text': '#8fd6cf', '--scr-grid': '#0e3a3a', '--scr-warn': '#ffb21a' },
+  green: { '--scr-bg': '#04100a', '--scr-ink': '#86f7a0', '--scr-dim': '#2f9a52', '--scr-text': '#8ed9a3', '--scr-grid': '#0d3320', '--scr-warn': '#ffb21a' },
+  amber: { '--scr-bg': '#140b02', '--scr-ink': '#ffb02e', '--scr-dim': '#9a6410', '--scr-text': '#e0a24a', '--scr-grid': '#3a2406', '--scr-warn': '#ff6a3a' },
+  rose: { '--scr-bg': '#13070a', '--scr-ink': '#ff7a80', '--scr-dim': '#a63d44', '--scr-text': '#f0a0a4', '--scr-grid': '#3a1217', '--scr-warn': '#ffb21a' },
+  violet: { '--scr-bg': '#0d0715', '--scr-ink': '#c9a4ff', '--scr-dim': '#6d4fa8', '--scr-text': '#c3aef0', '--scr-grid': '#241636', '--scr-warn': '#ffb21a' },
+  paper: { '--scr-bg': '#e8e6df', '--scr-ink': '#1a1c20', '--scr-dim': '#5a5e66', '--scr-text': '#2a2d33', '--scr-grid': '#c4c2ba', '--scr-warn': '#b0241a' }
+});
+
+// ------------------------------------------------------------------ stylesheet
+
+const C2_CSS = `
+.c2-mark { position: absolute; transform: translate(-50%, -50%); font: 700 max(8px, calc(2 * var(--mm)))/1 var(--font); letter-spacing: .02em; color: var(--legend, var(--ink)); opacity: .9; pointer-events: none; white-space: nowrap; }
+.c2-mark[data-end="1"] { opacity: .8; }
+.c2-sub { display: block; max-width: 100%; font: 700 max(8px, calc(2.1 * var(--mm)))/1 var(--font); letter-spacing: .09em; text-transform: uppercase; color: var(--legend, var(--ink)); opacity: .78; white-space: nowrap; pointer-events: none; text-align: center; }
+.c2-note { display: block; font: 600 max(8px, calc(2.1 * var(--mm)))/1.25 var(--font); letter-spacing: .05em; text-transform: uppercase; color: var(--legend, var(--ink)); opacity: .85; pointer-events: none; text-align: center; }
+.c2-rule { display: block; width: 100%; height: calc(1.6 * var(--mm)); min-height: 5px; border: 1px solid currentColor; border-bottom: 0; opacity: .55; box-sizing: border-box; margin-bottom: calc(.6 * var(--mm)); pointer-events: none; color: var(--legend, var(--ink)); }
+.c2-group { display: flex; flex-direction: column; align-items: stretch; gap: calc(.6 * var(--mm)); min-width: 0; }
+.c2-group__title { display: flex; align-items: center; gap: calc(1 * var(--mm)); font: 800 max(8px, calc(2.3 * var(--mm)))/1 var(--font); letter-spacing: .16em; text-transform: uppercase; color: var(--legend, var(--ink)); pointer-events: none; }
+.c2-group__title::before, .c2-group__title::after { content: ""; flex: 1; height: calc(1.2 * var(--mm)); min-height: 4px; border-top: 1px solid currentColor; opacity: .6; }
+.c2-group__title::before { border-left: 1px solid currentColor; flex: 0 0 calc(2 * var(--mm)); }
+.c2-group__title::after { border-right: 1px solid currentColor; }
+.c2-group__title > span { white-space: nowrap; }
+.c2-group__row { display: flex; align-items: flex-end; justify-content: center; gap: max(6px, calc(2 * var(--mm))); }
+.c2-lamp { display: flex; align-items: center; gap: calc(1 * var(--mm)); margin-top: calc(.8 * var(--mm)); pointer-events: none; }
+.c2-lamp .dwb-led { --sz: 2.6; }
+.c2-lamp > span { font: 800 max(8px, calc(2.2 * var(--mm)))/1 var(--font); letter-spacing: .12em; text-transform: uppercase; color: var(--legend, var(--ink)); opacity: .9; white-space: nowrap; }
+.c2-lamp[data-state="off"] > span, .c2-lamp[data-state="unknown"] > span { opacity: .7; }
+.c2-badge { display: inline-block; padding: calc(.6 * var(--mm)) calc(1.4 * var(--mm)); border-radius: calc(.8 * var(--mm)); border: 1px solid currentColor; font: 800 max(8px, calc(2.4 * var(--mm)))/1 var(--font); letter-spacing: .14em; text-transform: uppercase; color: var(--accent); pointer-events: none; white-space: nowrap; }
+.c2-scr { --scr-bg: #031416; --scr-ink: #5ef2e4; --scr-dim: #2b8f88; --scr-text: #8fd6cf; --scr-grid: #0e3a3a; --scr-warn: #ffb21a; position: absolute; inset: 0; background: var(--scr-bg); color: var(--scr-ink); overflow: hidden; }
+.c2-scr > svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.c2-scr .l-grid { fill: none; stroke: var(--scr-grid); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.c2-scr .l-axis { fill: none; stroke: var(--scr-dim); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.c2-scr .l-curve { fill: none; stroke: var(--scr-ink); stroke-width: 1.9; vector-effect: non-scaling-stroke; stroke-linejoin: round; stroke-linecap: round; }
+.c2-scr .l-faint { fill: none; stroke: var(--scr-dim); stroke-width: 1.2; vector-effect: non-scaling-stroke; stroke-dasharray: 4 3; }
+.c2-scr .l-area { fill: var(--scr-ink); fill-opacity: .16; stroke: none; }
+.c2-scr .l-wave { fill: var(--scr-ink); stroke: none; }
+.c2-scr .l-clip { fill: var(--scr-ink); fill-opacity: .72; stroke: var(--scr-bg); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.c2-scr .l-clip2 { fill: var(--scr-dim); fill-opacity: .9; stroke: var(--scr-bg); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.c2-scr .l-mark { fill: none; stroke: var(--scr-warn); stroke-width: 1.4; vector-effect: non-scaling-stroke; }
+.c2-scr .l-dot { fill: var(--scr-warn); stroke: none; }
+.c2-scr .l-bar { fill: var(--scr-ink); stroke: none; }
+.c2-scr .l-bar2 { fill: var(--scr-dim); stroke: none; }
+.c2-scr .l-play { fill: none; stroke: #fff; stroke-width: 1.4; vector-effect: non-scaling-stroke; }
+.c2-scr .l-fill { fill: var(--scr-ink); stroke: none; }
+.c2-ov { position: absolute; inset: 0; pointer-events: none; }
+.c2-ov > span { position: absolute; font: 700 max(8px, calc(2.2 * var(--mm)))/1 var(--font); letter-spacing: .05em; text-transform: uppercase; color: var(--scr-text); white-space: nowrap; transform: translate(var(--tx, 0), var(--ty, 0)); }
+.c2-ov > span[data-tone="ink"] { color: var(--scr-ink); }
+.c2-ov > span[data-tone="warn"] { color: var(--scr-warn); }
+.c2-ov > span[data-tone="big"] { font-size: max(11px, calc(4 * var(--mm))); letter-spacing: .1em; }
+.c2-hot { position: absolute; inset: 0; z-index: 4; display: block; width: 100%; height: 100%; margin: 0; padding: 0; border: 0; background: transparent; cursor: pointer; border-radius: inherit; -webkit-appearance: none; appearance: none; touch-action: manipulation; }
+.c2-hot:hover { background: rgba(255,255,255,.035); }
+.c2-hot:focus-visible { outline: 2px solid var(--select); outline-offset: -3px; }
+.c2-jog { --d: 40; position: relative; width: calc(var(--d) * var(--mm)); height: calc(var(--d) * var(--mm)); flex: none; border-radius: 50%; pointer-events: none;
+  background: radial-gradient(circle at 50% 50%, #0a0a0b 0 41%, transparent 41.5%), repeating-conic-gradient(from 0deg, #8d9097 0 .8deg, #c9ccd2 .8deg 1.7deg, #6d7077 1.7deg 2.4deg);
+  box-shadow: 0 0 0 calc(1.2 * var(--mm)) #0b0b0d, 0 0 0 calc(1.6 * var(--mm)) rgba(255,255,255,.2), 0 calc(1.6 * var(--mm)) calc(3 * var(--mm)) rgba(0,0,0,.65), inset 0 0 calc(2 * var(--mm)) rgba(0,0,0,.5); }
+.c2-jog::before { content: ""; position: absolute; inset: 14%; border-radius: 50%; background: radial-gradient(circle at 34% 28%, #d9dce1 0, #8a8d94 40%, #3d4046 100%); box-shadow: inset 0 calc(.5 * var(--mm)) calc(1 * var(--mm)) rgba(255,255,255,.45), inset 0 calc(-.8 * var(--mm)) calc(1.4 * var(--mm)) rgba(0,0,0,.5), 0 0 0 calc(.8 * var(--mm)) #101113; }
+.c2-jog::after { content: ""; position: absolute; left: 50%; top: 50%; width: 26%; height: 26%; transform: translate(-50%, -50%); border-radius: 50%; background: radial-gradient(circle at 40% 34%, #2c2e33, #0c0c0e); box-shadow: inset 0 calc(.6 * var(--mm)) calc(1 * var(--mm)) rgba(0,0,0,.9), 0 1px 0 rgba(255,255,255,.35); }
+.c2-text { font-family: var(--font); }
+.c2-bay { position: relative; display: block; flex: none; width: calc(var(--w) * var(--mm)); max-width: 100%; height: calc(var(--h) * var(--mm)); border-radius: calc(.8 * var(--mm)); background: linear-gradient(180deg, #050506, #111214); box-shadow: inset 0 calc(.8 * var(--mm)) calc(1.6 * var(--mm)) #000, 0 1px 0 rgba(255,255,255,.28); overflow: hidden; }
+.c2-sr { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.dwb-panel[data-device-kind] .dwb-btn[aria-disabled="true"] { opacity: .45; cursor: not-allowed; filter: saturate(.6); }
+@media (prefers-reduced-motion: reduce) { .c2-hot { transition: none; } }
+[data-plain] .c2-scr .l-curve, [data-plain] .c2-scr .l-wave { filter: none; }
+`;
+
+/**
+ * Inject the C2 stylesheet once per document (idempotent).
+ * @param {Document} [doc]
+ */
+export function ensureStyles(doc = globalThis.document) {
+  if (!doc || doc.getElementById(STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = STYLE_ID;
+  style.textContent = C2_CSS;
+  (doc.head ?? doc.documentElement).append(style);
+}
+
+// ------------------------------------------------------------------ pure helpers
+
+/**
+ * Plain object bucket of the live feed for one device ("meters" | "status" | "telemetry"), never undefined.
+ * @param {{meters?:object,status?:object,telemetry?:object}|undefined|null} live
+ * @param {'meters'|'status'|'telemetry'} bucket
+ * @param {string} id device id
+ * @returns {object}
+ */
+export function liveOf(live, bucket, id) {
+  const data = live && typeof live === 'object' ? live[bucket] : undefined;
+  const entry = data && typeof data === 'object' && Object.hasOwn(data, id) ? data[id] : undefined;
+  return entry && typeof entry === 'object' ? entry : {};
+}
+
+/**
+ * Number with fixed decimals and an explicit sign, or an em dash when the reading is missing.
+ * @param {number|null|undefined} v
+ * @param {number} [digits]
+ * @param {string} [unit]
+ * @returns {string}
+ */
+export function signed(v, digits = 1, unit = '') {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return EM_DASH;
+  const t = Math.abs(v) < 0.5 * 10 ** -digits ? 0 : v;
+  return `${t > 0 ? '+' : t < 0 ? '-' : ''}${Math.abs(t).toFixed(digits)}${unit}`;
+}
+
+/**
+ * Plain number text or an em dash.
+ * @param {number|null|undefined} v
+ * @param {number} [digits]
+ * @param {string} [unit]
+ * @returns {string}
+ */
+export function plain(v, digits = 0, unit = '') {
+  return typeof v === 'number' && Number.isFinite(v) ? `${v.toFixed(digits)}${unit}` : EM_DASH;
+}
+
+/**
+ * Is a session link cable patched into the device's `link` input?
+ * @param {{cables?:Array<{to:{device:string,port:string}}>}|null|undefined} state rack state
+ * @param {string} id device id
+ * @returns {boolean}
+ */
+export function hasLinkCable(state, id) {
+  return Array.isArray(state?.cables) && state.cables.some(c => c?.to?.device === id && c?.to?.port === 'link');
+}
+
+/**
+ * Lamp state following the PLUGIN_CRT_SPEC table: connected and active glows green with a text label;
+ * disconnected or off is dark; an unknown link is dark with a dash (no invented glow).
+ * @param {{bypassed?:boolean}} device
+ * @param {boolean|null|undefined} connected `null`/`undefined` = unknown
+ * @returns {{state:'on'|'bypassed'|'off'|'unknown', lit:boolean, text:string}}
+ */
+export function lampState(device, connected) {
+  if (device?.bypassed) return { state: 'bypassed', lit: false, text: 'Bypassed' };
+  if (connected === true) return { state: 'on', lit: true, text: 'Linked' };
+  if (connected === false) return { state: 'off', lit: false, text: 'No link' };
+  return { state: 'unknown', lit: false, text: EM_DASH };
+}
+
+/**
+ * Printed mark positions around a knob sweep (-135 .. +135 degrees from straight up) as percentages
+ * of the knob box, for `decorateKnob`.
+ * @param {number} at 0..1 along the sweep
+ * @param {number} [radius] fraction of the box half-size (1 = on the box edge)
+ * @returns {{left:number, top:number, angle:number}}
+ */
+export function markPosition(at, radius = 1.12) {
+  const angle = -135 + 270 * clamp(at, 0, 1);
+  const rad = angle * Math.PI / 180;
+  return { left: +(50 + 50 * radius * Math.sin(rad)).toFixed(2), top: +(50 - 50 * radius * Math.cos(rad)).toFixed(2), angle };
+}
+
+/**
+ * Pick the lit segment count for a gain-reduction ladder: segments are evenly spaced over `rangeDb`.
+ * Returns 0 for a missing reading (honest dark ladder).
+ * @param {number|null|undefined} reductionDb amount of gain reduction (sign ignored)
+ * @param {number} segments
+ * @param {number} rangeDb full-scale reduction
+ * @returns {number}
+ */
+export function reductionSegments(reductionDb, segments, rangeDb) {
+  if (typeof reductionDb !== 'number' || !Number.isFinite(reductionDb)) return 0;
+  const amount = Math.abs(reductionDb);
+  if (amount <= 0.05) return 0;
+  return Math.min(segments, Math.max(1, Math.ceil(clamp(amount / rangeDb, 0, 1) * segments - 1e-9)));
+}
+
+// ------------------------------------------------------------------ DOM helpers
+
+/**
+ * Apply a finish preset (and optional extra custom properties) to a panel element.
+ * @param {HTMLElement} el
+ * @param {keyof typeof FINISHES|object} preset
+ */
+export function applyFinish(el, preset) {
+  const props = typeof preset === 'string' ? FINISHES[preset] : preset;
+  if (props) for (const [k, v] of Object.entries(props)) el.style.setProperty(k, v);
+}
+
+/**
+ * Print marks (numerals / ticks text) around a knob and an optional sub-legend under it.
+ * @param {{el:HTMLElement,control:HTMLElement}|undefined} knobHandle kit knob handle (`el.dwb.controls.get(param)`)
+ * @param {{marks?:Array<{at:number,text:string,radius?:number}>, sub?:string}} spec
+ */
+export function decorateKnob(knobHandle, spec) {
+  if (!knobHandle?.control) return;
+  for (const m of spec.marks ?? []) {
+    const p = markPosition(m.at, m.radius ?? 1.14);
+    const mark = h('span', { class: 'c2-mark', 'aria-hidden': 'true', 'data-end': m.at <= 0 || m.at >= 1 ? '1' : '0', style: { left: `${p.left}%`, top: `${p.top}%` }, text: m.text });
+    knobHandle.control.append(mark);
+  }
+  if (spec.sub) knobHandle.el.append(h('span', { class: 'c2-sub', 'aria-hidden': 'true', text: spec.sub }));
+}
+
+/**
+ * Lamp with a text label (never colour alone). `set(lampState(...))` repaints.
+ * @param {{color?:string}} [o]
+ * @returns {{el:HTMLElement,set:(s:{state:string,lit:boolean,text:string})=>void}}
+ */
+export function lamp(o = {}) {
+  const l = led({ color: o.color ?? 'green', size: 2.6, on: false });
+  const text = h('span', { text: EM_DASH });
+  const el = h('div', { class: 'c2-lamp', 'data-state': 'unknown', role: 'status' }, l.el, text);
+  let last = '';
+  return {
+    el,
+    set(s) {
+      const key = `${s.state}|${s.text}`;
+      if (key === last) return;
+      last = key;
+      el.dataset.state = s.state;
+      l.set(s.lit);
+      text.textContent = s.text;
+      el.setAttribute('aria-label', `Link status: ${s.text}`);
+    }
+  };
+}
+
+/**
+ * A decorative jog wheel: brushed alloy graphic with no label, no focus and no pointer response.
+ * It claims no function (the title only says where the real controls are).
+ * @param {number} sizeMm
+ * @param {string} [title]
+ * @returns {HTMLElement}
+ */
+export function jogWheel(sizeMm = 40, title = 'Decorative wheel. The real controls are the knobs and the screen.') {
+  return h('div', { class: 'c2-jog', 'aria-hidden': 'true', 'data-decorative': '1', title, style: { '--d': sizeMm } });
+}
+
+/**
+ * Overlay labels (HTML text over an SVG scene so the type keeps a readable minimum size).
+ * @typedef {{x:number,y:number,text:string,anchor?:'start'|'middle'|'end',vAnchor?:'top'|'middle'|'bottom',tone?:'dim'|'ink'|'warn'|'big'}} OverlayLabel
+ */
+
+/**
+ * Mount a drawing surface in a kit screen: a themed div holding an SVG scene and an HTML label overlay.
+ * @param {{slot:HTMLElement,mount:(n:Node)=>void}} screenHandle kit screen
+ * @param {{tint?:keyof typeof TINTS, scene?:object, label?:string, preserve?:string}} [o]
+ * @returns {{root:HTMLElement,draw:(sc:object)=>void,labels:(list:OverlayLabel[])=>void,tint:(name:string)=>void,overlay:HTMLElement}}
+ */
+export function mountScreen(screenHandle, o = {}) {
+  const root = h('div', { class: 'c2-scr' });
+  const host = h('div', { style: { position: 'absolute', inset: '0' } });
+  const overlay = h('div', { class: 'c2-ov', 'aria-hidden': 'true' });
+  root.append(host, overlay);
+  screenHandle.mount(root);
+  let painter = null;
+  let key = '';
+  const applyTint = name => { for (const [k, v] of Object.entries(TINTS[name] ?? TINTS.cyan)) root.style.setProperty(k, v); };
+  applyTint(o.tint ?? 'cyan');
+  const api = {
+    root, overlay,
+    draw(sc) {
+      if (!painter) painter = mountScene(host, sc, { preserve: o.preserve ?? 'none' });
+      else painter.update(sc);
+    },
+    labels(list) {
+      const sig = JSON.stringify(list);
+      if (sig === key) return;
+      key = sig;
+      overlay.replaceChildren(...list.map(item => {
+        const ax = item.anchor === 'end' ? '-100%' : item.anchor === 'middle' ? '-50%' : '0';
+        const ay = item.vAnchor === 'bottom' ? '-100%' : item.vAnchor === 'middle' ? '-50%' : '0';
+        return h('span', { 'data-tone': item.tone ?? 'dim', style: { left: `${(clamp(item.x, 0, 1) * 100).toFixed(2)}%`, top: `${(clamp(item.y, 0, 1) * 100).toFixed(2)}%`, '--tx': ax, '--ty': ay }, text: item.text });
+      }));
+    },
+    tint: applyTint
+  };
+  if (o.scene) api.draw(o.scene);
+  return api;
+}
+
+/**
+ * Add a transparent full-size hot-spot button over a screen (opens the tool). Keyboard reachable.
+ * @param {{slot:HTMLElement}} screenHandle
+ * @param {string} label accessible name
+ * @param {()=>void} onActivate
+ * @returns {HTMLButtonElement}
+ */
+export function addHotspot(screenHandle, label, onActivate) {
+  const b = h('button', { type: 'button', class: 'c2-hot', 'aria-label': label, title: label });
+  b.addEventListener('click', e => { e.preventDefault(); onActivate(); });
+  screenHandle.slot.append(b);
+  return b;
+}
+
+/**
+ * Build the action emitter for a front. With `ctx.action` the app owns routing; without it the front raises
+ * the same `input` event a panel button raises, which RackView already routes to `onAction`.
+ * @param {{device:{id:string,kind:string},action?:(name:string,payload?:object)=>void}} ctx
+ * @param {()=>HTMLElement|null} getEl
+ * @returns {(name:string,payload?:object)=>void}
+ */
+export function makeFire(ctx, getEl) {
+  return (name, payload = {}) => {
+    if (typeof ctx.action === 'function') { ctx.action(name, payload); return; }
+    getEl()?.dispatchEvent(new CustomEvent('input', { bubbles: true, detail: { action: name, value: 1, payload, source: 'user' } }));
+  };
+}
+
+/**
+ * Route panel button actions through `ctx.action` (when the app provided one): a momentary button press
+ * (value 1) becomes `action(name, {})` and the raw event stops here so it is not delivered twice.
+ * @param {HTMLElement} el panel element
+ * @param {{action?:Function}} ctx
+ * @param {(name:string,payload?:object)=>void} fire
+ */
+export function interceptActions(el, ctx, fire) {
+  if (typeof ctx.action !== 'function') return;
+  el.addEventListener('input', e => {
+    const d = e.detail;
+    if (!d || typeof d.action !== 'string' || d.source === 'c2-passthrough') return;
+    e.stopPropagation();
+    if (d.value === 1 || d.value === true) fire(d.action, d.payload ?? {});
+  });
+}
+
+/**
+ * Wrap a kit panel into a front: finish, device-kind attribute, link lamp under the nameplate, action
+ * routing and the `dwbUpdate` / `dwbLive` / `dwbState` hooks.
+ * @param {object} ctx front context from RackView
+ * @param {object} spec panel spec
+ * @param {{kind:string, finish?:string|object, lampColor?:string, noLamp?:boolean, onUpdate?:(device:object,live:object)=>void, onLive?:(live:object,id:string)=>void,
+ *   onState?:(state:object)=>void}} o
+ * @returns {{el:HTMLElement, fire:(name:string,payload?:object)=>void, lamp:ReturnType<typeof lamp>|null, refreshLamp:()=>void}}
+ */
+export function buildFront(ctx, spec, o) {
+  ensureStyles();
+  const device = ctx.device;
+  const el = panel({ ...spec, deviceId: device.id });
+  el.dataset.deviceKind = o.kind;
+  if (o.finish) applyFinish(el, o.finish);
+  const fire = makeFire(ctx, () => el);
+  interceptActions(el, ctx, fire);
+  let current = device;
+  let lastLive = ctx.live ?? {};
+  let state = ctx.state ?? null;
+  const badge = o.noLamp ? null : lamp({ color: o.lampColor ?? 'green' });
+  if (badge) (el.querySelector('.dwb-section--brand') ?? el.querySelector('.dwb-panel__body'))?.append(badge.el);
+  const refreshLamp = () => {
+    if (!badge) return;
+    const reported = liveOf(lastLive, 'status', current.id).connected;
+    badge.set(lampState(current, typeof reported === 'boolean' ? reported : hasLinkCable(state, current.id)));
+  };
+  const baseUpdate = el.dwbUpdate;
+  const baseLive = el.dwbLive;
+  el.dwbUpdate = (next, live) => {
+    current = next ?? current;
+    if (live) lastLive = live;
+    baseUpdate(next, live);
+    refreshLamp();
+    o.onUpdate?.(current, lastLive);
+  };
+  el.dwbLive = (live, id) => {
+    lastLive = live ?? lastLive;
+    baseLive(live, id);
+    refreshLamp();
+    o.onLive?.(lastLive, id ?? current.id);
+  };
+  /** Optional hook for the app: call with the new rack state when cables change (link lamp, patchbay LEDs). */
+  el.dwbState = next => {
+    state = next;
+    refreshLamp();
+    o.onState?.(next);
+  };
+  refreshLamp();
+  return { el, fire, lamp: badge, refreshLamp, current: () => current, live: () => lastLive, state: () => state };
+}
+
+/**
+ * A group frame with a printed bracket title above a row of controls (silkscreen style). Returns the
+ * wrapper (put it in a spacer) and the row to append controls to.
+ * @param {string} title
+ * @returns {{el:HTMLElement,row:HTMLElement}}
+ */
+export function groupFrame(title) {
+  const row = h('div', { class: 'c2-group__row' });
+  const el = h('div', { class: 'c2-group' }, h('div', { class: 'c2-group__title', 'aria-hidden': 'true' }, h('span', { text: title })), row);
+  return { el, row };
+}
+
+/**
+ * Kit knob for a descriptor parameter (range, step, unit, curve and options come from device-kinds so
+ * the front can never disagree with the rack state). Extra look options pass through.
+ * @param {string} kind device kind
+ * @param {string} id parameter id (must exist in the descriptor)
+ * @param {{params?:object}} device
+ * @param {{label?:string,size?:number,style?:string,cap?:string,ring?:boolean,format?:(v:number)=>string}} [o]
+ * @returns {ReturnType<typeof knob>}
+ */
+export function makeKnob(kind, id, device, o = {}) {
+  const def = getKind(kind)?.params?.[id];
+  if (!def) throw new Error(`${kind} has no parameter "${id}"`);
+  return knob({ param: id, label: o.label ?? def.label, size: o.size ?? 12, style: o.style, cap: o.cap, ring: o.ring, def, value: device?.params?.[id] ?? def.initial, format: o.format });
+}
+
+/**
+ * Register hand-built kit controls with a panel so `dwb.set / setMany / update` drive them and
+ * `dwb.destroy` releases them.
+ * @param {HTMLElement} el panel element from `panel()`
+ * @param {Array<{param:string,set:Function,destroy?:Function}>} handles
+ */
+export function registerControls(el, handles) {
+  for (const handle of handles) if (handle.param) el.dwb.controls.set(handle.param, handle);
+  const base = el.dwb.destroy;
+  el.dwb.destroy = () => { base(); for (const handle of handles) handle.destroy?.(); };
+}
+
+/**
+ * Smallest and largest of a numeric list ignoring non-finite values.
+ * @param {number[]} list
+ * @returns {{lo:number,hi:number}|null}
+ */
+export function extent(list) {
+  let lo = Infinity, hi = -Infinity;
+  for (const v of list) if (typeof v === 'number' && Number.isFinite(v)) { if (v < lo) lo = v; if (v > hi) hi = v; }
+  return lo <= hi ? { lo, hi } : null;
+}
+
+/**
+ * Log-spaced values from `lo` to `hi` inclusive.
+ * @param {number} lo
+ * @param {number} hi
+ * @param {number} n points (>= 2)
+ * @returns {number[]}
+ */
+export function logSpace(lo, hi, n) {
+  const count = Math.max(2, Math.round(n));
+  const a = Math.log(lo), b = Math.log(hi);
+  return Array.from({ length: count }, (_, i) => Math.exp(a + (b - a) * i / (count - 1)));
+}

@@ -95,11 +95,12 @@ export async function createWamInstance({ context, entry, registry, source, conf
     const mod = await raceAbort(importer(moduleUrl), signal);
     const Wam = mod?.default;
     if (typeof Wam?.createInstance !== 'function') throw new PluginError('bad-module', 'The module does not export a WAM class with createInstance().');
-    let created = false, pending = Wam.createInstance(groupId, context);
+    let abandoned = false;
+    const pending = Wam.createInstance(groupId, context);
     // If the caller gives up (timeout/abort) while the module is still creating its node, destroy it when it arrives.
-    pending.then(wam => { if (!created) { try { wam.audioNode?.destroy?.(); } catch { /* ignore */ } } }, () => {});
-    const wam = await raceAbort(pending, signal);
-    created = true;
+    pending.then(late => { if (abandoned) { try { late.audioNode?.destroy?.(); } catch { /* ignore */ } } }, () => {});
+    let wam;
+    try { wam = await raceAbort(pending, signal); } catch (error) { abandoned = true; throw error; }
     const instance = new WamInstance({ wam, context, entry, kind: entry?.kind ?? hint.kind, sha256: sha });
     try { await raceAbort(instance.settle(), signal); } catch (error) { instance.dispose(); throw error; }
     return instance;
