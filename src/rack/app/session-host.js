@@ -9,6 +9,8 @@ import { RateCounter } from './live.js';
 export const ERROR_STATUS = /failed|unavailable|did not respond|invalid/i;
 
 const MIDI_LOG = 8;
+/** Edits of one control closer together than this are one gesture (one project undo step). */
+export const GESTURE_MS = 600;
 const hex = byte => byte.toString(16).padStart(2, '0').toUpperCase();
 
 /**
@@ -91,7 +93,7 @@ export class SessionHost extends EventTarget {
   #rate = new RateCounter();
   #log = [];
   #frozen = false;
-  #gesture = { key: null, revision: -1 };
+  #gesture = { key: null, revision: -1, at: 0 };
   #chain = Promise.resolve();
   #now;
 
@@ -236,10 +238,12 @@ export class SessionHost extends EventTarget {
     const c = this.#controller;
     // One edit at a time, in order: the undo-then-apply of a gesture must not interleave with the next edit.
     const run = this.#chain.then(() => this.perform(async () => {
-      if (key && this.#gesture.key === key && this.#gesture.revision === c.revision && c.undoDepth > 0) await c.undo();
+      const g = this.#gesture;
+      const continuing = key && g.key === key && g.revision === c.revision && c.undoDepth > 0 && this.#now() - g.at < GESTURE_MS;
+      if (continuing) await c.undo();
       const before = c.revision;
       await c.dispatch(command);
-      this.#gesture = { key: c.revision === before ? this.#gesture.key : key || null, revision: c.revision };
+      this.#gesture = { key: c.revision === before ? g.key : key || null, revision: c.revision, at: this.#now() };
     }));
     this.#chain = run.catch(() => false);
     return run;

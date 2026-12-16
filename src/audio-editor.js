@@ -90,7 +90,7 @@ function tickStep(seconds, width) {
 }
 function flag(g, x, dir, mid, c) {
   const x0 = dir > 0 ? x : x - FLAG_W, y0 = mid - FLAG_H / 2;
-  g.fillStyle = c.handle; g.beginPath(); g.roundRect(x0, y0, FLAG_W, FLAG_H, 3); g.fill();
+  g.fillStyle = c.handle; g.beginPath(); if (g.roundRect) g.roundRect(x0, y0, FLAG_W, FLAG_H, 3); else g.rect(x0, y0, FLAG_W, FLAG_H); g.fill();
   g.strokeStyle = 'rgba(20,12,0,.75)'; g.lineWidth = 1; g.beginPath();
   for (const dx of [4, 7, 10]) { g.moveTo(x0 + dx + .5, y0 + 8); g.lineTo(x0 + dx + .5, y0 + FLAG_H - 8); }
   g.stroke();
@@ -225,19 +225,34 @@ function cancelDrag() {
   if(wave.hasPointerCapture(previous.id))wave.releasePointerCapture(previous.id);
 }
 function frameAt(e) { const rect=wave.getBoundingClientRect(); return Math.max(0,Math.min(editor.frames,Math.round((e.clientX-rect.left)/rect.width*editor.frames))); }
+// Trim handles: a press within reach of a selection edge (22 px each side on touch/pen = a 44 px target, 9 px for a
+// mouse) grabs that edge and keeps the other edge as the anchor; anywhere else starts a new selection as before.
+function edgeAt(e) {
+  const range=selection(); if(!editor||!range)return null;
+  const rect=wave.getBoundingClientRect(), x=e.clientX-rect.left, reach=e.pointerType==='mouse'?9:22;
+  const start=range.start/editor.frames*rect.width, end=range.end/editor.frames*rect.width;
+  const ds=Math.abs(x-start), de=Math.abs(x-end);
+  if(Math.min(ds,de)>reach)return null;
+  return ds<=de?{anchor:range.end,edge:range.start}:{anchor:range.start,edge:range.end};
+}
+function dragFrame(e) { return Math.max(0,Math.min(editor.frames,frameAt(e)+drag.offset)); }
 wave.addEventListener('pointerdown',e=>{
   if(!editor||busy||drag||!e.isPrimary||e.button!==0)return;
+  const grab=edgeAt(e);
   try { wave.setPointerCapture(e.pointerId); } catch { return; }
-  stop(); drag={id:e.pointerId,start:frameAt(e),previousStart:$('start').value,previousEnd:$('end').value};
+  stop(); drag={id:e.pointerId,start:grab?grab.anchor:frameAt(e),offset:grab?grab.edge-frameAt(e):0,previousStart:$('start').value,previousEnd:$('end').value};
 });
 wave.addEventListener('pointermove',e=>{
-  if(drag?.id!==e.pointerId)return;
-  const end=frameAt(e); setSelection(Math.min(drag.start,end),Math.max(drag.start,end));
+  if(drag?.id!==e.pointerId){
+    if(!drag&&e.pointerType==='mouse')wave.style.cursor=edgeAt(e)?'ew-resize':'';
+    return;
+  }
+  const end=dragFrame(e); setSelection(Math.min(drag.start,end),Math.max(drag.start,end));
 });
 for(const type of ['pointerup','pointercancel','lostpointercapture']) wave.addEventListener(type,e=>{
   if(drag?.id!==e.pointerId)return;
   if(type!=='pointerup'){cancelDrag();return;}
-  const end=frameAt(e); setSelection(Math.min(drag.start,end),Math.max(drag.start,end));
+  const end=dragFrame(e); setSelection(Math.min(drag.start,end),Math.max(drag.start,end));
   drag=null;
 });
 window.addEventListener('keydown',event=>{
