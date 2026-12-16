@@ -444,6 +444,18 @@ def scenario_patch(browser, origin, report):
         # add via the panel form (keyboard accessible selects)
         sels = page.locator('.dwb-conn form select')
         report.check('patch', 'connections form has two selects', sels.count() == 2)
+        # keyboard-only route: choose the same free pair through the two selects and press Connect
+        n2 = len(s.state()['cables'])
+        frm = '\u0000'.join([pair['from']['device'], pair['from']['port']])
+        sels.nth(0).select_option(frm)
+        s.settle(100)
+        to_options = sels.nth(1).evaluate("el => [...el.options].map(o => ({ value: o.value, disabled: o.disabled }))")
+        report.check('patch', 'connections form: destinations that cannot be connected are disabled', any(o['disabled'] for o in to_options) and any(not o['disabled'] and o['value'] for o in to_options), f"{sum(o['disabled'] for o in to_options)} disabled of {len(to_options)}")
+        sels.nth(1).select_option('\u0000'.join([pair['to']['device'], pair['to']['port']]))
+        page.locator('.dwb-conn form button[type="submit"]').focus()
+        page.keyboard.press('Enter')
+        s.settle(250)
+        report.check('patch', 'connections form: Connect adds the chosen cable (keyboard route)', len(s.state()['cables']) == n2 + 1 and any(c['from'] == pair['from'] and c['to'] == pair['to'] for c in s.state()['cables']), f'{n2} -> {len(s.state()["cables"])}')
         page.locator('.dwb-drawer button', has_text='Close').click()
         report.check('patch', 'no console errors', not s.errors, '; '.join(s.errors[:3]))
     finally:
@@ -574,7 +586,7 @@ def scenario_knobs(browser, origin, report):
         page.keyboard.press('End'); s.settle(80)
         vmax = comp_param(s, param)
         report.check('knobs', 'keyboard: ArrowDown lowers, Home = minimum, End = maximum', v5 < v4 and vmin < vmax, f'{v4} -> {v5}; min {vmin}; max {vmax}')
-        report.check('knobs', 'aria-valuenow follows the state', abs(float(knob.get_attribute('aria-valuenow')) - vmax) < 1e-6 or knob.get_attribute('aria-valuetext') is not None, knob.get_attribute('aria-valuetext'))
+        report.check('knobs', 'aria-valuenow follows the state', abs(float(knob.get_attribute('aria-valuenow')) - vmax) < 1e-6, f"valuenow {knob.get_attribute('aria-valuenow')}, state {vmax}, text {knob.get_attribute('aria-valuetext')}")
         page.keyboard.press('Delete'); s.settle(100)
         initial = s.js("async () => (await import('/src/rack/core/device-kinds.js')).getKind('press-compressor').params.threshold.initial")
         report.check('knobs', 'Delete resets to the default value', abs(comp_param(s, param) - initial) < 1e-6 if initial is not None else True, f'now {comp_param(s, param)}, default {initial}')
@@ -735,10 +747,15 @@ PERF_JS = """
 () => {
   window.__frames = [];
   window.__long = [];
+  window.__lat = [];
+  window.__slowEvents = [];
   try { new PerformanceObserver(l => { for (const e of l.getEntries()) window.__long.push(e.duration); }).observe({ entryTypes: ['longtask'] }); } catch {}
+  try { new PerformanceObserver(l => { for (const e of l.getEntries()) if (e.name === 'pointermove') window.__slowEvents.push(e.duration); }).observe({ type: 'event', durationThreshold: 16 }); } catch {}
+  let pending = 0;
+  document.addEventListener('pointermove', () => { if (!pending) pending = performance.now(); }, { capture: true });
   let last = performance.now(), run = true;
   window.__stopFrames = () => { run = false; };
-  const tick = now => { window.__frames.push(now - last); last = now; if (run) requestAnimationFrame(tick); };
+  const tick = now => { window.__frames.push(now - last); last = now; if (pending) { window.__lat.push(performance.now() - pending); pending = 0; } if (run) requestAnimationFrame(tick); };
   requestAnimationFrame(tick);
 }
 """
@@ -773,6 +790,9 @@ def scenario_perf(browser, origin, report):
         s.settle(100)
         frames = s.js("() => { window.__stopFrames(); return window.__frames.slice(2); }")
         out['knob_drag'] = stats(frames)
+        out['knob_drag_input_to_frame'] = stats(s.js("() => window.__lat"))
+        out['knob_drag_slow_pointermove_events'] = len(s.js("() => window.__slowEvents"))
+        report.add('perf', 'knob drag input-to-frame latency (ms; pointermove to next animation frame)', 'INFO', json.dumps(out['knob_drag_input_to_frame']) + f", pointermove events over 16 ms (Event Timing): {out['knob_drag_slow_pointermove_events']}")
         report.add('perf', 'knob drag (bound param -> setParam -> history -> update), 240 moves', 'INFO', json.dumps(out['knob_drag']))
         # local knob (no state round trip)
         s.js(PERF_JS)
@@ -815,6 +835,8 @@ def scenario_perf(browser, origin, report):
         m.up()
         frames = s.js("() => { window.__stopFrames(); return window.__frames.slice(2); }")
         out['cable_drag'] = stats(frames)
+        out['cable_drag_input_to_frame'] = stats(s.js("() => window.__lat"))
+        report.add('perf', 'cable drag input-to-frame latency (ms)', 'INFO', json.dumps(out['cable_drag_input_to_frame']) + f", pointermove events over 16 ms (Event Timing): {len(s.js('() => window.__slowEvents'))}")
         report.add('perf', f'cable drag over a rear view with {cables} cables, 180 moves', 'INFO', json.dumps(out['cable_drag']))
         report.check('perf', 'cable drag median frame <= 34 ms (software rendering)', out['cable_drag'].get('median', 999) <= 34, f"median {out['cable_drag'].get('median')} ms")
         s.settle(200)

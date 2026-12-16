@@ -3,6 +3,10 @@
 // src/plugins/sources/daewaeb-clap/layout-check.c (clang --target=wasm32 static asserts against CLAP 1.2.11 headers).
 // ABI source: https://github.com/WebCLAP/.github/blob/main/profile/README.md ("A WCLAP is a CLAP module compiled to WebAssembly").
 // Written from the CLAP headers and the WCLAP spec text; no code copied from wclap-host-js / browser-test-host (they ship no LICENSE file).
+// Hardening (WS-E2): bounds-checked import scan, capped params/strings/state/webview messages, malloc fallback via cabi_realloc, memory growth guard.
+import { LIMITS } from '../limits.js';
+import { inspectImports, WASI_ALLOWED } from '../wasm-scan.js';
+export { inspectImports, WASI_ALLOWED };
 
 // AudioWorkletGlobalScope exposes neither TextEncoder nor TextDecoder (verified in Chromium): minimal UTF-8 fallbacks.
 const textEncoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : { encode: s => { const o = []; for (const ch of s) { let c = ch.codePointAt(0);
@@ -10,37 +14,6 @@ const textEncoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : { e
 const textDecoder = typeof TextDecoder !== 'undefined' ? new TextDecoder() : { decode: b => { let s = '', i = 0; while (i < b.length) { const c = b[i++]; let cp;
   if (c < 0x80) cp = c; else if (c < 0xe0) cp = (c & 31) << 6 | b[i++] & 63; else if (c < 0xf0) { cp = (c & 15) << 12 | (b[i++] & 63) << 6; cp |= b[i++] & 63; } else { cp = (c & 7) << 18 | (b[i++] & 63) << 12; cp |= (b[i++] & 63) << 6; cp |= b[i++] & 63; } s += String.fromCodePoint(cp); } return s; } };
 const nowMs = () => typeof performance !== 'undefined' ? performance.now() : Date.now(); // no performance object in AudioWorkletGlobalScope
-
-/* ---------- wasm binary helpers ---------- */
-function leb(bytes, pos) { let r = 0, s = 0, b; do { b = bytes[pos.p++]; r += (b & 127) * 2 ** s; s += 7; } while (b & 128); return r; }
-function limits(bytes, pos) { const flags = leb(bytes, pos), initial = leb(bytes, pos); const maximum = flags & 1 ? leb(bytes, pos) : undefined; return { initial, maximum, shared: !!(flags & 2), is64: !!(flags & 4) }; }
-
-/** Reads the import section (Module.imports() omits memory limits). Returns { memory: {module,name,initial,maximum,shared}|null, wasi: boolean }. */
-export function inspectImports(bytes) {
-  bytes = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  const pos = { p: 8 }, out = { memory: null, wasi: false, imports: [] };
-  while (pos.p < bytes.length) {
-    const id = bytes[pos.p++], size = leb(bytes, pos), end = pos.p + size;
-    if (id === 2) {
-      const n = leb(bytes, pos);
-      for (let i = 0; i < n; i++) {
-        const ml = leb(bytes, pos), module = textDecoder.decode(bytes.subarray(pos.p, pos.p + ml)); pos.p += ml;
-        const nl = leb(bytes, pos), name = textDecoder.decode(bytes.subarray(pos.p, pos.p + nl)); pos.p += nl;
-        const kind = bytes[pos.p++]; out.imports.push(`${module}.${name}`);
-        if (/^wasi/.test(module)) out.wasi = true;
-        if (kind === 0) leb(bytes, pos);
-        else if (kind === 1) { pos.p++; limits(bytes, pos); }
-        else if (kind === 2) { const l = limits(bytes, pos); if (!out.memory) out.memory = { module, name, ...l }; }
-        else if (kind === 3) pos.p += 2;
-        else if (kind === 4) { pos.p++; leb(bytes, pos); }
-        else throw new Error('unsupported import kind ' + kind);
-      }
-      break;
-    }
-    pos.p = end;
-  }
-  return out;
-}
 
 /** Builds a wasm module that re-exports JS callbacks as real wasm functions (Table.set only accepts those).
  *  sigs: strings "R:PPP" with i=i32 I=i64 f=f32 d=f64; R may be empty for void. Returns a function table-ready exports object. */
@@ -63,7 +36,7 @@ function forwardingExports(sigs, callbacks) {
 }
 
 /** Minimal wasi_snapshot_preview1 for reactor-style WCLAPs (libc init only: no files, no sockets). Enough for the Signalsmith builds. */
-export function makeWasiStubs(getMemory, { onWrite = () => {} } = {}) {
+export function makeWasiStubs(getMemory, { onWrite = () => {}, maxWrite = 4096 } = {}) {
   const dv = () => new DataView(getMemory().buffer);
   let seed = 0x9e3779b9;
   return {
@@ -78,12 +51,13 @@ export function makeWasiStubs(getMemory, { onWrite = () => {} } = {}) {
     fd_read: () => 52, fd_seek: () => 70,
     fd_write: (fd, iovs, n, nwritten) => {
       const v = dv(); let total = 0, text = '';
-      for (let i = 0; i < n; i++) { const p = v.getUint32(iovs + i * 8, true), l = v.getUint32(iovs + i * 8 + 4, true); text += textDecoder.decode(new Uint8Array(getMemory().buffer, p, l).slice() /* VIEW.slice() copies to non-shared memory; TextDecoder rejects SharedArrayBuffer views */); total += l; }
+      if (n > 1024) return 28; // EINVAL: absurd iovec count
+      for (let i = 0; i < n; i++) { const p = v.getUint32(iovs + i * 8, true), l = v.getUint32(iovs + i * 8 + 4, true); total += l; if (text.length < maxWrite) text += textDecoder.decode(new Uint8Array(getMemory().buffer, p, Math.min(l, maxWrite)).slice() /* VIEW.slice() copies to non-shared memory; TextDecoder rejects SharedArrayBuffer views */); }
       onWrite(fd, text); v.setUint32(nwritten, total, true); return 0;
     },
     proc_exit: code => { throw new Error('WCLAP called proc_exit(' + code + ')'); },
     sched_yield: () => 0,
-    random_get: (p, n) => { const b = new Uint8Array(getMemory().buffer, p, n); for (let i = 0; i < n; i++) { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; b[i] = seed & 255; } return 0; },
+    random_get: (p, n) => { if (n > 1 << 20) return 28; const b = new Uint8Array(getMemory().buffer, p, n); for (let i = 0; i < n; i++) { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; b[i] = seed & 255; } return 0; },
   };
 }
 
@@ -111,7 +85,7 @@ export class WclapModule {
   }
   /** Synchronous path for AudioWorkletProcessor constructors: module compiled + info inspected on the main thread, both structured-cloned over. */
   static fromCompiled(o) { const m = new WclapModule(o, o.module, o.info); m.#start(); return m; }
-  #o; #module; #info; #instance; #memory; #table; #fn = {}; #hostFnBase; #plugins = new Map(); #nextId = 1; #arenaPool = [];
+  #o; #module; #info; #instance; #memory; #table; #fn = {}; #hostFnBase; #plugins = new Map(); #nextId = 1; #arenaPool = []; #malloc = null; #disposed = false;
   hostExt = {}; entryPtr = 0; factoryPtr = 0; info;
   constructor(o, module, info) { this.#o = o; this.#module = module; this.#info = info; this.info = info; }
 
@@ -121,22 +95,25 @@ export class WclapModule {
   dv() { return new DataView(this.#memory.buffer); }
   call(fnIndex, ...args) { return this.#table.get(fnIndex)(...args); }
   fnAt(ptr) { return this.dv().getUint32(ptr, true); }
-  malloc(n) { const p = this.#instance.exports.malloc(n); if (!p) throw new Error('WCLAP malloc failed (' + n + ')'); return p; }
+  malloc(n) { if (this.#disposed) throw new Error('WCLAP module is disposed'); const p = this.#malloc(n); if (!p) throw new Error('WCLAP malloc failed (' + n + ')'); return p; }
+  /** Current linear-memory size in bytes (shared or not). */
+  memoryBytes() { return this.#memory ? this.#memory.buffer.byteLength : 0; }
   cstr(s) { const b = textEncoder.encode(s); const p = this.malloc(b.length + 1); this.u8().set(b, p); this.u8()[p + b.length] = 0; return p; }
-  readCstr(p) { if (!p) return ''; const u = this.u8(); let e = p; while (u[e]) e++; return textDecoder.decode(u.slice(p, e)); }
+  readCstr(p, max = LIMITS.maxStringBytes) { if (!p) return ''; const u = this.u8(); let e = p; while (e < p + max && u[e]) e++; return textDecoder.decode(u.slice(p, e)); }
   readCstrFixed(p, cap) { const u = this.u8(); let e = p; while (e < p + cap && u[e]) e++; return textDecoder.decode(u.slice(p, e)); }
 
   #start() {
     const imports = {}, mi = this.#info.memory;
     let importedMemory = null;
     if (mi) {
-      const ceiling = this.#o.maximumMemoryPages ?? 32768;
+      const ceiling = Math.min(this.#o.maximumMemoryPages ?? LIMITS.maxMemoryPages, LIMITS.maxMemoryPages);
       const maximum = Math.min(mi.maximum ?? ceiling, ceiling);
       if (mi.initial > maximum) throw new RangeError(`WCLAP memory minimum ${mi.initial} pages exceeds ceiling ${maximum}`);
       importedMemory = this.#o.memory || new WebAssembly.Memory({ initial: mi.initial, maximum, shared: mi.shared });
       (imports[mi.module] ||= {})[mi.name] = importedMemory;
     }
     if (this.#info.wasi) imports.wasi_snapshot_preview1 = makeWasiStubs(() => this.#memory, { onWrite: this.#o.onLog || (() => {}) });
+    if (this.#info.imports?.some(i => !/^(env\.memory|wasi_snapshot_preview1\.)/.test(i))) throw new Error('WCLAP imports something this host does not provide');
     this.#instance = new WebAssembly.Instance(this.#module, imports); // sync: works for any precompiled Module
     const ex = this.#instance.exports;
     this.#memory = importedMemory || ex.memory;
@@ -148,7 +125,7 @@ export class WclapModule {
     if (!(ex.clap_entry instanceof WebAssembly.Global)) throw new Error('WCLAP must export clap_entry (a global holding the clap_plugin_entry address)');
     if (typeof ex.clap_entry.value === 'bigint') throw new Error('wasm64 WCLAPs are not supported');
     if (typeof ex._initialize === 'function') ex._initialize();
-    if (typeof ex.malloc !== 'function') ex.malloc = n => ex.cabi_realloc(0, 0, 8, n);
+    this.#malloc = typeof ex.malloc === 'function' ? n => ex.malloc(n) : n => ex.cabi_realloc(0, 0, 8, n); // exports objects are frozen: keep the fallback here
     this.#installHostFns();
     this.entryPtr = ex.clap_entry.value;
     const dv = () => this.dv();
@@ -172,13 +149,13 @@ export class WclapModule {
       params_request_flush: h => P(this.#hostData(h))?.emit('params-flush'),
       state_mark_dirty: h => P(this.#hostData(h))?.emit('state-dirty'), latency_changed: h => P(this.#hostData(h))?.emit('latency-changed'),
       log_log: (h, severity, msg) => P(this.#hostData(h))?.emit('log', { severity, text: this.readCstr(msg) }),
-      webview_send: (h, buf, size) => { const p = P(this.#hostData(h)); if (!p || !p.webviewOpen) return 0; p.emit('webview-message', this.u8().slice(buf, buf + size)); return 1; },
+      webview_send: (h, buf, size) => { const p = P(this.#hostData(h)); if (!p || !p.webviewOpen || size > LIMITS.maxWebviewMessageBytes) return 0; p.emit('webview-message', this.u8().slice(buf, buf + size)); return 1; },
       // list/stream callbacks receive the struct pointer; its first field (ctx) carries our instance id
       ievents_size: l => P(this.#ctx(l))?.inEventPtrs.length ?? 0,
       ievents_get: (l, i) => P(this.#ctx(l))?.inEventPtrs[i] ?? 0,
       oevents_try_push: (l, ev) => { const p = P(this.#ctx(l)); if (!p) return 0; p.outEvents.push(p.decodeEvent(ev)); return 1; },
       istream_read: (st, buf, size) => { const s = P(this.#ctx(st)); if (!s?.src) return -1n; const n = Math.min(s.src.maxChunk, s.src.bytes.length - s.src.pos, Number(size)); self.u8().set(s.src.bytes.subarray(s.src.pos, s.src.pos + n), buf); s.src.pos += n; return BigInt(n); },
-      ostream_write: (st, buf, size) => { const s = P(this.#ctx(st)); if (!s?.sink) return -1n; s.sink.push(self.u8().slice(buf, buf + Number(size))); return size; },
+      ostream_write: (st, buf, size) => { const s = P(this.#ctx(st)); if (!s?.sink) return -1n; const n = Number(size); s.sinkBytes = (s.sinkBytes || 0) + n; if (n < 0 || s.sinkBytes > LIMITS.maxStateBytes) { s.sinkOverflow = true; return -1n; } s.sink.push(self.u8().slice(buf, buf + n)); return size; },
     };
     const exportsF = forwardingExports(HOST_FNS.map(([, s]) => s), HOST_FNS.map(([n]) => impl[n]));
     const base = this.#table.length;
@@ -203,21 +180,28 @@ export class WclapModule {
 
   /** Plugin descriptors from the factory. */
   plugins() {
-    const out = [], count = this.call(this.fnAt(this.factoryPtr), this.factoryPtr);
+    const out = [], count = Math.min(this.call(this.fnAt(this.factoryPtr), this.factoryPtr) >>> 0, LIMITS.maxPluginsPerModule);
     for (let i = 0; i < count; i++) {
       const d = this.call(this.fnAt(this.factoryPtr + 4), this.factoryPtr, i), dv = this.dv();
       const s = o => this.readCstr(dv.getUint32(d + o, true));
-      const features = []; for (let fp = dv.getUint32(d + 44, true); fp && dv.getUint32(fp, true); fp += 4) features.push(this.readCstr(dv.getUint32(fp, true)));
+      const features = []; for (let fp = dv.getUint32(d + 44, true); fp && dv.getUint32(fp, true) && features.length < 32; fp += 4) features.push(this.readCstr(dv.getUint32(fp, true), 64));
       out.push({ id: s(12), name: s(16), vendor: s(20), url: s(24), manualUrl: s(28), supportUrl: s(32), version: s(36), description: s(40), features });
     }
     return out;
   }
   createPlugin(id) { return new WclapPlugin(this, id); }
-  deinit() { this.call(this.fnAt(this.entryPtr + 16)); }
+  /** clap_entry.deinit(), then drop every reference so the instance, table and memory can be collected. Safe to call twice. */
+  deinit() {
+    if (this.#disposed) return;
+    try { this.call(this.fnAt(this.entryPtr + 16)); } finally {
+      this.#disposed = true; this.#plugins.clear(); this.#arenaPool.length = 0; this.hostExt = {};
+      this.#instance = null; this.#table = null; this.#malloc = null; this.#memory = null;
+    }
+  }
 }
 
 export class WclapPlugin {
-  #m; trustEvents = false; listeners = {}; inEventPtrs = []; outEvents = []; src = null; sink = null; webviewOpen = false;
+  #m; scratch = new Map(); trustEvents = false; listeners = {}; inEventPtrs = []; outEvents = []; src = null; sink = null; webviewOpen = false;
   constructor(m, id) {
     this.#m = m; this.id = id; this.ctx = m._register(this);
     const hp = m.malloc(48); const dv = m.dv();
@@ -248,21 +232,33 @@ export class WclapPlugin {
   #call(name, slot, ...a) { return this.#m.call(this.#ext(name, slot), this.ptr, ...a); }
 
   /* ---- ports / params / state / latency ---- */
+  /** Grow-only scratch buffer in plugin memory: repeated calls (param polling, UI messages) never allocate again. */
+  #buf(name, size) {
+    const have = this.scratch.get(name);
+    if (have && have.cap >= size) return have.ptr;
+    let cap = 256; while (cap < size) cap *= 2;
+    const ptr = this.#m.malloc(cap); this.scratch.set(name, { ptr, cap }); return ptr;
+  }
+  #cstr(name, text, max = 1024) {
+    const bytes = textEncoder.encode(String(text)).subarray(0, max), p = this.#buf(name, bytes.length + 1);
+    const u = this.#m.u8(); u.set(bytes, p); u[p + bytes.length] = 0; return p;
+  }
   audioPorts() {
     if (!this.ext['clap.audio-ports']) return { inputs: [], outputs: [] };
-    const m = this.#m, info = m.malloc(276), res = { inputs: [], outputs: [] };
+    const m = this.#m, info = this.#buf('ainfo', 276), res = { inputs: [], outputs: [] };
     for (const [isIn, list] of [[1, res.inputs], [0, res.outputs]]) {
-      const n = this.#call('clap.audio-ports', 0, isIn);
-      for (let i = 0; i < n; i++) if (this.#call('clap.audio-ports', 1, i, isIn, info)) { const dv = m.dv();
-        list.push({ id: dv.getUint32(info, true), name: m.readCstrFixed(info + 4, 256), flags: dv.getUint32(info + 260, true), channels: dv.getUint32(info + 264, true), type: m.readCstr(dv.getUint32(info + 268, true)) }); }
+      const n = Math.min(this.#call('clap.audio-ports', 0, isIn) >>> 0, 16);
+      for (let i = 0; i < n; i++) if (this.#call('clap.audio-ports', 1, i, isIn, info)) { const dv = m.dv(), channels = dv.getUint32(info + 264, true);
+        if (channels > 32) throw new Error(`plugin audio port with ${channels} channels is not supported`);
+        list.push({ id: dv.getUint32(info, true), name: m.readCstrFixed(info + 4, 256), flags: dv.getUint32(info + 260, true), channels, type: m.readCstr(dv.getUint32(info + 268, true), 64) }); }
     }
     return res;
   }
   notePorts() {
     if (!this.ext['clap.note-ports']) return { inputs: [], outputs: [] };
-    const m = this.#m, info = m.malloc(268), res = { inputs: [], outputs: [] };
+    const m = this.#m, info = this.#buf('ninfo', 268), res = { inputs: [], outputs: [] };
     for (const [isIn, list] of [[1, res.inputs], [0, res.outputs]]) {
-      const n = this.#call('clap.note-ports', 0, isIn);
+      const n = Math.min(this.#call('clap.note-ports', 0, isIn) >>> 0, 16);
       for (let i = 0; i < n; i++) if (this.#call('clap.note-ports', 1, i, isIn, info)) { const dv = m.dv();
         list.push({ id: dv.getUint32(info, true), dialects: dv.getUint32(info + 4, true), preferred: dv.getUint32(info + 8, true), name: m.readCstrFixed(info + 12, 256) }); }
     }
@@ -270,32 +266,34 @@ export class WclapPlugin {
   }
   params() {
     if (!this.ext['clap.params']) return [];
-    const m = this.#m, info = m.malloc(1320), n = this.#call('clap.params', 0), out = [];
+    const m = this.#m, info = this.#buf('pinfo', 1320), total = this.#call('clap.params', 0) >>> 0, n = Math.min(total, LIMITS.maxParams), out = [];
+    this.paramsTruncated = total > LIMITS.maxParams;
     for (let i = 0; i < n; i++) if (this.#call('clap.params', 1, i, info)) { const dv = m.dv();
-      const p = { id: dv.getUint32(info, true), flags: dv.getUint32(info + 4, true), name: m.readCstrFixed(info + 12, 256), module: m.readCstrFixed(info + 268, 1024),
+      const p = { id: dv.getUint32(info, true), flags: dv.getUint32(info + 4, true), name: m.readCstrFixed(info + 12, 256), module: m.readCstrFixed(info + 268, 256),
         min: dv.getFloat64(info + 1296, true), max: dv.getFloat64(info + 1304, true), default: dv.getFloat64(info + 1312, true) };
       p.stepped = !!(p.flags & 1); p.value = this.getParam(p.id); p.text = this.paramText(p.id, p.value); out.push(p); }
     return out;
   }
-  getParam(id) { const m = this.#m, o = m.malloc(8); return this.#call('clap.params', 2, id, o) ? m.dv().getFloat64(o, true) : NaN; }
-  paramText(id, value) { const m = this.#m, buf = m.malloc(128); return this.#call('clap.params', 3, id, value, buf, 128) ? m.readCstrFixed(buf, 128) : null; }
-  paramFromText(id, text) { const m = this.#m, o = m.malloc(8); return this.#call('clap.params', 4, id, m.cstr(text), o) ? m.dv().getFloat64(o, true) : NaN; }
-  latency() { return this.ext['clap.latency'] ? this.#call('clap.latency', 0) : 0; }
+  getParam(id) { const o = this.#buf('dbl', 8); return this.#call('clap.params', 2, id, o) ? this.#m.dv().getFloat64(o, true) : NaN; }
+  paramText(id, value) { const buf = this.#buf('text', 128); return this.#call('clap.params', 3, id, value, buf, 128) ? this.#m.readCstrFixed(buf, 128) : null; }
+  paramFromText(id, text) { const o = this.#buf('dbl', 8), t = this.#cstr('str', text); return this.#call('clap.params', 4, id, t, o) ? this.#m.dv().getFloat64(o, true) : NaN; }
+  latency() { return this.ext['clap.latency'] ? this.#call('clap.latency', 0) >>> 0 : 0; }
   saveState() {
-    this.sink = []; const ok = this.#call('clap.state', 0, this.ostream); const chunks = this.sink; this.sink = null;
+    this.sink = []; this.sinkBytes = 0; this.sinkOverflow = false; const ok = this.#call('clap.state', 0, this.ostream); const chunks = this.sink; this.sink = null;
+    if (this.sinkOverflow) { this.sinkOverflow = false; return null; }
     if (!ok) return null; const out = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0)); let o = 0; for (const c of chunks) { out.set(c, o); o += c.length; } return out;
   }
-  loadState(bytes, maxChunk = 1 << 30) { this.src = { bytes, pos: 0, maxChunk }; const ok = this.#call('clap.state', 1, this.istream); this.src = null; return !!ok; }
+  loadState(bytes, maxChunk = 1 << 30) { if (bytes.length > LIMITS.maxStateBytes) return false; this.src = { bytes, pos: 0, maxChunk }; const ok = this.#call('clap.state', 1, this.istream); this.src = null; return !!ok; }
   /** clap.webview/3: { uri, resource(path) -> {mime, bytes} } */
   webview() {
     if (!this.ext['clap.webview/3']) return null;
-    const m = this.#m, cap = 1024, buf = m.malloc(cap);
-    const n = this.#call('clap.webview/3', 0, buf, cap); if (n <= 0) return null;
+    const m = this.#m, cap = 1024, buf = this.#buf('wvuri', cap);
+    const n = this.#call('clap.webview/3', 0, buf, cap); if (!(n > 0)) return null;
     const uri = m.readCstrFixed(buf, cap), self = this;
-    return { uri, resource(path) { const mime = m.malloc(128); self.sink = []; const ok = self.#call('clap.webview/3', 1, m.cstr(path), mime, 128, self.ostream); const chunks = self.sink; self.sink = null;
-      if (!ok) return null; const bytes = new Uint8Array(chunks.reduce((a, c) => a + c.length, 0)); let o = 0; for (const c of chunks) { bytes.set(c, o); o += c.length; } return { mime: m.readCstrFixed(mime, 128), bytes }; },
+    return { uri, resource(path) { const mime = self.#buf('mime', 128); self.sink = []; self.sinkBytes = 0; self.sinkOverflow = false; const ok = self.#call('clap.webview/3', 1, self.#cstr('str', path), mime, 128, self.ostream); const chunks = self.sink; self.sink = null;
+      if (!ok || self.sinkOverflow) { self.sinkOverflow = false; return null; } const bytes = new Uint8Array(chunks.reduce((a, c) => a + c.length, 0)); let o = 0; for (const c of chunks) { bytes.set(c, o); o += c.length; } return { mime: m.readCstrFixed(mime, 128), bytes }; },
       /** host -> plugin message (clap_plugin_webview.receive). Only valid while open. */
-      send(bytes) { const b = m.malloc(bytes.length || 1); m.u8().set(bytes, b); return !!self.#call('clap.webview/3', 2, b, bytes.length); } };
+      send(bytes) { if (bytes.length > LIMITS.maxWebviewMessageBytes) return false; const b = self.#buf('wvmsg', bytes.length || 1); m.u8().set(bytes, b); return !!self.#call('clap.webview/3', 2, b, bytes.length); } };
   }
 
   /** Mark the webview open/closed: while closed, the plugin's host->UI sends fail (clap_host_webview.send must return false). */
@@ -306,7 +304,7 @@ export class WclapPlugin {
     const m = this.#m; this.sampleRate = sampleRate; this.maxFrames = maxFrames; this.ports = this.audioPorts();
     if (!m.call(m.fnAt(this.ptr + 16), this.ptr, sampleRate, minFrames, maxFrames)) throw new Error('activate failed'); // CLAP: min must be >=1 (browser-test-host fixed this in b42ade6)
     const chans = l => l.reduce((n, p) => n + p.channels, 0), nIn = chans(this.ports.inputs), nOut = chans(this.ports.outputs);
-    const bytes = 4096 + (nIn + nOut) * maxFrames * 4 + (nIn + nOut + 4) * 16 + 16384;
+    const bytes = 4096 + (nIn + nOut) * maxFrames * 4 + (nIn + nOut + 4) * 16 + 65536 + 1024;
     this.arena = m._arena(bytes); let o = this.arena.ptr; const take = n => { const p = o; o += (n + 7) & ~7; return p; };
     const mkBuffers = ports => ports.map(p => { const arr = take(p.channels * 4), ch = []; for (let c = 0; c < p.channels; c++) { const f = take(maxFrames * 4); ch.push(f); m.dv().setUint32(arr + c * 4, f, true); }
       const b = take(24); const dv = m.dv(); dv.setUint32(b, arr, true); dv.setUint32(b + 4, 0, true); dv.setUint32(b + 8, p.channels, true); dv.setUint32(b + 12, 0, true); dv.setBigUint64(b + 16, 0n, true); return { ptr: b, ch }; });
@@ -314,7 +312,7 @@ export class WclapPlugin {
     // buffer structs must be contiguous arrays: re-pack
     const pack = bufs => { if (!bufs.length) return 0; const arr = take(24 * bufs.length); bufs.forEach((b, i) => { m.u8().copyWithin(arr + i * 24, b.ptr, b.ptr + 24); }); return arr; };
     this.inArr = pack(this.inBufs); this.outArr = pack(this.outBufs);
-    this.process_ = take(40); this.eventArena = take(16384); this.eventArenaEnd = o;
+    this.process_ = take(40); this.eventArena = take(65536); this.eventArenaEnd = o;
     this.steady = 0n; this.droppedEvents = 0;
     this.paramRange = new Map(this.ext['clap.params'] ? this.params().map(q => [q.id, { min: q.min, max: q.max, stepped: q.stepped }]) : []);
     this.active = true;
