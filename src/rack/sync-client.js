@@ -204,8 +204,9 @@ export class RackSyncClient extends EventTarget {
   #hello() {
     if (!this.#channel) return;
     this.#awaiting = true;
-    this.#post('rack-hello', { kind: this.#o.kind });
+    // Arm the deadline before posting: a channel may deliver the answer synchronously, which re-arms the probe.
     this.#schedule(() => this.#silent(), this.#o.limits.helloMs);
+    this.#post('rack-hello', { kind: this.#o.kind });
   }
 
   /** No state arrived after a hello: nobody (owner) is answering. */

@@ -59,6 +59,13 @@ function setup({ owner = true, host = true, limits } = {}) {
 }
 const effect = (history, kind) => history.state.devices.find(d => d.kind === kind);
 const statuses = client => { const seen = []; client.addEventListener('status', e => seen.push(e.detail.status)); return seen; };
+/** A host stand-in that answers hello with the default rack and then swallows every command (no result ever comes). */
+function deafHost(bus) {
+  const channel = bus.create(channelName('qa'));
+  const rack = createDefaultRack();
+  channel.onmessage = ({ data }) => { if (data.type === 'rack-hello') channel.postMessage(envelope('qa', 'host-9', 'rack-state', { to: data.sender, revision: 0, state: rack })); };
+  return channel;
+}
 
 test('constructor and options are validated; the client never throws on use', async () => {
   assert.throws(() => new RackSyncClient({}), /session/);
@@ -109,7 +116,7 @@ test('no owner answers: unavailable, hello retried, connects when an owner appea
   client.stop();
 });
 
-test('a page that does not own the session never answers: no state, no write', async () => {
+test('a page that does not own the session never answers: no state, no write; works once it owns', async () => {
   const { make, history, clock, flags } = setup({ owner: false });
   const client = make();
   client.start();
@@ -120,13 +127,11 @@ test('a page that does not own the session never answers: no state, no write', a
   assert.equal(result.ok, false);
   assert.equal(result.code, 'not-connected');
   assert.equal(history.state, before);
-  // a raw message to the host is refused too
-  const raw = new Bus().create('x');
-  raw.close();
-  flags.owner = true;
+  flags.owner = true; // claim control: the owner page now answers the next hello
   clock.advance(CLIENT_LIMITS.retryMs + CLIENT_LIMITS.helloMs);
   assert.equal(client.status, 'connected');
-  assert.equal((await Promise.all([client.setParam('eq', 'mid', 5), Promise.resolve().then(() => clock.advance(1))]))[0].ok, true);
+  assert.equal((await client.setParam('eq', 'mid', 5)).ok, true);
+  assert.equal(effect(history, 'contour-eq').params.mid, 5);
   client.stop();
 });
 
@@ -220,22 +225,17 @@ test('structural commands carry the last revision seen, a stale one is refused b
 });
 
 test('a command nobody answers times out and is not left pending', async () => {
-  const { make, clock, bus } = setup();
+  const { make, clock, bus } = setup({ host: false });
+  deafHost(bus);
   const client = make();
   client.start();
-  // swallow commands on the way to the host
-  const swallow = [...bus.channels].find(c => c.onmessage && c !== [...bus.channels].find(x => x.name && x === c && c.onmessage === null));
-  assert.ok(swallow);
-  const host = [...bus.channels].find(c => c.onmessage && c.postMessage !== undefined && c !== swallow) ?? swallow;
-  const originalOnMessage = host.onmessage;
-  for (const channel of bus.channels) { const handler = channel.onmessage; channel.onmessage = event => { if (event.data.type === 'rack-command') return; handler(event); }; }
+  assert.equal(client.status, 'connected');
   const result = client.setParam('eq', 'mid', 2);
   assert.equal(client.stats.pending, 1);
   clock.advance(CLIENT_LIMITS.requestMs);
   assert.deepEqual(await result, { ok: false, code: 'timeout', error: 'The rack did not answer.' });
   assert.equal(client.stats.pending, 0);
   assert.equal(client.stats.timeouts, 1);
-  void originalOnMessage;
   client.stop();
 });
 
@@ -312,16 +312,20 @@ test('messages for other clients, from itself, or malformed are ignored', async 
 });
 
 test('stop closes the channel, resolves pending commands as closed and cannot restart', async () => {
-  const { make, bus } = setup();
+  const { make, bus, clock } = setup({ host: false });
+  deafHost(bus);
   const client = make();
   client.start();
   const pending = client.setParam('eq', 'mid', 1);
-  assert.equal(client.stats.pending, 0 + (bus.log.some(m => m.type === 'rack-result') ? 0 : 0) + client.stats.pending);
+  assert.equal(client.stats.pending, 1);
   client.stop();
   assert.equal(client.status, 'closed');
+  assert.deepEqual(await pending, { ok: false, code: 'closed', error: 'The rack link was closed.' });
+  assert.equal(client.stats.pending, 0);
   assert.equal(client.start(), false);
-  assert.equal((await pending).ok === true || (await pending).code === 'closed', true);
   assert.equal((await client.setParam('eq', 'mid', 2)).code, 'not-connected');
+  clock.advance(60000); // no timer of a stopped client may fire or throw
+  assert.equal(client.status, 'closed');
 });
 
 test('two clients see each other\'s change through the owner', async () => {

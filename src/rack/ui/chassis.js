@@ -30,6 +30,19 @@ const INTERACTIVE = 'button, [role="slider"], input, select, textarea, a, .dwb-j
  */
 
 /**
+ * Do two device `plugin` descriptors describe the same plugin build? A face is rebuilt when the plugin changes, but
+ * NOT when only its stored `state` blob changed: the host stores the state of a running plugin (editor close, save,
+ * persist before export) and a rebuilt face would tear its editor down.
+ * @param {{pluginId?:string,version?:string,assetSha256?:string}|null|undefined} a
+ * @param {{pluginId?:string,version?:string,assetSha256?:string}|null|undefined} b
+ * @returns {boolean}
+ */
+export function samePlugin(a, b) {
+  if (a === b) return true;
+  return Boolean(a && b && a.pluginId === b.pluginId && a.version === b.version && a.assetSha256 === b.assetSha256);
+}
+
+/**
  * The rack view controller.
  */
 export class RackView {
@@ -108,6 +121,12 @@ export class RackView {
     this.#refreshUnits();
     if (!prev || prev.cables !== state.cables) this.#syncRear();
     if (this.#live) for (const rec of this.#units.values()) rec.front?.dwbLive?.(this.#live, rec.device.id);
+    // Fronts that read the cables (patchbay point lamps, link lamps) learn about every cable change through dwbState.
+    for (const rec of this.#units.values()) {
+      if (rec.cablesSeen === state.cables || typeof rec.front?.dwbState !== 'function') continue;
+      rec.cablesSeen = state.cables;
+      try { rec.front.dwbState(state); } catch (error) { console.error(`dwbState of ${rec.id} failed`, error); }
+    }
     this.#cables.update(state);
     this.#conn?.update(state);
     this.#syncDock();
@@ -338,7 +357,7 @@ export class RackView {
     flipper.append(front, rear);
     el.append(flipper);
     flipper.addEventListener('transitionend', e => { if (e.target === flipper && e.propertyName === 'transform') this.#settle(rec); });
-    const rec = { id: device.id, device, el, flipper, faces: { front, rear }, front: null, rear: null, side: 'front', timer: 0, token: 0 };
+    const rec = { id: device.id, device, el, flipper, faces: { front, rear }, front: null, rear: null, side: 'front', timer: 0, token: 0, cablesSeen: null };
     return rec;
   }
 
@@ -355,8 +374,7 @@ export class RackView {
   #syncDevice(rec, device) {
     const old = rec.device;
     rec.device = device;
-    const pluginSame = old.plugin === device.plugin || (old.plugin && device.plugin && old.plugin.pluginId === device.plugin.pluginId && old.plugin.version === device.plugin.version && old.plugin.assetSha256 === device.plugin.assetSha256 && old.plugin.state === device.plugin.state);
-    if (old.kind !== device.kind || old.name !== device.name || old.collapsed !== device.collapsed || !pluginSame) { this.#resetFaces(rec); return; }
+    if (old.kind !== device.kind || old.name !== device.name || old.collapsed !== device.collapsed || !samePlugin(old.plugin, device.plugin)) { this.#resetFaces(rec); return; }
     if (old.params !== device.params && JSON.stringify(old.params) !== JSON.stringify(device.params)) {
       if (rec.front?.dwbUpdate) rec.front.dwbUpdate(device, this.#live);
       else if (!rec.el.querySelector('[data-active]')) this.#resetFaces(rec);
@@ -367,6 +385,7 @@ export class RackView {
   #resetFaces(rec) {
     rec.front?.dwb?.destroy?.();
     rec.front = rec.rear = null;
+    rec.cablesSeen = null;
     rec.faces.front.replaceChildren();
     rec.faces.rear.replaceChildren();
     rec.token++;
