@@ -38,10 +38,17 @@
 .editor-shell .tool-heading { background: var(--ed-faceplate); }
 .editor-shell .tool-heading h1 { color: var(--ed-legend); }
 .editor-shell .rack-engraving { color: var(--ed-legend); }
+@media (min-width: 900px) {
+  .editor-shell .tool-heading { padding-block: 8px; }
+  .editor-shell .tool-heading > div:first-child { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-areas: "eng eng" "name desc"; gap: 0 28px; align-items: center; }
+  .editor-shell .tool-heading .rack-engraving { grid-area: eng; }
+  .editor-shell .tool-heading h1 { grid-area: name; margin: 0; }
+  .editor-shell .tool-heading p { grid-area: desc; max-width: none; }
+}
 
 /* the audio editor unit: solid #242929 (smoke contract) + finish layer */
 .tool-shell.editor-shell .panel.editor-panel {
-  --ed-rows: auto minmax(clamp(150px, 30dvh, 560px), 1fr) auto auto;
+  --ed-rows: auto minmax(0, 1fr) auto;
   isolation: isolate; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: var(--ed-rows); gap: var(--ed-gap); align-content: stretch; align-items: stretch;
   padding: var(--dwb-tool-pad-y) var(--ed-pad) calc(var(--dwb-tool-pad-y) + 4px);
   color: var(--dwb-tool-ink); background-color: #242929; background-image: none;
@@ -63,7 +70,7 @@
 
 /* ------------------------------------------------------------------ sampler screen: bezel + VFD glass */
 .editor-shell .ed-screen {
-  position: relative; display: flex; min-height: 0; padding: 10px; border: 1px solid #000; border-radius: 8px;
+  position: relative; display: flex; flex: 1 1 auto; min-width: 0; min-height: clamp(160px, 34dvh, 620px); padding: 10px; border: 1px solid #000; border-radius: 8px;
   background: linear-gradient(145deg, #3b3e43, #0a0b0c 55%, #1d1e22);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, .24), inset 0 -1px 0 #000, 0 2px 5px rgba(0, 0, 0, .6), 0 1px 0 rgba(255, 255, 255, .1);
 }
@@ -77,13 +84,16 @@
 
 /* ------------------------------------------------------------------ controls: pads on the faceplate */
 .editor-shell .ed-controls {
-  display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: var(--ed-gap); align-content: start; min-width: 0; margin: 0; padding: 0; border: 0; background: none; box-shadow: none; opacity: 1;
+  display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: auto; gap: var(--ed-gap); align-content: stretch; min-width: 0; min-height: 0; margin: 0; padding: 0; border: 0; background: none; box-shadow: none; opacity: 1;
 }
 .editor-shell .ed-controls:disabled .ed-group { opacity: .78; }
-.editor-shell .ed-controls > legend { grid-column: 1 / -1; float: none; width: auto; padding: 0; margin: 0 0 -4px; color: var(--ed-legend); font: 800 11px/1.2 var(--dwb-tool-font); letter-spacing: .16em; }
-.editor-shell .ed-controls > .ed-help { grid-column: 1 / -1; max-width: 90ch; margin: 0; color: var(--dwb-tool-ink-dim); font-size: 13px; line-height: 1.5; }
+.editor-shell .ed-controls > legend { float: none; width: auto; padding: 0; margin: 0 0 6px; color: var(--ed-legend); font: 800 11px/1.2 var(--dwb-tool-font); letter-spacing: .16em; }
+.editor-shell .ed-stage { display: flex; flex-direction: column; gap: var(--ed-gap); min-width: 0; min-height: 0; }
+.editor-shell .ed-side { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: var(--ed-gap); align-content: start; min-width: 0; }
+.editor-shell .ed-side > .ed-help { grid-column: 1 / -1; margin: 0; color: var(--dwb-tool-ink-dim); font-size: 13px; line-height: 1.5; }
+.editor-shell .ed-side > .ed-group-split { grid-column: 1 / -1; }
 .editor-shell .ed-group {
-  position: relative; display: grid; align-content: start; gap: 10px; grid-column: 1 / -1; min-width: 0; padding: 12px 14px 14px;
+  position: relative; display: grid; align-content: start; gap: 10px; min-width: 0; padding: 12px 14px 14px;
   border: 1px solid rgba(255, 255, 255, .13); border-radius: 3px; background: rgba(0, 0, 0, .28); box-shadow: inset 0 2px 6px rgba(0, 0, 0, .55), 0 1px 0 rgba(255, 255, 255, .08);
 }
 .editor-shell .ed-caption { display: flex; align-items: center; gap: 10px; color: var(--ed-legend); font: 800 11px/1.2 var(--dwb-tool-font); letter-spacing: .18em; text-transform: uppercase; }
@@ -96,9 +106,12 @@
 .editor-shell .editor-panel input[type=number] { width: 100%; max-width: 100%; min-height: var(--dwb-tool-hit); }
 .editor-shell .editor-panel input[type=file] { max-width: 100%; min-width: 0; width: 100%; }
 
-/* transport: big rubber keys with glyphs */
-.editor-shell .ed-transport button { min-height: 52px; padding-inline: 16px; }
-.editor-shell .ed-transport #editor-play { flex: 2 1 200px; }
+/* transport: big rubber keys with glyphs, two rows (PREVIEW + STOP, then the exports) */
+.editor-shell .ed-transport { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; align-items: stretch; }
+.editor-shell .ed-transport button { min-height: clamp(52px, 5.4dvh, 72px); padding-inline: 14px; grid-column: span 6; }
+.editor-shell .ed-transport #editor-play { grid-column: span 4; }
+.editor-shell .ed-transport #editor-stop { grid-column: span 2; }
+.editor-shell .ed-group-level .editor-row > .field { flex-basis: 150px; }
 .editor-shell .ed-ico::before {
   content: ""; flex: none; width: 1.25em; height: 1.25em; background: currentColor; -webkit-mask: var(--ico) center / contain no-repeat; mask: var(--ico) center / contain no-repeat;
 }
@@ -114,32 +127,32 @@
 .editor-shell .ed-status > p { margin: 0; min-width: 0; }
 #editor-info, #editor-feedback, #editor-recovery-state, #editor-play-state { overflow-wrap: anywhere; }
 
-/* ------------------------------------------------------------------ wider cabinets: pads sit side by side */
+/* ------------------------------------------------------------------ wider cabinets */
 @media (min-width: 560px) {
   .editor-shell .ed-source { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); }
   .editor-shell .ed-source h2 { grid-column: 1 / -1; }
 }
+@media (min-width: 640px) {
+  .editor-shell .ed-transport button { grid-column: span 2; }
+  .editor-shell .ed-status { grid-template-columns: minmax(120px, .5fr) minmax(0, 2fr) minmax(0, 1.2fr); }
+}
 @media (min-width: 900px) {
   .editor-shell .ed-source { grid-template-columns: auto minmax(260px, 340px) minmax(0, 1fr); }
   .editor-shell .ed-source h2 { grid-column: auto; align-self: center; margin-right: 6px; }
-  .editor-shell .ed-group-selection { grid-column: span 7; }
-  .editor-shell .ed-group-level { grid-column: span 5; }
-  .editor-shell .ed-group-transport { grid-column: span 7; }
-  .editor-shell .ed-group-split { grid-column: span 5; }
 }
-@media (min-width: 1440px) {
-  .editor-shell .ed-group-selection { grid-column: span 5; }
-  .editor-shell .ed-group-level { grid-column: span 4; }
-  .editor-shell .ed-group-split { grid-column: span 3; }
-  .editor-shell .ed-group-transport { grid-column: 1 / -1; }
-  .editor-shell .ed-status { grid-template-columns: minmax(150px, .5fr) minmax(0, 2fr) minmax(0, 1.2fr); }
+@media (min-width: 1100px) {
+  /* sampler layout: big screen + transport on the left, pads in a column on the right (WE-4 reference) */
+  .editor-shell .ed-controls { grid-template-columns: minmax(0, 1fr) clamp(400px, 34vw, 620px); grid-template-rows: minmax(0, 1fr); }
+  .editor-shell .ed-side { grid-template-columns: minmax(0, 1fr); grid-auto-rows: auto; align-content: stretch; }
+  .editor-shell .ed-group-selection .editor-row > output { position: absolute; top: 7px; right: 12px; flex: none; min-height: 0; padding: 3px 8px; }
+  .editor-shell .ed-screen { min-height: 200px; }
+}
+@media (min-width: 1100px) and (min-height: 1000px) {
+  .editor-shell .ed-group { gap: 14px; padding-block: 16px 18px; }
+  .editor-shell .ed-side button, .editor-shell .ed-side input[type=number] { min-height: clamp(44px, 4.2dvh, 64px); }
 }
 @media (min-width: 1920px) {
   .editor-shell .ed-source { grid-template-columns: auto minmax(300px, 380px) minmax(0, 1fr); }
-  .editor-shell .ed-group-selection { grid-column: span 4; }
-  .editor-shell .ed-group-level { grid-column: span 3; }
-  .editor-shell .ed-group-transport { grid-column: span 3; }
-  .editor-shell .ed-group-split { grid-column: span 2; }
 }
 @media (max-width: 500px) {
   .editor-shell { --ed-gap: 10px; }
@@ -148,9 +161,7 @@
   .editor-shell .ed-group { padding: 10px; }
   .editor-shell .editor-row { gap: 8px; }
   .editor-shell .editor-row > .field { flex-basis: 105px; }
-  .editor-shell .ed-transport #editor-play { flex-basis: 100%; }
 }
-@media (max-height: 500px) and (orientation: landscape) { .tool-shell.editor-shell .panel.editor-panel { --ed-rows: auto minmax(130px, 1fr) auto auto; } }
 @media (prefers-contrast: more), (forced-colors: active) {
   .tool-shell.editor-shell .panel.editor-panel::before { display: none; }
   .editor-shell .ed-screen, .editor-shell .ed-glass, .editor-shell .ed-group { border: 1px solid currentColor; box-shadow: none; }

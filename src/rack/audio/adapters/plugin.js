@@ -82,6 +82,9 @@ export function createPluginAdapter(context, device, services = {}) {
   trim.connect(out);
   const metering = createMeter(context, out);
   const aborter = typeof AbortController === 'function' ? new AbortController() : null;
+  /** Resolves when dispose() runs: a plugin whose loadState() never answers must not leave retry()/whenSettled() pending forever. */
+  let onDisposed = () => {};
+  const disposal = new Promise(resolve => { onDisposed = resolve; });
   /** The running instance: a real plugin or a PlaceholderInstance. Swapped atomically by install(). */
   let instance = null;
   let status = Object.freeze({ state: 'empty', error: '', reason: '', code: '', warnings: Object.freeze([]), retrying: false, stateKept: false });
@@ -197,18 +200,20 @@ export function createPluginAdapter(context, device, services = {}) {
       disposeQuietly(loaded);
       return { ok: false, problem: disposed ? '' : problem };
     }
+    // A loader that hands back the instance that is already running (a memoising loader): nothing to swap, and it must not be disposed.
+    if (loaded === instance) { syncStatus(); return { ok: true }; }
     candidates.add(loaded);
     let live = !isPlaceholder(loaded);
     let note = '';
-    if (live) {
+    if (live && savedState) {
       const bytes = base64ToBytes(savedState);
-      if (bytes && bytes.length) {
-        if (typeof loaded.loadState !== 'function') { live = false; note = 'This plugin cannot restore saved state; the original is kept.'; }
-        else {
-          try {
-            if ((await loaded.loadState(bytes)) === false) { live = false; note = 'The plugin did not accept its saved state; the original is kept.'; }
-          } catch (error) { live = false; note = messageOf(error); }
-        }
+      if (!bytes || !bytes.length) { live = false; note = 'The saved plugin state could not be read; the original is kept.'; }
+      else if (typeof loaded.loadState !== 'function') { live = false; note = 'This plugin cannot restore saved state; the original is kept.'; }
+      else {
+        try {
+          // dispose() wins the race: it has already released this candidate, so a loadState() that never answers cannot hang the caller.
+          if ((await Promise.race([loaded.loadState(bytes), disposal])) === false) { live = false; note = 'The plugin did not accept its saved state; the original is kept.'; }
+        } catch (error) { live = false; note = messageOf(error); }
       }
     }
     // dispose() releases every candidate itself, so a candidate that is no longer in the set has already been disposed.
@@ -238,7 +243,9 @@ export function createPluginAdapter(context, device, services = {}) {
       const request = guiRequest;
       guiHandle = null;
       Promise.resolve().then(() => loaded.createGui(request.container, request.size)).then(handle => {
-        if (disposed || loaded !== instance || guiRequest !== request) { try { if (handle && typeof loaded.destroyGui !== 'function') handle.destroy?.(); else loaded.destroyGui?.(); } catch { /* Best effort. */ } return; }
+        // Stale (closed, reopened or swapped again meanwhile): tear down only THIS handle. loaded.destroyGui() would also close an editor
+        // the user opened after this remount began, because an instance has one editor slot.
+        if (disposed || loaded !== instance || guiRequest !== request) { try { handle?.destroy?.(); } catch { /* Best effort. */ } return; }
         guiHandle = handle ?? null;
         emit('gui', guiHandle);
       }).then(undefined, () => {});
@@ -269,6 +276,8 @@ export function createPluginAdapter(context, device, services = {}) {
     if (disposed) return false;
     if (!canRetry()) return status.state === 'ready';
     const previous = instance;
+    // A plugin that failed at runtime still holds its last state: take it before it is replaced, so the retry restores that, not an older capture.
+    if (previous && !isPlaceholder(previous)) capture(previous);
     if (!retryFlag) { retryFlag = true; setStatus(status.state, status.error, status.code, status.warnings); }
     let next;
     try {
@@ -434,6 +443,7 @@ export function createPluginAdapter(context, device, services = {}) {
     dispose() {
       if (disposed) return;
       disposed = true;
+      onDisposed();
       try { aborter?.abort(); } catch { /* Best effort. */ }
       for (const pending of candidates) disposeQuietly(pending);
       candidates.clear();
