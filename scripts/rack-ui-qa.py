@@ -503,7 +503,7 @@ def scenario_patch(browser, origin, report):
         reveal(page, src); reveal(page, dst)
         a, b = box_center(src), box_center(dst)
         s.touch_drag(a, b, steps=16)
-        s.settle(300)
+        s.settle(1500)  # Chromium suppresses a tap that follows a touch drag within ~1 s; not a UI behaviour
         st = s.state()
         report.check('patch', 'touch: dragging from an output jack to an input jack adds a cable', len(st['cables']) == n0 + 1 and any(c['from'] == pair['from'] and c['to'] == pair['to'] for c in st['cables']), f'{n0} -> {len(st["cables"])}')
         # tap-tap

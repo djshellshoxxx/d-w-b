@@ -322,7 +322,7 @@ export function normalizeSpec(spec) {
     const hasScreen = items.some(it => it.type === 'screen');
     const gap = 2;
     const basisMm = round(items.reduce((sum, it) => sum + it.footprint.w + gap, 0) + 4, 1);
-    return { caption: str(s.caption, 40), grow: num(s.grow, 0, 12, hasScreen ? 1 : 0), basisMm, items, wrap: s.wrap === true, align: pick(s.align, ['start', 'center', 'end'], 'center') };
+    return { caption: str(s.caption, 40), grow: num(s.grow, 0, 12, hasScreen ? 1 : 0), basisMm, items, wrap: s.wrap === true, align: pick(s.align, ['start', 'center', 'end'], 'end') };
   });
   return {
     units, finish: pick(theme.finish ?? spec.finish, FINISHES, 'black'), accent: color(theme.accent), legend: color(theme.legend),

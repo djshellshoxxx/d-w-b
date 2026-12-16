@@ -72,8 +72,8 @@
 .dwb-panel__body { position: relative; display: flex; align-items: center; justify-content: space-evenly; height: 100%; min-height: calc(var(--heightMm, 43.7) * var(--mm)); box-sizing: border-box; padding: calc(2 * var(--mm)) calc(2.5 * var(--mm)); gap: calc(1.5 * var(--mm)); overflow: hidden; }
 .dwb-section { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; flex: var(--grow, 0) 1 calc(var(--basis, 20) * var(--mm)); min-width: min-content; max-width: 100%; padding: 0 calc(1.2 * var(--mm)); box-sizing: border-box; }
 .dwb-section + .dwb-section:not(.dwb-section--brand)::before { content: ""; position: absolute; left: calc(-.8 * var(--mm)); top: 14%; bottom: 14%; width: 1px; background: var(--hair); }
-.dwb-section__items { display: flex; align-items: center; justify-content: center; gap: max(6px, calc(1.5 * var(--mm))); width: 100%; min-width: 0; }
-.dwb-section[data-align="start"] .dwb-section__items { align-items: flex-start; } .dwb-section[data-align="end"] .dwb-section__items { align-items: flex-end; }
+.dwb-section__items { display: flex; align-items: flex-end; justify-content: center; gap: max(6px, calc(1.5 * var(--mm))); width: 100%; min-width: 0; }
+.dwb-section[data-align="start"] .dwb-section__items { align-items: flex-start; } .dwb-section[data-align="center"] .dwb-section__items { align-items: center; }
 .dwb-section[data-grow] { flex-grow: var(--grow); }
 .dwb-section--brand { align-items: flex-start; }
 .dwb-section__items > .dwb-screen { margin: 0 auto; }
@@ -94,7 +94,7 @@
 /* ---------------------------------------------------------------- ears, screws, handle, vents */
 .dwb-ear { position: relative; background: linear-gradient(90deg, var(--ear1), var(--ear2)), var(--grain); background-blend-mode: normal, soft-light; box-shadow: inset -1px 0 0 rgba(0,0,0,.45), inset -2px 0 0 rgba(255,255,255,.2); }
 .dwb-ear[data-side="right"] { background: linear-gradient(270deg, var(--ear1), var(--ear2)), var(--grain); box-shadow: inset 1px 0 0 rgba(0,0,0,.45), inset 2px 0 0 rgba(255,255,255,.2); }
-.dwb-hole { position: absolute; left: 50%; width: max(11px, calc(7.6 * var(--mm))); height: max(14px, calc(11 * var(--mm))); transform: translateX(-50%); display: grid; place-items: center; border-radius: 99px; background: #050506; box-shadow: inset 0 1px 2px #000, 0 1px 0 rgba(255,255,255,.22); pointer-events: none; }
+.dwb-hole { position: absolute; left: 50%; width: max(11px, calc(7.6 * var(--mm))); height: max(14px, calc(11 * var(--mm))); transform: translateX(-50%); display: grid; place-items: center; border-radius: 99px; background: #030304; box-shadow: inset 0 2px 3px #000, inset 0 -1px 1px rgba(255,255,255,.12), 0 0 0 1px rgba(255,255,255,.14), 0 1px 0 1px rgba(255,255,255,.2); pointer-events: none; }
 .dwb-hole[data-pos="top"] { top: max(3px, calc(1.2 * var(--mm))); } .dwb-hole[data-pos="bottom"] { bottom: max(3px, calc(1.2 * var(--mm))); }
 .dwb-panel[data-units="1"] .dwb-hole { height: max(11px, calc(8.5 * var(--mm))); }
 .dwb-screw { --d: max(8px, calc(var(--sz, 9) * var(--mm) * .9)); position: relative; display: block; width: var(--d); height: var(--d); border-radius: 50%;
@@ -396,7 +396,7 @@
 .dwb-panel[data-units="1"] .dwb-cell { gap: calc(.5 * var(--mm)); }
 
 /* rear: wrap pad groups, scroll (never clip silently) when a crowded rear overflows a 1U slot */
-.dwb-rear__body { flex-wrap: wrap; align-content: center; overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; }
+.dwb-rear__body { flex-wrap: wrap; align-content: safe center; align-items: flex-start; overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; }
 .dwb-panel[data-units="1"] .dwb-rear__labels, .dwb-panel[data-units="1"] .dwb-cord { display: none; }
 .dwb-panel[data-units="1"] .dwb-iec { width: calc(16 * var(--mm)); }
 .dwb-panel[data-units="1"] .dwb-pad { padding: calc(1 * var(--mm)) calc(1.6 * var(--mm)); gap: calc(.8 * var(--mm)) calc(2.2 * var(--mm)); }
@@ -410,3 +410,7 @@
   .dwb-dock button[data-act="connections"] span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .dwb-dock button { padding: 0 8px; }
 }
+
+/* round 2: rear pads sit in the panel instead of black holes; stronger top edge light */
+.dwb-pad { background: linear-gradient(180deg, rgba(0,0,0,.34), rgba(0,0,0,.46)); box-shadow: inset 0 calc(.7 * var(--mm)) calc(1.4 * var(--mm)) rgba(0,0,0,.75), inset 0 0 0 1px rgba(0,0,0,.55), 0 1px 0 rgba(255,255,255,.3), 0 -1px 0 rgba(0,0,0,.4); }
+.dwb-panel__face::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(90deg, rgba(0,0,0,.18), transparent 3%, transparent 97%, rgba(0,0,0,.18)); }
