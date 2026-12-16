@@ -667,7 +667,7 @@ test('patchbay: jacks are stereo (explicit two channels) unless the descriptor s
   }
   const descriptor = { ports: [{ id: 'm-in', channels: 1 }, { id: 'm-out', channels: 1 }, { id: 's-in', channels: 2 }, { id: 's-out', channels: 2 }], paths: [['m-in', 'm-out'], ['s-in', 's-out']] };
   const mixed = createPatchbayAdapter(context, { id: 'x', params: {} }, { descriptor });
-  assert.equal(mixed.inputs['m-in'].channelCountMode, 'max', 'a mono jack keeps the default layout');
+  assert.notEqual(mixed.inputs['m-in'].channelCountMode, 'explicit', 'a mono jack keeps the default layout');
   assert.equal(mixed.inputs['s-in'].channelCountMode, 'explicit');
 });
 

@@ -2273,23 +2273,25 @@ def check_bridge_portable_bundle(browser, origin):
                 return result;
             };
         }""")
-        page.locator('#play').click()
+        # Transport lives on the Bridge faceplate; the modal Studio dialog would keep the rack inert.
+        close_studio(page)
+        bridge_key(page, 'play').click()
         try:
-            expect(page.locator('#play')).to_have_attribute('aria-pressed','true')
+            expect(bridge_lamp(page, 'play')).to_have_attribute('data-on', '1', timeout=SLOW)
         except AssertionError:
             diagnostics = page.evaluate("""() => ({
                 visibility:document.visibilityState, focused:document.hasFocus(),
-                fields:Object.fromEntries(['notice','owner-label','transport-state','engine-state',
-                    'sample-rate','active-voices','scheduled-events','late-ticks'].map(id =>
-                        [id,document.getElementById(id)?.textContent])),
-                play:{pressed:document.getElementById('play').getAttribute('aria-pressed'),
-                    disabled:document.getElementById('play').disabled},
+                tray:window.__dawRack.tray, badge:document.getElementById('owner-badge')?.textContent,
+                audio:window.__dawRack.audio, rackStats:window.__dawRack.stats(),
+                lamps:Object.fromEntries(['play','pause','stop'].map(action => [action,
+                    document.querySelector('.dwb-unit[data-device="bridge"] .dwb-cell:has(> .dwb-btn[data-action="' + action + '"]) > .dwb-led')?.dataset.on])),
                 stats:window.bridgePlaybackEngine?.getStats(),
                 events:window.bridgePlaybackEvents ?? []
             })""")
             print('Bridge native playback failure diagnostics: ' + json.dumps(diagnostics), flush=True)
             raise
-        page.locator('#stop').click()
+        bridge_key(page, 'stop').click()
+        open_studio(page)
         with page.expect_download() as backup:
             page.locator('#save-bundle').click()
         attached = backup.value.path().read_bytes()
@@ -2302,9 +2304,12 @@ def check_bridge_portable_bundle(browser, origin):
         assert current_wav.value.path().read_bytes() == bundle_wav.value.path().read_bytes()
 
         page.reload(wait_until='domcontentloaded')
-        expect(page.locator('#owner-label')).to_have_text('Session owner')
-        expect(page.locator('#detach-mix')).to_be_enabled()
-        expect(page.locator('#play')).to_have_attribute('aria-pressed','false')
+        page.evaluate('window.__dawRack.ready')
+        expect(page.locator('#owner-badge')).to_have_text('Session owner', timeout=SLOW)
+        open_studio(page)
+        expect(page.locator('#owner-label')).to_have_text('Session owner', timeout=SLOW)
+        expect(page.locator('#detach-mix')).to_be_enabled(timeout=SLOW)
+        expect(bridge_lamp(page, 'play')).to_have_attribute('data-on', '0')
         with page.expect_download() as recovered:
             page.locator('#save-bundle').click()
         assert recovered.value.path().read_bytes() == attached
@@ -2319,17 +2324,19 @@ def check_bridge_portable_bundle(browser, origin):
         peer.locator('#connect').click()
         expect(peer.locator('#connection-state')).to_have_text('Bridge connected')
         page.locator('#detach-mix').click()
-        expect(page.locator('#notice')).to_contain_text('Mix detached.')
+        expect_notice(page, 'Mix detached.')
         expect(peer.locator('#detach')).to_be_enabled()
-        page.locator('#undo').click()
+        close_studio(page)
+        page.locator('#rack-undo').click()
         expect(peer.locator('#detach')).to_be_disabled()
-        page.locator('#redo').click()
+        page.locator('#rack-redo').click()
         expect(peer.locator('#detach')).to_be_enabled()
         peer.locator('#detach').click()
         expect(peer.locator('#connection-state')).to_have_text('Standalone')
+        open_studio(page)
         page.locator('#bundle-file').set_input_files({
             'name':'Saved.daewaeb-bridge', 'mimeType':'application/octet-stream','buffer':attached})
-        expect(page.locator('#notice')).to_contain_text('Media bundle loaded.')
+        expect_notice(page, 'Media bundle loaded.')
         with page.expect_download() as reopened:
             page.locator('#save-bundle').click()
         assert reopened.value.path().read_bytes() == attached
@@ -2627,9 +2634,12 @@ def check_bridge_recovery_rescue(browser, origin):
                 return {token,latest:Array.from(new Uint8Array(latest)),previous:Array.from(new Uint8Array(previous))};
             } finally { await store.close(); }
         }""")
-        page.goto(origin + '/bridge/?session=rescue-media', wait_until='domcontentloaded')
-        expect(page.locator('#notice')).to_contain_text('contains audio media', timeout=15000)
-        expect(page.locator('#owner-label')).to_have_text('Session unavailable')
+        # Recovery holds audio media, so this page cannot take ownership: it boots as a read-only viewer.
+        open_rack(page, origin, session='rescue-media', owner=False)
+        expect(page.locator('#owner-badge')).to_have_text('Viewer (read-only)', timeout=SLOW)
+        expect_notice(page, 'contains audio media')
+        open_studio(page)
+        expect(page.locator('#owner-label')).to_have_text('Session unavailable', timeout=SLOW)
         expect(page.locator('#save-bundle')).to_be_disabled()
         for which in ['latest','previous']:
             with page.expect_download() as downloaded:
@@ -2681,12 +2691,12 @@ def check_bridge_recovery_rescue(browser, origin):
             assert 0.060 < sample(second,0) < 0.065, sample(second,0)
             assert abs(sample(second,1)) < 0.001, sample(second,1)
         assert max(abs(sample(2.05 + n / 44100,1)) for n in range(4000)) > 0.01
-        expect(page.locator('#notice')).to_contain_text('Current project and recovery are unchanged')
+        expect_notice(page, 'Current project and recovery are unchanged')
         expect(page.locator('#owner-label')).to_have_text('Session unavailable')
         expect(page.locator('#save-bundle')).to_be_disabled()
         page.locator('#render-bundle-file').set_input_files({
             'name':'invalid.daewaeb-bridge','mimeType':'application/octet-stream','buffer':bundle[:-1]})
-        expect(page.locator('#notice')).to_contain_text('Invalid Bridge bundle')
+        expect_notice(page, 'Invalid Bridge bundle')
         print('Bridge bundle offline render: real mixed WAV, resampling, gains, pan, solo/mute, full duration, no adoption: passed', flush=True)
         assert page.evaluate("""async token => {
             const {BridgeCombinedStore} = await import('/src/core/bridge-combined-store.js');
@@ -2703,7 +2713,7 @@ def check_bridge_recovery_rescue(browser, origin):
         })""")
         try:
             page.locator('#claim').click()
-            expect(page.locator('#notice')).to_contain_text('Another Bridge controls')
+            expect_notice(page, 'Another Bridge controls')
             expect(page.locator('#rescue-latest')).to_be_hidden()
             expect(page.locator('#rescue-previous')).to_be_hidden()
         finally:
