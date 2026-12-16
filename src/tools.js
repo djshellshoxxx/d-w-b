@@ -67,10 +67,13 @@ function pianoMarkup() {
       <label class="field" for="piano-range">Visible keys<select id="piano-range"><option value="48">C3 to C5</option><option value="60">C4 to C6</option></select></label>
       <label class="field" for="note-duration">New note length<select id="note-duration"><option value="0.25">1/16 note</option><option value="0.5" selected>1/8 note</option><option value="1">1/4 note</option><option value="2">1/2 note</option><option value="4">Whole note</option></select></label>
       <label class="field note-velocity" for="note-velocity"><span>New note velocity <output id="velocity-value" class="control-readout mono">80%</output></span><input id="note-velocity" type="range" min="0.05" max="1" step="0.05" value="0.8"></label>
+      <div class="field piano-zoom" role="group" aria-label="Time zoom"><span>Zoom <output id="piano-zoom-value" class="control-readout mono">100%</output></span><div class="piano-zoom-keys"><button class="button" id="piano-zoom-out" aria-label="Zoom out">−</button><button class="button" id="piano-zoom-fit" aria-label="Fit pattern to screen">Fit</button><button class="button" id="piano-zoom-in" aria-label="Zoom in">+</button></div></div>
+      <div class="piano-edit-actions" role="group" aria-label="Pattern history"><button class="button" id="piano-undo" disabled>Undo</button><button class="button" id="piano-redo" disabled>Redo</button><button class="button" id="clear-notes">Clear notes</button></div>
     </div>
-    <p class="sr-only" id="grid-help">Use arrow keys to move between notes and steps. Press Space or Enter to add or remove a note. Use the keys at the left to audition notes.</p>
-    <div class="piano-monitor screen-housing"><div class="screen-header"><p id="pattern-meter">8 beats · 1/16 grid · meter 4/4</p><span class="mono" id="note-count"></span></div><div class="piano-scroll"><div class="piano-grid" id="piano-grid" role="grid" aria-label="Eight-beat piano roll" aria-describedby="grid-help"></div></div><div class="screen-footer"><span>NOTE MATRIX</span><span>TOUCH · MOUSE · KEYBOARD</span></div></div>
-    <div class="piano-footer"><span>Click to add or remove · arrow keys to navigate · Space to toggle</span><div class="piano-edit-actions" role="group" aria-label="Pattern history"><button class="button" id="piano-undo" disabled>Undo</button><button class="button" id="piano-redo" disabled>Redo</button><button class="button" id="clear-notes">Clear notes</button></div></div><p class="piano-save-state" id="piano-save-state" role="status">Local recovery not yet checked</p>
+    <p class="sr-only" id="grid-help">Use arrow keys to move between notes and steps. Press Space or Enter to add or remove a note. Press the context menu key, or long-press, for note actions. Use the keys at the left to audition notes.</p>
+    <div class="piano-monitor screen-housing"><div class="screen-header"><p id="pattern-meter">8 beats · 1/16 grid · meter 4/4</p><span class="mono" id="note-count"></span></div><div class="piano-scroll" id="piano-scroll"><div class="piano-grid" id="piano-grid" role="grid" aria-label="Eight-beat piano roll" aria-describedby="grid-help"></div></div><div class="screen-footer"><span>NOTE MATRIX</span><span>TOUCH · MOUSE · KEYBOARD</span></div></div>
+    <div class="piano-footer"><span>Click or tap to add or remove · long-press or right-click for note actions · pinch or Ctrl+wheel to zoom · arrow keys to navigate · Space to toggle</span></div><p class="piano-save-state" id="piano-save-state" role="status">Local recovery not yet checked</p>
+    <div class="piano-menu" id="piano-note-menu" role="menu" aria-label="Note actions" hidden></div>
   </section>`;
 }
 
@@ -279,7 +282,7 @@ function buildPianoGrid() {
     row.append(key);
     for (let step = 0; step < 32; step++) {
       const cell = document.createElement('button');
-      cell.className = `note-cell ${step % 4 === 0 ? 'beat-start' : ''}`;
+      cell.className = `note-cell ${step % 4 === 0 ? 'beat-start' : ''} ${Math.floor(step / 4) % 2 ? 'beat-alt' : ''}`;
       cell.dataset.pitch = String(pitch);
       cell.dataset.step = String(step);
       cell.tabIndex = pitch === 60 && step === 0 ? 0 : -1;
@@ -292,6 +295,16 @@ function buildPianoGrid() {
   }
   activeStep = -1;
   syncNotes();
+  centerPianoRows();
+}
+
+// Start with the middle of the visible range in view (the grid is taller than a phone screen).
+function centerPianoRows() {
+  const scroller = $('piano-scroll');
+  const row = $('piano-grid').querySelector(`[data-pitch="${pianoLow + 12}"]`)?.parentElement;
+  if (!scroller || !row) return;
+  const top = row.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+  scroller.scrollTop = Math.max(0, top - (scroller.clientHeight - row.offsetHeight) / 2);
 }
 
 function syncNotes() {
@@ -305,6 +318,7 @@ function syncNotes() {
     const sustain = !onset && notes.some(note => note.pitch === pitch && note.beat < beat && note.beat + note.duration > beat);
     cell.classList.toggle('note-on', Boolean(onset));
     cell.classList.toggle('sustain', sustain);
+    if (onset) cell.style.setProperty('--vel', String(onset.velocity));
     cell.setAttribute('aria-selected', String(Boolean(onset)));
     cell.setAttribute('aria-label', `${noteName(pitch)}, beat ${(beat + 1).toFixed(2)}, ${onset ? `${onset.duration} beat note, velocity ${Math.round(onset.velocity * 100)} percent` : sustain ? 'sustaining note' : 'empty'}`);
   }
@@ -322,6 +336,167 @@ function toggleNote(pitch, step) {
   });
 }
 
+// ---- piano roll touch layer: zoom (buttons, pinch, Ctrl+wheel), long-press / context menu for note actions
+const ZOOM_MAX_CELL = 160;
+let suppressClickUntil = 0;
+let pressTimer = 0;
+let menuCell = null;
+
+function keyColumnWidth() { return $('piano-grid').querySelector('.piano-key')?.getBoundingClientRect().width || 68; }
+function cellWidth() { return $('piano-grid').querySelector('.note-cell')?.getBoundingClientRect().width || 24; }
+function updateZoomReadout() {
+  const grid = $('piano-grid');
+  const base = parseFloat(getComputedStyle(grid).getPropertyValue('--cell-base')) || 24;
+  $('piano-zoom-value').textContent = grid.dataset.zoom === 'fit' ? 'FIT' : `${Math.round(cellWidth() / base * 100)}%`;
+}
+// Set the minimum column width (px). Anything at or below the width that exactly fits the screen becomes "fit".
+function setCellWidth(width, anchorX) {
+  const scroller = $('piano-scroll'), grid = $('piano-grid');
+  const keys = keyColumnWidth(), before = cellWidth();
+  const anchor = anchorX ?? (scroller.clientWidth + keys) / 2;
+  const cellsLeft = (scroller.scrollLeft + anchor - keys) / before;
+  const fit = Math.max(4, (scroller.clientWidth - keys) / 32);
+  if (width <= fit * 1.02) { grid.style.setProperty('--cell-w', '0px'); grid.dataset.zoom = 'fit'; }
+  else { grid.style.setProperty('--cell-w', `${Math.min(ZOOM_MAX_CELL, width).toFixed(1)}px`); grid.dataset.zoom = 'manual'; }
+  scroller.scrollLeft = Math.max(0, cellsLeft * cellWidth() + keys - anchor);
+  updateZoomReadout();
+}
+function bindPianoZoom() {
+  const scroller = $('piano-scroll');
+  $('piano-zoom-in').addEventListener('click', () => setCellWidth(cellWidth() * 1.25));
+  $('piano-zoom-out').addEventListener('click', () => setCellWidth(cellWidth() / 1.25));
+  $('piano-zoom-fit').addEventListener('click', () => setCellWidth(0));
+  scroller.addEventListener('wheel', event => {
+    if (!event.ctrlKey) return;
+    event.preventDefault();
+    setCellWidth(cellWidth() * Math.exp(-event.deltaY / 300), event.clientX - scroller.getBoundingClientRect().left);
+  }, { passive: false });
+  let pinch = null;
+  const spread = touches => Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY);
+  scroller.addEventListener('touchstart', event => {
+    if (event.touches.length !== 2) return;
+    event.preventDefault();
+    clearTimeout(pressTimer);
+    pinch = { spread: spread(event.touches) || 1, width: cellWidth() };
+    suppressClickUntil = Infinity;
+  }, { passive: false });
+  scroller.addEventListener('touchmove', event => {
+    if (!pinch || event.touches.length < 2) return;
+    event.preventDefault();
+    const mid = (event.touches[0].clientX + event.touches[1].clientX) / 2 - scroller.getBoundingClientRect().left;
+    setCellWidth(pinch.width * spread(event.touches) / pinch.spread, mid);
+  }, { passive: false });
+  const endPinch = event => {
+    if (!pinch || event.touches.length >= 2) return;
+    pinch = null;
+    suppressClickUntil = performance.now() + 450;
+  };
+  scroller.addEventListener('touchend', endPinch);
+  scroller.addEventListener('touchcancel', endPinch);
+  if (typeof ResizeObserver === 'function') new ResizeObserver(updateZoomReadout).observe(scroller);
+  updateZoomReadout();
+}
+
+function setNoteLength(pitch, step, duration) {
+  enqueue(() => {
+    const notes = controller.project.notes;
+    const existing = notes.find(note => note.pitch === pitch && note.beat === step / 4);
+    return { type: 'notes.set', notes: existing ? notes.map(note => note.id === existing.id ? { ...note, duration: Math.min(duration, 8 - note.beat) } : note) : notes };
+  }, 'Note length changed.');
+}
+const lengthNames = [[0.25, '1/16 note'], [0.5, '1/8 note'], [1, '1/4 note'], [2, '1/2 note'], [4, 'Whole note']];
+
+function closeNoteMenu(restoreFocus = true) {
+  const menu = $('piano-note-menu');
+  if (menu.hidden) return;
+  menu.hidden = true;
+  menu.replaceChildren();
+  const cell = menuCell;
+  menuCell = null;
+  if (restoreFocus && cell?.isConnected) cell.focus({ preventScroll: true });
+}
+function openNoteMenu(cell) {
+  const menu = $('piano-note-menu');
+  closeNoteMenu(false);
+  const pitch = Number(cell.dataset.pitch), step = Number(cell.dataset.step);
+  const note = controller.project?.notes.find(item => item.pitch === pitch && item.beat === step / 4);
+  const item = (label, act, extra = {}) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'button';
+    button.setAttribute('role', extra.checked === undefined ? 'menuitem' : 'menuitemradio');
+    if (extra.checked !== undefined) button.setAttribute('aria-checked', String(extra.checked));
+    button.dataset.act = act;
+    if (extra.duration) button.dataset.duration = String(extra.duration);
+    button.textContent = label;
+    return button;
+  };
+  const title = document.createElement('div');
+  title.className = 'piano-menu-title';
+  title.setAttribute('role', 'presentation');
+  title.textContent = `${noteName(pitch)} · beat ${(step / 4 + 1).toFixed(2)}`;
+  menu.setAttribute('aria-label', `Note actions, ${title.textContent}`);
+  menu.append(title, item('Audition', 'audition'), item(note ? 'Remove note' : 'Add note', 'toggle'));
+  if (note) for (const [duration, label] of lengthNames) menu.append(item(`Length ${label}`, 'length', { checked: note.duration === duration, duration }));
+  menuCell = cell;
+  menu.hidden = false;
+  const anchor = cell.getBoundingClientRect(), box = menu.getBoundingClientRect();
+  const left = Math.min(Math.max(8, anchor.left + anchor.width / 2 - box.width / 2), innerWidth - box.width - 8);
+  const top = anchor.bottom + box.height + 8 <= innerHeight ? anchor.bottom + 4 : Math.max(8, anchor.top - box.height - 4);
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+  menu.querySelector('button')?.focus({ preventScroll: true });
+}
+function bindNoteMenu() {
+  const grid = $('piano-grid'), menu = $('piano-note-menu');
+  let press = null;
+  const cancelPress = () => { clearTimeout(pressTimer); press = null; };
+  grid.addEventListener('pointerdown', event => {
+    suppressClickUntil = 0;
+    cancelPress();
+    const cell = event.target.closest?.('.note-cell');
+    if (!cell || event.pointerType === 'mouse' || !event.isPrimary) return;
+    press = { x: event.clientX, y: event.clientY };
+    pressTimer = setTimeout(() => {
+      press = null;
+      suppressClickUntil = performance.now() + 700;
+      navigator.vibrate?.(12);
+      openNoteMenu(cell);
+    }, 520);
+  });
+  grid.addEventListener('pointermove', event => { if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 10) cancelPress(); });
+  for (const type of ['pointerup', 'pointercancel']) grid.addEventListener(type, cancelPress);
+  grid.addEventListener('contextmenu', event => {
+    const cell = event.target.closest?.('.note-cell');
+    if (!cell) return;
+    event.preventDefault();
+    cancelPress();
+    suppressClickUntil = performance.now() + 700;
+    openNoteMenu(cell);
+  });
+  menu.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    const cell = menuCell;
+    if (!button || !cell) return;
+    const pitch = Number(cell.dataset.pitch), step = Number(cell.dataset.step);
+    closeNoteMenu(true);
+    if (button.dataset.act === 'audition') run(() => controller.preview(pitch));
+    else if (button.dataset.act === 'toggle') toggleNote(pitch, step);
+    else if (button.dataset.act === 'length') setNoteLength(pitch, step, Number(button.dataset.duration));
+  });
+  menu.addEventListener('keydown', event => {
+    const buttons = [...menu.querySelectorAll('button')];
+    const index = buttons.indexOf(document.activeElement);
+    const move = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: buttons.length - 1 }[event.key];
+    if (event.key === 'Escape') { event.preventDefault(); closeNoteMenu(true); }
+    else if (event.key === 'Tab') closeNoteMenu(false);
+    else if (move !== undefined) { event.preventDefault(); buttons[(move + buttons.length) % buttons.length]?.focus(); }
+  });
+  document.addEventListener('pointerdown', event => { if (!menu.hidden && !menu.contains(event.target)) closeNoteMenu(false); }, true);
+  $('piano-scroll').addEventListener('scroll', () => closeNoteMenu(false), { passive: true });
+  window.addEventListener('resize', () => closeNoteMenu(false));
+}
+
 function bindPiano() {
   buildPianoGrid();
   $('piano-range').addEventListener('change', event => { pianoLow = Number(event.target.value); buildPianoGrid(); });
@@ -331,10 +506,13 @@ function bindPiano() {
     if (audition) return run(() => controller.preview(Number(audition.dataset.audition)));
     const cell = event.target.closest('.note-cell');
     if (!cell) return;
+    if (performance.now() < suppressClickUntil) return;
     $('piano-grid').querySelector('.note-cell[tabindex="0"]')?.setAttribute('tabindex', '-1');
     cell.tabIndex = 0;
     toggleNote(Number(cell.dataset.pitch), Number(cell.dataset.step));
   });
+  bindPianoZoom();
+  bindNoteMenu();
   $('piano-grid').addEventListener('keydown', event => {
     const cell = event.target.closest('.note-cell');
     if (!cell) return;

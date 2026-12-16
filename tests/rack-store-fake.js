@@ -1,0 +1,174 @@
+// Minimal fake IndexedDB for the rack store tests: databases, one object store with out-of-line keys,
+// transactions that stay open while promise continuations issue more requests and auto-commit on idle,
+// request errors that abort the transaction, blocked/denied opens, injected quota errors. MIT licence.
+// Not a test file (does not match *.test.js). Fidelity is deliberately limited to what the store uses.
+
+const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+
+class FakeRequest {
+  constructor() { this.result = undefined; this.error = null; this.onsuccess = null; this.onerror = null; }
+}
+
+class FakeTransaction {
+  constructor(db, names, mode) {
+    this.db = db;
+    this.mode = mode;
+    this.names = names;
+    this.error = null;
+    this.oncomplete = null;
+    this.onerror = null;
+    this.onabort = null;
+    this.queue = [];
+    this.done = false;
+    this.staged = new Map(db.raw.data);
+    this.pumping = false;
+    setTimeout(() => this.#pump(), 0);
+  }
+
+  objectStore(name) {
+    if (!this.names.includes(name)) throw new DOMException('No such store.', 'NotFoundError');
+    const enqueue = op => {
+      if (this.done) throw new DOMException('Transaction is finished.', 'TransactionInactiveError');
+      const request = new FakeRequest();
+      this.queue.push({ request, op });
+      if (!this.pumping) setTimeout(() => this.#pump(), 0);
+      return request;
+    };
+    return {
+      get: key => enqueue(() => structuredClone(this.staged.get(key))),
+      put: (value, key) => enqueue(() => {
+        if (this.mode !== 'readwrite') throw new DOMException('Read-only transaction.', 'ReadOnlyError');
+        const injected = this.db.raw.fake.failPut;
+        if (injected) { this.db.raw.fake.failPut = null; throw injected; }
+        this.staged.set(key, structuredClone(value));
+        return key;
+      }),
+      delete: key => enqueue(() => {
+        if (this.mode !== 'readwrite') throw new DOMException('Read-only transaction.', 'ReadOnlyError');
+        this.staged.delete(key);
+      })
+    };
+  }
+
+  async #pump() {
+    if (this.pumping || this.done) return;
+    this.pumping = true;
+    while (!this.done) {
+      const next = this.queue.shift();
+      if (!next) {
+        await tick();
+        if (!this.queue.length) break;
+        continue;
+      }
+      try {
+        next.request.result = next.op();
+      } catch (error) {
+        next.request.error = error;
+        this.#fail(next.request, error);
+        return;
+      }
+      try { next.request.onsuccess?.({ target: next.request }); } catch (error) { this.abort(error); return; }
+      await tick();
+    }
+    this.pumping = false;
+    if (!this.done) this.#complete();
+  }
+
+  #fail(request, error) {
+    request.onerror?.({ target: request });
+    this.error = error;
+    this.onerror?.({ target: request });
+    this.#abortNow();
+  }
+
+  #abortNow() {
+    if (this.done) return;
+    this.done = true;
+    this.pumping = false;
+    setTimeout(() => this.onabort?.({ target: this }), 0);
+  }
+
+  #complete() {
+    this.done = true;
+    if (this.mode === 'readwrite') this.db.raw.data = this.staged;
+    setTimeout(() => this.oncomplete?.({ target: this }), 0);
+  }
+
+  abort(error) {
+    if (this.done) throw new DOMException('Transaction is finished.', 'InvalidStateError');
+    if (error) this.error = this.error ?? null;
+    this.#abortNow();
+  }
+}
+
+class FakeConnection {
+  constructor(raw) {
+    this.raw = raw;
+    this.closed = false;
+    this.onversionchange = null;
+    this.onclose = null;
+    this.objectStoreNames = { contains: name => raw.stores.has(name) };
+  }
+
+  transaction(names, mode = 'readonly') {
+    if (this.closed) throw new DOMException('The connection is closed.', 'InvalidStateError');
+    const list = Array.isArray(names) ? names : [names];
+    for (const name of list) if (!this.raw.stores.has(name)) throw new DOMException(`No object store ${name}.`, 'NotFoundError');
+    return new FakeTransaction(this, list, mode);
+  }
+
+  close() { this.closed = true; this.raw.connections.delete(this); }
+}
+
+/**
+ * Fake IDBFactory. Knobs: `blocked` (open never succeeds, onblocked fires), `openError` (open request errors),
+ * `throwOnOpen` (open throws synchronously), `failPut` (the next put fails with this error and aborts).
+ */
+export class FakeIndexedDB {
+  constructor() {
+    this.databases = new Map();
+    this.blocked = false;
+    this.openError = null;
+    this.throwOnOpen = null;
+    this.failPut = null;
+    this.opened = 0;
+  }
+
+  open(name, version = 1) {
+    if (this.throwOnOpen) throw this.throwOnOpen;
+    const request = new FakeRequest();
+    request.onblocked = null;
+    request.onupgradeneeded = null;
+    request.transaction = { abort() { request.aborted = true; } };
+    setTimeout(() => {
+      if (this.blocked) { request.onblocked?.({ target: request }); return; }
+      if (this.openError) { request.error = this.openError; request.onerror?.({ target: request }); return; }
+      let raw = this.databases.get(name);
+      const fresh = !raw;
+      if (fresh) {
+        raw = { name, version, stores: new Set(), data: new Map(), connections: new Set(), fake: this };
+        this.databases.set(name, raw);
+      }
+      const connection = new FakeConnection(raw);
+      if (fresh) {
+        request.result = { objectStoreNames: connection.objectStoreNames, createObjectStore: store => { raw.stores.add(store); } };
+        request.onupgradeneeded?.({ target: request });
+        if (request.aborted) { this.databases.delete(name); request.error = new DOMException('Aborted.', 'AbortError'); request.onerror?.({ target: request }); return; }
+      }
+      raw.connections.add(connection);
+      this.opened++;
+      request.result = connection;
+      request.onsuccess?.({ target: request });
+    }, 0);
+    return request;
+  }
+
+  /** Simulate another tab upgrading the database: connections receive versionchange and close. */
+  bumpVersion(name) {
+    const raw = this.databases.get(name);
+    for (const connection of [...(raw?.connections ?? [])]) connection.onversionchange?.({});
+  }
+
+  /** @returns {Map} the raw key/value map of a database (tests) */
+  data(name) { return this.databases.get(name)?.data; }
+}

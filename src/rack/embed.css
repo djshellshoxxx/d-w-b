@@ -1,0 +1,98 @@
+/* Close-up (embed) layout for tool pages, shared by every tool. MIT licence.
+ * Every rule is scoped to html.dwb-embed, which src/rack/embed.js sets only for ?embed=1, so a page opened
+ * without the parameter is not affected by this file. Chrome is hidden (nav, footer, brand, page heading);
+ * the page heading text stays available to assistive technology (visually hidden, not removed); the workspace
+ * fills the frame (100dvh) with no outer margin. No tool is restyled here; WS-F skins close-ups later. */
+
+html.dwb-embed,
+html.dwb-embed body {
+  margin: 0;
+  padding: 0;
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+/* ---- hide page chrome ---- */
+html.dwb-embed .tool-topbar,
+html.dwb-embed .effects-shell > .topbar,
+html.dwb-embed .tool-footer,
+html.dwb-embed .effects-footer,
+html.dwb-embed .cdl-network,
+html.dwb-embed .skip-link {
+  display: none !important;
+}
+
+/* ---- page headings: visually hidden, still announced ---- */
+html.dwb-embed .tool-heading > :not(.tool-connection),
+html.dwb-embed .tool-heading:not(:has(> .tool-connection)),
+html.dwb-embed .effects-title > :not(.preview-disclosure) {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+  clip: rect(0, 0, 0, 0) !important;
+  clip-path: inset(50%) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+}
+
+/* The Bridge connection controls of piano roll and mixer live in the heading row: keep them, drop the space. */
+html.dwb-embed .tool-heading {
+  padding: 8px 6px;
+  min-height: 0;
+}
+
+html.dwb-embed .effects-title {
+  margin: 0;
+  padding: 4px 8px;
+  min-height: 0;
+}
+
+/* ---- workspace fills the frame ---- */
+html.dwb-embed .app-shell,
+html.dwb-embed .tool-shell,
+html.dwb-embed .effects-shell {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: none;
+  min-height: 100vh;
+  min-height: 100dvh;
+  margin: 0;
+  padding: 0;
+}
+
+html.dwb-embed .tool-shell {
+  display: flex;
+  flex-direction: column;
+}
+
+html.dwb-embed .tool-rack {
+  flex: 1 1 auto;
+  margin: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+html.dwb-embed .effects-shell main {
+  padding: 0;
+}
+
+/* Programmatic focus on the main region (host "focus" message) must not draw a ring around the whole page. */
+html.dwb-embed main:focus,
+html.dwb-embed [role="main"]:focus,
+html.dwb-embed #tool-app:focus {
+  outline: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html.dwb-embed,
+  html.dwb-embed *,
+  html.dwb-embed *::before,
+  html.dwb-embed *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
