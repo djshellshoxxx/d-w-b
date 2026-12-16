@@ -420,6 +420,49 @@ export function keyboardMove(state, id, dir) {
   return { id, cabinet: next.id, index: Math.min(at, next.slots.length) };
 }
 
+/**
+ * Valid insertion boundaries (0..length) of one cabinet for moving `id`; the two boundaries around
+ * the unit itself are the same no-op position, so only the first is offered.
+ * @param {{cabinets:Array<{id:string,slots:Array}>}} state
+ * @param {string} id
+ * @param {string} cabinetId
+ * @returns {number[]}
+ */
+export function moveStops(state, id, cabinetId) {
+  const cab = state.cabinets.find(c => c.id === cabinetId);
+  if (!cab) return [];
+  const at = cab.slots.indexOf(id);
+  const stops = [];
+  for (let b = 0; b <= cab.slots.length; b++) if (!(at >= 0 && b === at + 1)) stops.push(b);
+  return stops;
+}
+
+/**
+ * One keyboard step of the Move action: up/down walk the boundaries of a cabinet, left/right hop to the
+ * neighbouring cabinet (nearest boundary). Returns the new pending target `{cabinet, boundary}` or the
+ * same target at an edge.
+ * @param {object} state
+ * @param {string} id
+ * @param {{cabinet:string,boundary:number}} pending
+ * @param {'up'|'down'|'left'|'right'} dir
+ * @returns {{cabinet:string,boundary:number}}
+ */
+export function stepMove(state, id, pending, dir) {
+  const ci = state.cabinets.findIndex(c => c.id === pending.cabinet);
+  if (ci < 0) return pending;
+  if (dir === 'up' || dir === 'down') {
+    const stops = moveStops(state, id, pending.cabinet);
+    const at = stops.indexOf(pending.boundary);
+    const next = stops[clamp((at < 0 ? 0 : at) + (dir === 'up' ? -1 : 1), 0, stops.length - 1)];
+    return { cabinet: pending.cabinet, boundary: next };
+  }
+  const other = state.cabinets[ci + (dir === 'left' ? -1 : 1)];
+  if (!other) return pending;
+  const stops = moveStops(state, id, other.id);
+  const nearest = stops.reduce((best, b) => (Math.abs(b - pending.boundary) < Math.abs(best - pending.boundary) ? b : best), stops[0] ?? 0);
+  return { cabinet: other.id, boundary: nearest };
+}
+
 // ------------------------------------------------------------------ ports, jacks, rear grouping
 
 /** Connector style per signal type (HARDWARE_REFERENCE section 2). */
@@ -471,11 +514,12 @@ function hexToHsl(hex) {
  * Hue-shifted copy of a cable colour (each cable a little different, +-8 degrees).
  * @param {string} hex `#rrggbb`
  * @param {number} seed 0..1
+ * @param {number} [dl] lightness shift in percentage points (edge/highlight layers)
  * @returns {string} `hsl(...)`
  */
-export function cableColor(hex, seed) {
+export function cableColor(hex, seed, dl = 0) {
   const [h, s, l] = hexToHsl(hex);
-  return `hsl(${round((h + (seed - 0.5) * 16 + 360) % 360, 1)} ${round(s * 100, 1)}% ${round(l * 100, 1)}%)`;
+  return `hsl(${round((h + (seed - 0.5) * 16 + 360) % 360, 1)} ${round(s * 100, 1)}% ${round(clamp(l * 100 + dl, 4, 96), 1)}%)`;
 }
 
 /**

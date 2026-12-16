@@ -147,7 +147,7 @@ const portCableState = (index, device, port) => index?.get(`${device}\u0000${por
  * @param {{kind:string,name:string,units:number,model:string,ports:Array,role?:string}} kindDescriptor device-kinds descriptor
  * @param {{id:string,name:string,kind:string}} deviceState device from the rack state
  * @param {Map<string,Array>} [cableIndex] from model.indexCables(state)
- * @param {{number?:number,finish?:string,state?:object}} [o] `number` shows the blue device number; `state` colours plugs by cable kind
+ * @param {{number?:number,finish?:string,state?:object,mirrorFront?:boolean}} [o] `number` shows the blue device number; `state` colours plugs by cable kind; `mirrorFront` (default true) repeats front-panel ports in pads captioned "(front)"
  * @returns {HTMLElement} `div.dwb-panel.dwb-rear`
  */
 export function rearPanel(kindDescriptor, deviceState, cableIndex, o = {}) {
@@ -155,7 +155,8 @@ export function rearPanel(kindDescriptor, deviceState, cableIndex, o = {}) {
   const descriptor = kindDescriptor ?? getKind(deviceState?.kind);
   const name = deviceState?.name ?? descriptor.name;
   const units = descriptor.units;
-  const groups = groupRearPorts(descriptor, 'rear');
+  // Front-panel ports are mirrored on the rear (pad captions say so) so every cable end is reachable in the rear view.
+  const groups = [...groupRearPorts(descriptor, 'rear'), ...(o.mirrorFront === false ? [] : groupRearPorts(descriptor, 'front').map(g => ({ ...g, key: `f-${g.key}`, caption: `${g.caption} (front)` })))];
   const jacks = [];
   const body = h('div', { class: 'dwb-rear__body' });
   const tape = h('div', { class: 'dwb-tape', 'aria-hidden': 'true' }, h('span', { text: `${name} ${descriptor.model}` }));
