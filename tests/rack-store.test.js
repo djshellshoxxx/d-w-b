@@ -662,9 +662,11 @@ function rackNearFileCap(extra) {
     return validateRack(base);
   };
   const fileBytes = rack => new TextEncoder().encode(JSON.stringify({ magic: RACK_FILE_MAGIC, version: 1, exportedAt: new Date(T0).toISOString(), rack })).length;
-  let length = 4;
-  while (fileBytes(make(length + 4)) <= RACK_FILE_MAX_BYTES - extra * 4) length += 4;
-  return { rack: make(length), bytes: fileBytes(make(length)), over: make(length + 4 * (extra + 1)) };
+  // The file size grows by exactly one byte per base64 character: solve for the length instead of searching.
+  const probe = 4;
+  const slack = RACK_FILE_MAX_BYTES - fileBytes(make(probe));
+  const length = probe + Math.floor((slack - extra) / 4) * 4;
+  return { rack: make(length), bytes: fileBytes(make(length)), over: make(length + 4) };
 }
 
 test('a rack at exactly the file cap exports and re-imports; one step more is refused with too-large', () => {
@@ -674,6 +676,7 @@ test('a rack at exactly the file cap exports and re-imports; one step more is re
   assert.equal(new TextEncoder().encode(text).length, bytes);
   assert.equal(serializeRack(decodeRackFile(text).rack), serializeRack(rack));
   const { over } = rackNearFileCap(0);
+  assert.ok(new TextEncoder().encode(JSON.stringify({ magic: RACK_FILE_MAGIC, version: 1, exportedAt: new Date(T0).toISOString(), rack: over })).length > RACK_FILE_MAX_BYTES);
   assert.throws(() => encodeRackFile(over, { now: () => T0 }), error => error instanceof RackError && error.code === 'too-large');
   assert.throws(() => decodeRackFile(`${text} `.padEnd(RACK_FILE_MAX_BYTES + 1, ' ')), error => error.code === 'too-large');
 });

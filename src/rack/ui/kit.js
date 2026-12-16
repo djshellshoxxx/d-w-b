@@ -230,8 +230,8 @@ export function knob(opts = {}) {
   const ac = new AbortController();
   const { signal } = ac;
 
-  const track = s('circle', { class: 'track', r: 43, pathLength: 100, 'stroke-dasharray': '75 100', transform: 'rotate(135)' });
-  const arc = s('circle', { class: 'arc', r: 43, pathLength: 100, 'stroke-dasharray': '0 100', transform: 'rotate(135)' });
+  const track = s('circle', { class: 'track', r: 34, pathLength: 100, 'stroke-dasharray': '75 100', transform: 'rotate(135)' });
+  const arc = s('circle', { class: 'arc', r: 34, pathLength: 100, 'stroke-dasharray': '0 100', transform: 'rotate(135)' });
   const scale = ring ? s('svg', { class: 'dwb-knob__scale', viewBox: '-50 -50 100 100', 'aria-hidden': 'true', focusable: 'false' }, use('dwb-scale'), track, arc) : null;
   const readout = h('span', { class: 'dwb-readout', 'aria-hidden': 'true' });
   const ptr = h('i', { class: 'dwb-knob__ptr' });

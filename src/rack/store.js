@@ -249,7 +249,7 @@ export function decodeRackFile(input) {
   return guardRack(() => {
     const bytes = bytesOf(input);
     let text;
-    try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { throw new RackError('encoding', 'The rack file is not valid UTF-8 text.'); }
+    try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); } catch { throw new RackError('encoding', 'The rack file is not valid UTF-8 text.'); }
     let parsed;
     try { parsed = JSON.parse(text.replace(/^﻿/u, '')); } catch { throw new RackError('parse', 'The rack file is not valid JSON.'); }
     const value = cloneData(parsed);
@@ -339,7 +339,7 @@ export class MemoryBackend {
    * @param {Error} error
    * @param {number} [times]
    */
-  failWrites(error, times = 1) { for (let i = 0; i < times; i++) this.#failures.push(error); }
+  failWrites(error, times = 1) { for (let i = 0; i < times; i++) this.#failures.push({ error }); }
 
   /** @returns {Map<string, unknown>} deep copy of everything stored (tests) */
   snapshot() { return structuredClone(this.#data); }
@@ -359,13 +359,13 @@ export class MemoryBackend {
         put: async (key, value) => {
           if (mode !== 'readwrite') throw new RackStoreError('Read-only transaction.', 'storage-failed');
           const failure = this.#failures.shift();
-          if (failure) throw failure;
+          if (failure) throw failure.error;
           staged.set(key, structuredClone(value));
         },
         delete: async key => {
           if (mode !== 'readwrite') throw new RackStoreError('Read-only transaction.', 'storage-failed');
           const failure = this.#failures.shift();
-          if (failure) throw failure;
+          if (failure) throw failure.error;
           staged.delete(key);
         }
       };
