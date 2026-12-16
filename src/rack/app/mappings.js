@@ -10,6 +10,8 @@
 // `overlayProject` shows the project values on top of a rack state (the rack history never records them: no
 // double undo, no echo), `paramCommand` turns a rack knob move into a project command. MIT licence.
 
+import { PROJECT_LIMITS } from '../../core/project.js';
+
 /** Instrument waveform names in the order of the synth `waveform` option index. */
 export const WAVEFORMS = Object.freeze(['sine', 'triangle', 'sawtooth', 'square']);
 
@@ -90,11 +92,12 @@ export function projectValue(project, kind, param) {
 export function paramCommand(project, kind, param, value) {
   const map = mappingOf(kind, param);
   if (!map || !project || !isNum(value)) return null;
-  if (map.scope === 'transport') return { type: 'transport.set', values: { bpm: clamp(Math.round(value), 1, 999) } };
+  if (map.scope === 'transport') return { type: 'transport.set', values: { bpm: clamp(Math.round(value), PROJECT_LIMITS.bpm.min, PROJECT_LIMITS.bpm.max) } };
   if (map.scope === 'master') return { type: 'master.set', values: { gain: clamp(value, 0, 1) } };
   if (map.scope === 'instrument') {
     if (map.field === 'waveform') return { type: 'instrument.set', values: { waveform: WAVEFORMS[clamp(Math.round(value), 0, WAVEFORMS.length - 1)] } };
-    return { type: 'instrument.set', values: { [map.field]: value } };
+    const limit = PROJECT_LIMITS[map.field];
+    return { type: 'instrument.set', values: { [map.field]: limit ? clamp(value, limit.min, limit.max) : value } };
   }
   const track = project.tracks?.[map.index];
   if (!track) return null;

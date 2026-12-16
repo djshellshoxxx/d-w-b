@@ -605,6 +605,150 @@ async ({ base, mode, browserName, only, quick }) => {
     } catch (error) { skip(S, 'renderSizeHint unsupported: ' + String(error?.message ?? error).slice(0, 80)); }
   });
 
+  // ---- S14: the rack shim's host-contract behaviour (src/rack/audio/adapters/plugin.js) against the real hosts ---------------------------------------------
+  await run('S14', true, async () => {
+    const S = 'S14 rack shim contract';
+    const GAIN = 'org.rust-audio.clack.gain';
+    const A = await render(1.1, [SRC(), MONITOR], direct);
+    const ref = rms(A.buffer, 0.4, 1.0); finish(A);
+    const dbVsDirect = r => db(rms(r.buffer, 0.4, 1.0) / ref);
+    const liveCount = () => P.getHostStats().live;
+    const afterTamper = async () => { await window.qaTamper('clack-gain', 'none'); await window.qaTamper('burns-delay', 'none'); P.clearPluginCaches(); };
+
+    // 1. refreshState before saveState: the saved blob is the plugin's CURRENT state
+    let blob04 = '';
+    {
+      const g = await render(1.1, [SRC(), await plugDevice(GAIN), MONITOR], viaPlug, { before: async x => { x.runtime.getAdapter('plug').setParam('1', 0.4); } });
+      const t0 = performance.now();
+      const sync = g.adapter.saveState();
+      const blocked = performance.now() - t0;
+      check(S, `adapter.saveState() stays synchronous and cheap (${typeof sync}, ${blocked.toFixed(2)} ms)`, typeof sync === 'string' && blocked < 25, blocked);
+      blob04 = await g.adapter.refreshState();
+      check(S, `adapter.refreshState() resolves the current state as base64 (${blob04.length} chars) equal to saveState() and to the runtime snapshot`, typeof blob04 === 'string' && blob04.length > 0 && g.adapter.saveState() === blob04 && g.runtime.snapshotPluginStates().plug === blob04, blob04);
+      const r2 = await render(1.1, [SRC(), await plugDevice(GAIN, { state: blob04 }), MONITOR], viaPlug);
+      near(S, 'a fresh rack restoring the refreshed blob reproduces Volume 0.4 (dB vs unplugged)', dbVsDirect(r2), db(0.4), 0.05, 'dB');
+      check(S, 'a state that loaded is live (original blob not kept), shim status ready without a note', r2.adapter.stateKept === false && r2.adapter.status.state === 'ready' && r2.adapter.status.code === '', r2.adapter.status);
+      finish(g); finish(r2);
+    }
+
+    // 2 + 3. placeholder surfaced in the shim status, original blob kept, retry() swaps a new instance in
+    for (const [label, pending, expectDb] of [['state restore only', null, db(0.4)], ['held param replayed after the state', 0.5, db(0.5)]]) {
+      P.clearPluginCaches(); await window.qaTamper('clack-gain', 'flip');
+      const f = {};
+      const r = await render(1.1, [SRC(), await plugDevice(GAIN, { state: blob04 }), MONITOR], viaPlug, { before: async x => {
+        const a = x.runtime.getAdapter('plug');
+        Object.assign(f, { status: a.status, retryable: a.retryable, kept: a.stateKept, blob: a.saveState(), old: a.instance, oldNode: a.instance?.node, live0: liveCount(), created0: P.getHostStats().created });
+        f.events = []; a.on('status', s => f.events.push(`${s.state}${s.retrying ? '+retrying' : ''}`)); a.on('instance', i => f.swapped = i);
+        if (pending !== null) a.setParam('1', pending);
+        await afterTamper();
+        const p1 = a.retry(), p2 = a.retry();
+        f.same = p1 === p2; f.retrying = a.status.retrying;
+        f.result = await p1;
+        Object.assign(f, { after: a.status, now: a.instance, kept2: a.stateKept, live1: liveCount(), created1: P.getHostStats().created });
+      } });
+      check(S, `[${label}] shim status surfaces the placeholder: state=${f.status?.state}, code=${f.status?.code}`, f.status?.state === 'placeholder' && f.status.code === 'hash-mismatch' && f.status.reason.length > 5 && f.status.error === f.status.reason, f.status);
+      check(S, `[${label}] placeholder: retryable, original blob kept and returned unchanged`, f.retryable === true && f.kept === true && f.status.stateKept === true && f.blob === blob04, { retryable: f.retryable, kept: f.kept });
+      check(S, `[${label}] two concurrent retry() calls join one load (same promise, +${f.created1 - f.created0} instance created)`, f.same === true && f.created1 - f.created0 === 1 && f.retrying === true, { same: f.same, created: f.created1 - f.created0 });
+      check(S, `[${label}] retry() resolved true, shim status ready, new instance swapped in, 'instance' + status events fired (${f.events?.join(' > ')})`, f.result === true && f.after?.state === 'ready' && f.now !== f.old && f.swapped === f.now && f.now?.status.state === 'ready' && f.events.includes('placeholder+retrying') && f.events.at(-1) === 'ready', f.after);
+      check(S, `[${label}] old placeholder disposed and unplugged, host live count unchanged by the swap (${f.live0} -> ${f.live1}), blob now live`, f.old?.disposed === true && f.old.node === null && f.live1 === f.live0 && f.kept2 === false, { live0: f.live0, live1: f.live1 });
+      near(S, `[${label}] after the swap the plugin is in the path with the restored/replayed value (dB vs unplugged)`, dbVsDirect(r), expectDb, 0.05, 'dB');
+      finish(r);
+      await afterTamper();
+    }
+
+    // 3b. a blob the plugin refuses is kept (WCLAP: garbage; WAM: not JSON) until explicitly adopted
+    for (const [id, garbage] of [['uk.co.signalsmith-audio.plugins.example-audio-plugin', btoa('this is not a clap state blob at all')], ['com.sequencerParty.simpleDelay', btoa('definitely not json {')]]) {
+      const r = await render(1.1, [SRC(), await plugDevice(id, { state: garbage }), MONITOR], viaPlug);
+      check(S, `${id}: refused blob -> plugin still runs (${r.adapter.status.state}), shim notes bad-state (${r.adapter.status.code}), original kept`, r.adapter.status.state === 'ready' && r.adapter.status.code === 'bad-state' && r.adapter.stateKept === true, r.adapter.status);
+      check(S, `${id}: saveState + refreshState + runtime snapshot all return the original refused blob`, r.adapter.saveState() === garbage && (await r.adapter.refreshState()) === garbage && r.runtime.snapshotPluginStates().plug === garbage);
+      await sleep(250);
+      const adopted = await r.adapter.adoptLiveState();
+      check(S, `${id}: adoptLiveState() replaces it with the plugin's own state (${adopted.length} chars)`, adopted !== garbage && adopted.length > 0 && r.adapter.stateKept === false && r.runtime.snapshotPluginStates().plug === adopted, adopted.slice(0, 40));
+      finish(r);
+    }
+
+    // 4. timestamped automation through the shim: setParam(id, v, t) lands on the stamped sample; the two-argument form still works
+    for (const T of [0.3, 0.41377]) {
+      const target = Math.round(T * SR);
+      const r = await render(0.8, [SRC({ dc: 0.5 }), await plugDevice(GAIN), MONITOR], viaPlug, { before: async x => { x.runtime.getAdapter('plug').setParam('1', 0.25, T); } });
+      const y = r.buffer.getChannelData(0), before = y[target - 600], after = y[target + 600];
+      let first = -1; for (let i = target - 2000; i < target + 2000; i++) if (Math.abs(y[i] - before) > 1e-6) { first = i; break; }
+      near(S, `adapter.setParam('1', 0.25, ${T}) lands at the stamped sample (first changed sample minus stamp)`, first - target, 0, 1, 'samples');
+      near(S, `adapter.setParam timed: level after / before`, after / before, 0.25, 0.002);
+      finish(r);
+    }
+    {
+      const r = await render(1.1, [SRC(), await plugDevice(GAIN), MONITOR], viaPlug, { before: async x => { const a = x.runtime.getAdapter('plug'); a.setParam('1', 0.5); a.setParam('1', 0.5, NaN); } });
+      near(S, 'adapter.setParam(id, v) without a time (and with a non-finite one) still applies at once', dbVsDirect(r), db(0.5), 0.05, 'dB');
+      finish(r);
+    }
+
+    // 5. createGui passthrough for any kind; the editor of a placeholder is replaced by the real one after retry()
+    {
+      const host = document.createElement('div'); document.body.appendChild(host);
+      const kinds = {};
+      for (const p of bundled.filter(q => q.kind === 'effect')) {
+        const r = rig(0.2);
+        r.runtime.apply({ devices: [SRC(), await plugDevice(p.id), MONITOR], cables: viaPlug });
+        const a = r.runtime.getAdapter('plug'); await a.whenSettled();
+        const c = host.appendChild(document.createElement('div'));
+        const handle = await a.createGui(c, { width: 480, height: 300 });
+        kinds[p.id] = handle?.kind ?? null;
+        check(S, `${p.id}: adapter.createGui mounts an editor (kind ${handle?.kind}) and guiKind matches`, Boolean(handle) && typeof handle.destroy === 'function' && c.childElementCount > 0 && a.guiKind === handle.kind, handle?.kind);
+        a.destroyGui();
+        check(S, `${p.id}: adapter.destroyGui() clears it, the audio path is untouched`, c.childElementCount === 0 && a.guiKind === '' && a.status.state === 'ready', c.childElementCount);
+        r.runtime.dispose(); c.remove();
+      }
+      check(S, `the automatic parameter panel (kind "parameters") comes through the shim for at least one bundled effect`, Object.values(kinds).includes('parameters'), kinds);
+      P.clearPluginCaches(); await window.qaTamper('clack-gain', 'flip');
+      const r = rig(0.2);
+      r.runtime.apply({ devices: [SRC(), await plugDevice(GAIN, { state: blob04 }), MONITOR], cables: viaPlug });
+      const a = r.runtime.getAdapter('plug'); await a.whenSettled();
+      const c = host.appendChild(document.createElement('div'));
+      const h = await a.createGui(c, { width: 480, height: 300 });
+      check(S, `placeholder editor through the shim (kind ${h?.kind}) shows the reason`, h?.kind === 'placeholder' && c.textContent.includes(a.status.reason.slice(0, 20)) && a.guiKind === 'placeholder', c.textContent.slice(0, 120));
+      await afterTamper();
+      const ok = await a.retry();
+      await sleep(400);
+      check(S, `after retry() the open editor was re-mounted on the new instance (kind ${a.guiKind}), the placeholder panel is gone`, ok === true && a.guiKind !== 'placeholder' && a.guiKind !== '' && !c.querySelector('.plugin-placeholder') && c.childElementCount > 0, { ok, kind: a.guiKind, children: c.childElementCount });
+      a.destroyGui();
+      check(S, 'adapter.destroyGui() closes the re-mounted editor and a second swap would not reopen it', c.childElementCount === 0 && a.guiKind === '', c.childElementCount);
+      r.runtime.dispose(); host.remove();
+    }
+
+    // 6. dispose during an in-flight load / retry aborts through the AbortSignal and leaves zero host instances
+    {
+      const seen = []; const spy = (d, o) => { seen.push(o.signal); return LOADER(d, o); };
+      await sleep(100); const live0 = liveCount(), created0 = P.getHostStats().created;
+      const r = rig(0.5, { loader: spy });
+      r.runtime.apply({ devices: [SRC(), await plugDevice('uk.co.signalsmith.basics.reverb'), MONITOR], cables: viaPlug });
+      const a = r.runtime.getAdapter('plug');
+      r.runtime.apply({ devices: [SRC(), MONITOR], cables: direct }); r.runtime.flush();
+      check(S, 'the loader receives an AbortSignal and dispose() during the load aborted it', seen.length === 1 && seen[0] instanceof AbortSignal && seen[0].aborted === true, seen.length);
+      const settled = await Promise.race([a.whenSettled().then(() => 'settled'), sleep(5000).then(() => 'hung')]);
+      await sleep(300);
+      check(S, `aborted load settles (${settled}), adapter holds no instance, host live count back to ${live0} (now ${liveCount()}; created +${P.getHostStats().created - created0})`, settled === 'settled' && a.instance === null && liveCount() === live0, { live: liveCount() });
+      r.runtime.dispose();
+    }
+    {
+      P.clearPluginCaches(); await window.qaTamper('clack-gain', 'flip');
+      const live0 = liveCount();
+      const r = rig(0.5);
+      r.runtime.apply({ devices: [SRC(), await plugDevice(GAIN, { state: blob04 }), MONITOR], cables: viaPlug });
+      const a = r.runtime.getAdapter('plug'); await a.whenSettled();
+      check(S, `placeholder in place before the cancelled retry (${a.status.state})`, a.status.state === 'placeholder' && liveCount() === live0 + 1, a.status);
+      P.clearPluginCaches(); await window.qaTamper('clack-gain', 'hang');
+      const pending = a.retry(); await sleep(200);
+      check(S, 'retry in flight (status.retrying) while the asset hangs', a.status.retrying === true && a.status.state === 'placeholder', a.status);
+      r.runtime.apply({ devices: [SRC(), MONITOR], cables: direct }); r.runtime.flush();
+      const outcome = await Promise.race([pending, sleep(5000).then(() => 'hung')]);
+      await sleep(300);
+      check(S, `dispose() cancelled the in-flight retry (resolved ${outcome}), nothing alive: live ${liveCount()} vs ${live0}`, outcome === false && liveCount() === live0 && a.instance === null, { outcome, live: liveCount() });
+      await afterTamper();
+      r.runtime.dispose();
+    }
+  });
+
   check('S13 page health', 'no unhandled errors/rejections in the page', errors.length === 0, errors.slice(0, 5));
   return results;
 }

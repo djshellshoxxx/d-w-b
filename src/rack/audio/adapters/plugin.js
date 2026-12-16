@@ -269,8 +269,7 @@ export function createPluginAdapter(context, device, services = {}) {
     if (disposed) return false;
     if (!canRetry()) return status.state === 'ready';
     const previous = instance;
-    retryFlag = true;
-    setStatus(status.state, status.error, status.code, status.warnings);
+    if (!retryFlag) { retryFlag = true; setStatus(status.state, status.error, status.code, status.warnings); }
     let next;
     try {
       next = previous && isPlaceholder(previous) && typeof previous.retry === 'function' && previous.retryable !== false
@@ -422,7 +421,12 @@ export function createPluginAdapter(context, device, services = {}) {
     retry() {
       if (disposed) return Promise.resolve(false);
       if (!retrying) {
-        const task = doRetry().then(undefined, () => false).finally(() => { if (retrying === task) retrying = null; });
+        // Visible at once (a faceplate can show "retrying" before the first await); doRetry/finally always clear it.
+        if (canRetry() && !retryFlag) { retryFlag = true; setStatus(status.state, status.error, status.code, status.warnings); }
+        const task = doRetry().then(undefined, () => false).finally(() => {
+          if (retrying === task) retrying = null;
+          if (retryFlag && !disposed) { retryFlag = false; setStatus(status.state, status.error, status.code, status.warnings); }
+        });
         retrying = task;
       }
       return retrying;
