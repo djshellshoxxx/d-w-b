@@ -9,6 +9,8 @@ import { lcdRow } from './draw/format.js';
 export const KIND = 'power';
 /** Actions this front emits (`sequence` momentary 1/0 = staggered power-up, `night-mode` toggle 1/0). */
 export const ACTIONS = Object.freeze(['sequence', 'night-mode']);
+/** Actions whose release (value 0) is forwarded to the app (`sequence` is a hold key). */
+export const HOLD_ACTIONS = Object.freeze(['sequence']);
 /** Descriptor parameters reachable on the front. */
 export const PARAMS = Object.freeze(['on']);
 

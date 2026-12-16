@@ -97,11 +97,15 @@ export const DEVICE_CSS = String.raw`
 .dwb-dev-row { display: flex; align-items: flex-end; justify-content: center; gap: calc(1.6 * var(--mm)); flex-wrap: wrap; }
 .dwb-dev-keygrid { display: grid; grid-template-columns: repeat(var(--cols, 5), auto); gap: calc(1.8 * var(--mm)) calc(1.4 * var(--mm)); align-items: end; justify-items: center; }
 .dwb-dev-rocker-plate { padding: calc(1.2 * var(--mm)); border-radius: calc(1.4 * var(--mm)); background: linear-gradient(180deg, #0b0c0d, #1b1c1e); box-shadow: inset 0 0 0 1px #000, 0 1px 0 rgba(255,255,255,.18), inset 0 calc(.6 * var(--mm)) calc(1 * var(--mm)) rgba(0,0,0,.7); }
-.dwb-dev-outlet { width: calc(8 * var(--mm)); min-width: 15px; aspect-ratio: 1; border-radius: 22%; background: radial-gradient(circle at 50% 38%, #262729, #050506 72%); box-shadow: inset 0 0 0 1px #000, 0 1px 0 rgba(255,255,255,.2); display: grid; grid-template-columns: 1fr 1fr; place-items: center; padding: 22% 24%; }
+.dwb-dev-outlet { width: calc(6.6 * var(--mm)); min-width: 13px; aspect-ratio: 1; border-radius: 22%; background: radial-gradient(circle at 50% 38%, #262729, #050506 72%); box-shadow: inset 0 0 0 1px #000, 0 1px 0 rgba(255,255,255,.2); display: grid; grid-template-columns: 1fr 1fr; place-items: center; padding: 22% 24%; }
 .dwb-dev-outlet::before, .dwb-dev-outlet::after { content: ""; width: 24%; height: 60%; background: #6b7078; border-radius: 1px; }
 .dwb-dev-outlet[data-on="1"] { box-shadow: inset 0 0 0 1px #000, 0 0 0 calc(.5 * var(--mm)) #3dff7a, 0 0 calc(2.4 * var(--mm)) rgba(61,255,122,.7); }
 .dwb-dev-outlet[data-on="1"]::before, .dwb-dev-outlet[data-on="1"]::after { background: #c9ced6; }
 .dwb-dev-grille { flex: none; width: calc(var(--w, 30) * var(--mm)); height: calc(var(--h, 10) * var(--mm)); border-radius: calc(1 * var(--mm)); background: repeating-linear-gradient(90deg, #040405 0 calc(.9 * var(--mm)), #202225 calc(.9 * var(--mm)) calc(1.8 * var(--mm))); box-shadow: inset 0 0 0 1px #000, 0 1px 0 rgba(255,255,255,.14); }
+
+.dwb-dev-open { position: absolute; inset: 0; z-index: 3; margin: 0; padding: 0; border: 0; background: transparent; cursor: pointer; border-radius: inherit; }
+.dwb-dev-open:hover { background: rgba(255,255,255,.04); }
+.dwb-dev-open:focus-visible { outline: 2px solid var(--select, #7cc4ff); outline-offset: -3px; }
 
 @media (forced-colors: active) { .dwb-dev-chip > i, .dwb-dev-outlet { forced-color-adjust: none; } }
 `;

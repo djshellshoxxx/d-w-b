@@ -189,14 +189,11 @@ export function setKeyDisabled(keyCtl, disabled, why) {
  * @param {string} label accessible name, e.g. "Piano Roll screen"
  */
 export function openableScreen(scr, act, tool, label) {
-  const slot = scr.slot;
-  slot.setAttribute('role', 'button');
-  slot.tabIndex = 0;
-  slot.setAttribute('aria-label', `${label}: open close-up`);
-  slot.dataset.open = tool;
-  const go = () => act(OPEN_ACTION, { tool });
-  slot.addEventListener('click', go);
-  slot.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && !e.repeat) { e.preventDefault(); go(); } });
+  const glass = scr.el.querySelector('.dwb-screen__glass') ?? scr.slot;
+  const go = h('button', { type: 'button', class: 'dwb-dev-open', 'aria-label': `${label}: open close-up`, 'data-open': tool });
+  go.addEventListener('click', () => act(OPEN_ACTION, { tool }));
+  glass.append(go);
+  return go;
 }
 
 /**

@@ -31,7 +31,8 @@ function demoState() {
   const devices = kinds.map(k => ({ id: k, kind: k }));
   const wide = kinds.length > 4 && !only;
   const cab = ids => ({ id: `cab-${ids[0]}`, slots: ids });
-  const cabinets = wide ? [cab(kinds.slice(0, 4)), cab(kinds.slice(4))] : [cab(kinds), { id: 'spare', slots: [] }];
+  const cabinets = wide ? [cab(kinds.slice(0, 4)), cab(kinds.slice(4))] : [cab(kinds), { id: 'spare', slots: ['filler'] }];
+  if (!wide) devices.push({ id: 'filler', kind: 'monitor' });
   return validateRack({ version: 1, cabinets, devices, cables: [], view: 'front', selection: [] });
 }
 

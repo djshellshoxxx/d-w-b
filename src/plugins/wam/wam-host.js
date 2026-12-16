@@ -226,7 +226,16 @@ export class WamInstance extends BaseInstance {
   }
   noteOn(arg, t) { const m = normalizeMidi(arg); return m ? this.send([0x90 | (m.status & 15), m.d1, m.d2 || 100], t) : false; }
   noteOff(arg, t) { const m = normalizeMidi(arg, { off: true }); return m ? this.send([0x80 | (m.status & 15), m.d1, m.d2], t) : false; }
-  allNotesOff(t) { return this.send([0xb0, 123, 0], t); }
+  /** Release every sounding note on every channel (note-offs for what this host started, then CC123 on each channel involved). */
+  allNotesOff(t) {
+    if (this.disposed) return false;
+    const time = Math.max(typeof t === 'number' && Number.isFinite(t) ? t : 0, this.#context.currentTime);
+    if (!this.#futureRoom(time)) return false;
+    const events = this.#notes.drain(null).map(n => ({ type: 'wam-midi', data: { bytes: [0x80 | n.channel, n.key, 0] }, time }));
+    for (const channel of new Set([0, ...events.map(e => e.data.bytes[0] & 15)])) events.push({ type: 'wam-midi', data: { bytes: [0xb0 | channel, 123, 0] }, time });
+    this.#node.scheduleEvents(...events);
+    return true;
+  }
 
   /* ----- state (UTF-8 JSON of node.getState()) ----- */
   saveState() { return this.#state.slice(); }

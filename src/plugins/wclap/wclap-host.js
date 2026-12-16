@@ -165,7 +165,14 @@ export class WclapInstance extends BaseInstance {
   }
   noteOn(arg, t) { const m = normalizeMidi(arg); return m ? this.send([0x90 | (m.status & 15), m.d1, m.d2 || 100], t) : false; }
   noteOff(arg, t) { const m = normalizeMidi(arg, { off: true }); return m ? this.send([0x80 | (m.status & 15), m.d1, m.d2], t) : false; }
-  allNotesOff(t) { return this.send([0xb0, 123, 0], t); }
+  /** Release every sounding note on every channel (note-offs for what this host started, then CC123 on each channel involved). */
+  allNotesOff(t) {
+    if (this.disposed) return false;
+    const time = typeof t === 'number' && Number.isFinite(t) ? t : null;
+    const events = this.#notes.drain(null).map(n => ({ type: 'note_off', time, key: n.key, velocity: 0, channel: n.channel, noteId: -1 }));
+    for (const channel of new Set([0, ...events.map(e => e.channel)])) events.push({ type: 'midi', time, bytes: [0xb0 | channel, 123, 0] });
+    return this.#node.schedule(...events) > 0;
+  }
 
   /* ----- state ----- */
   /** Last known state (synchronous; see the file header). A plugin without state returns an empty array. */

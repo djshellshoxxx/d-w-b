@@ -95,7 +95,7 @@ export function front(ctx) {
   decorateKnob(attack, [{ at: 0, text: 'FAST' }, { at: 1, text: 'SLOW' }], { size: 's' });
   decorateKnob(release, [{ at: 0, text: 'SHORT' }, { at: 1, text: 'LONG' }], { size: 's' });
   const field = sectionItems(el, 1);
-  field.replaceChildren(h('div', { class: 'dwb-dev-row', style: { 'flex-wrap': 'nowrap', gap: 'calc(4.6 * var(--mm))' } }, wave.el, attack.el, release.el, cutoff.el, level.el));
+  field.replaceChildren(h('div', { class: 'dwb-dev-row', style: { gap: 'calc(4.6 * var(--mm))', 'justify-content': 'center' } }, wave.el, attack.el, release.el, cutoff.el, level.el));
   subpanel(field);
 
   // --- voice status + audition

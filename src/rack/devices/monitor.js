@@ -54,7 +54,7 @@ export function spec(device, descriptor) {
     units: descriptor.units, name: device.name ?? descriptor.name, model: descriptor.model, deviceId: device.id,
     theme: { finish: 'black', accent: '#4fc3f7', legend: '#d8e6ee' },
     sections: [
-      { caption: 'Monitor', items: [{ type: 'spacer', w: 36, h: 44 }] },
+      { caption: 'Control room', items: [{ type: 'spacer', w: 36, h: 44 }] },
       { caption: 'Level', grow: 1, items: [{ type: 'spacer', w: 80, h: 30 }] },
       { caption: 'Phones', items: [{ type: 'spacer', w: 30, h: 36 }] }
     ]

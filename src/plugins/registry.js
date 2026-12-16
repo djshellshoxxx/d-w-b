@@ -122,7 +122,7 @@ function deepFreeze(value) {
  * @returns {string} absolute URL
  */
 export function resolveAssetUrl(relative, base = import.meta.url) {
-  if (typeof relative !== 'string' || !REL_PATH.test(relative)) throw new PluginError('bad-descriptor', 'asset path must be a safe relative path.');
+  if (typeof relative !== 'string' || relative.length > 200 || !REL_PATH.test(relative)) throw new PluginError('bad-descriptor', 'asset path must be a safe relative path.');
   const baseUrl = new URL(base);
   const dir = new URL('./', baseUrl);
   const url = new URL(relative, dir);

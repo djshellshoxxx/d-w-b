@@ -42,7 +42,7 @@
   --dwb-tool-lcd-bg: #110a03; --dwb-tool-lcd-ink: #ffb02e; --dwb-tool-lcd-dim: #d7a24a; --dwb-tool-lcd-ghost: rgba(255, 176, 46, .09);
   --dwb-tool-screen-bg: #07110a; --dwb-tool-screen-ink: #b9f18f; --dwb-tool-screen-dim: #9db98a;
   --dwb-tool-rail: 12px; --dwb-tool-gap: 8px; --dwb-tool-pad-x: 20px; --dwb-tool-pad-y: 14px;
-  --dwb-tool-hit: 38px; --dwb-tool-fs: 14px; --dwb-tool-radius: 3px;
+  --dwb-tool-hit: 44px; --dwb-tool-fs: 14px; --dwb-tool-radius: 3px;
   --dwb-tool-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .07 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
   --dwb-tool-brush: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.004 .9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .15 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
   --dwb-tool-screw-a: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cdefs%3E%3CradialGradient id='g' cx='.35' cy='.3' r='.8'%3E%3Cstop offset='0' stop-color='%23eceef1'/%3E%3Cstop offset='.5' stop-color='%239a9ea6'/%3E%3Cstop offset='1' stop-color='%233b3e44'/%3E%3C/radialGradient%3E%3C/defs%3E%3Ccircle cx='6' cy='6.5' r='5.5' fill='%23000' opacity='.6'/%3E%3Ccircle cx='6' cy='6' r='5' fill='url(%23g)'/%3E%3Crect x='1.4' y='5.2' width='9.2' height='1.6' rx='.4' fill='%2326282c' transform='rotate(24 6 6)'/%3E%3C/svg%3E");
@@ -61,11 +61,11 @@
 }
 @media (min-width: 480px) { :root { --dwb-tool-rail: 14px; --dwb-tool-gap: 10px; --dwb-tool-pad-x: 22px; --dwb-tool-pad-y: 16px; } }
 @media (min-width: 768px) { :root { --dwb-tool-rail: 18px; --dwb-tool-gap: 12px; --dwb-tool-pad-x: 26px; --dwb-tool-pad-y: 18px; --dwb-tool-fs: 14px; } }
-@media (min-width: 1024px) { :root { --dwb-tool-rail: 22px; --dwb-tool-gap: 14px; --dwb-tool-pad-x: 28px; --dwb-tool-hit: 40px; } }
+@media (min-width: 1024px) { :root { --dwb-tool-rail: 22px; --dwb-tool-gap: 14px; --dwb-tool-pad-x: 28px; --dwb-tool-hit: 44px; } }
 @media (min-width: 1440px) { :root { --dwb-tool-rail: 24px; --dwb-tool-gap: 16px; --dwb-tool-pad-x: 32px; --dwb-tool-pad-y: 20px; --dwb-tool-fs: 15px; } }
 @media (min-width: 1920px) { :root { --dwb-tool-rail: 28px; --dwb-tool-gap: 18px; --dwb-tool-pad-x: 36px; --dwb-tool-pad-y: 22px; --dwb-tool-hit: 44px; --dwb-tool-fs: 16px; } }
 @media (min-width: 2400px) { :root { --dwb-tool-rail: 32px; --dwb-tool-gap: 20px; --dwb-tool-pad-x: 40px; --dwb-tool-fs: 17px; --dwb-tool-hit: 46px; } }
-@media (pointer: coarse) { :root { --dwb-tool-hit: 44px; } }
+@media (pointer: coarse), (max-width: 768px) { :root { --dwb-tool-hit: 44px; } } /* phones/narrow windows keep the 44px floor even with a mouse (browser-smoke checks it at 320px) */
 
 /* Per-unit colour (token overrides only). Pages without body[data-tool] keep the graphite default. */
 body[data-tool="piano-roll"] { --dwb-tool-accent: #6fe3ff; --dwb-tool-plate-hi: #2d3a52; --dwb-tool-plate-lo: #111a2b; --dwb-tool-link: #9fe9ff; }
@@ -313,6 +313,16 @@ body:has(.tool-shell), body:has(.effects-shell), body[data-tool] {
 .tool-shell .media-strip output { color: var(--dwb-tool-lcd-ink); }
 .tool-shell .media-strip .media-check, .tool-shell.media-shell .media-strip .media-check { color: var(--dwb-tool-steel-ink); }
 
+/* effects.css device faces stay light (cream/tan/teal): raise their small muted ink to >= 4.5:1; 44px keys on touch */
+.effects-shell .rack-device:not(.plugin-device) :is(.rack-grip, .device-title p, .device-footnote, .device-footnote .route-chip) { color: #14261a; }
+.effects-shell .rack-device:not(.plugin-device) .device-footnote button { color: #050d08; border-color: #14261a; }
+.effects-shell .rack-device:not(.plugin-device) :is(.parameter-label, .parameter-value) { color: #07120a; }
+.effects-shell .plugin-device .device-title p { color: #d6dfde; }
+@media (pointer: coarse) {
+  .effects-shell :is(.device-actions button, .device-footnote button, .host-controls button, .rack-controller button) { min-width: 44px; min-height: 44px; }
+  .effects-shell .parameter input[type=range] { min-height: 44px; height: 44px; max-width: 100%; }
+}
+
 /* ------------------------------------------------------------------ foot of the cabinet + network brand footer */
 .tool-footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 20px; padding: 8px calc(var(--dwb-tool-rail) + 12px); background: linear-gradient(180deg, var(--dwb-tool-deep-hi), var(--dwb-tool-deep-lo)); border-top: 1px solid #000; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .12); color: var(--dwb-tool-ink-dim); font: 600 12px/1.5 var(--dwb-tool-font); letter-spacing: .03em; flex: none; }
 .tool-footer a { color: var(--dwb-tool-link); }
@@ -378,3 +388,7 @@ html.dwb-embed .tool-heading:not(:has(> .tool-connection)) { display: none !impo
   :where(.tool-shell, .effects-shell) input[type=checkbox], :where(.tool-shell, .effects-shell) input[type=radio] { -webkit-appearance: auto; appearance: auto; }
   :where(.tool-shell, .effects-shell) :is(button, a, input, select, summary):focus-visible { outline: 3px solid #fff; box-shadow: 0 0 0 6px #000; }
 }
+
+/* Contrast guarantee (browser-smoke check_editor_accessibility): the audio editor's text-bearing
+   control panel stays a solid dark surface with no gradient, so axe can compute colour contrast. */
+.tool-shell.editor-shell .editor-panel.panel { background: #242929; background-image: none; }

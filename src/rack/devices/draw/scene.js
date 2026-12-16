@@ -140,8 +140,8 @@ export function mountScene(host, sc, o = {}) {
       signature = sig;
       nodes.clear();
       svg.replaceChildren();
-      for (const l of next.layers) { const n = doc.createElementNS(SVG_NS, 'path'); nodes.set(l.key, n); svg.append(n); }
-      for (const t of next.texts) { const n = doc.createElementNS(SVG_NS, 'text'); nodes.set(t.key, n); svg.append(n); }
+      for (const l of next.layers) { const n = doc.createElementNS(SVG_NS, 'path'); n.setAttribute('data-key', l.key); nodes.set(l.key, n); svg.append(n); }
+      for (const t of next.texts) { const n = doc.createElementNS(SVG_NS, 'text'); n.setAttribute('data-key', t.key); nodes.set(t.key, n); svg.append(n); }
     }
     for (const l of next.layers) {
       const n = nodes.get(l.key);

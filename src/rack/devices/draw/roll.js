@@ -14,13 +14,19 @@ export const DRUM_LANES = Object.freeze(['hat', 'snare', 'kick']);
  * @returns {{lo:number,hi:number}}
  */
 export function pitchRange(notes, fallback = { lo: 48, hi: 84 }) {
-  if (!notes.length) return { lo: fallback.lo ?? 48, hi: fallback.hi ?? 84 };
+  const valid = Array.isArray(notes) ? notes.filter(isNote) : [];
+  if (!valid.length) return { lo: fallback.lo ?? 48, hi: fallback.hi ?? 84 };
   let lo = 127, hi = 0;
-  for (const n of notes) { if (n.pitch < lo) lo = n.pitch; if (n.pitch > hi) hi = n.pitch; }
+  for (const n of valid) { if (n.pitch < lo) lo = n.pitch; if (n.pitch > hi) hi = n.pitch; }
   lo = Math.max(0, lo - 1); hi = Math.min(127, hi + 1);
   if (hi - lo < 11) { const pad = 11 - (hi - lo); lo = Math.max(0, lo - Math.floor(pad / 2)); hi = Math.min(127, lo + 11); }
   return { lo, hi };
 }
+
+/** A note usable for drawing: an object with a finite MIDI pitch 0..127. */
+const isNote = n => n !== null && typeof n === 'object' && Number.isFinite(n.pitch) && n.pitch >= 0 && n.pitch <= 127;
+/** A drum hit usable for drawing: an object with a string voice. */
+const isHit = d => d !== null && typeof d === 'object' && typeof d.voice === 'string';
 
 /**
  * Geometry shared by `rollScene` and `rollPlayhead`.
@@ -56,8 +62,8 @@ export function rollPlayhead(g, h, beat, beats) {
  */
 export function rollScene(o = {}) {
   const w = clamp(o.w ?? 190, 40, 1000), h = clamp(o.h ?? 100, 24, 600);
-  const notes = Array.isArray(o.notes) ? o.notes : [];
-  const drums = Array.isArray(o.drums) ? o.drums : [];
+  const notes = Array.isArray(o.notes) ? o.notes.filter(isNote) : [];
+  const drums = Array.isArray(o.drums) ? o.drums.filter(isHit) : [];
   const beats = clamp(o.beats ?? 8, 1, 64);
   const noData = o.noData === true || (!Array.isArray(o.notes) && !Array.isArray(o.drums));
   const { lo, hi } = pitchRange(notes);
@@ -82,7 +88,7 @@ export function rollScene(o = {}) {
     const x = g.gx + g.gw * clamp(n.beat, 0, beats) / beats;
     const nw = Math.max(0.8, g.gw * clamp(n.duration, 0.05, beats) / beats - 0.5);
     const y = g.gh - (clamp(n.pitch, lo, hi) - lo + 1) * g.rowH;
-    bands[n.velocity < 0.4 ? 0 : n.velocity < 0.75 ? 1 : 2].push([x, y + g.rowH * 0.1, Math.min(nw, g.gx + g.gw - x), Math.max(0.8, g.rowH * 0.8)]);
+    bands[fin(n.velocity, 0.8) < 0.4 ? 0 : fin(n.velocity, 0.8) < 0.75 ? 1 : 2].push([x, y + g.rowH * 0.1, Math.min(nw, g.gx + g.gw - x), Math.max(0.8, g.rowH * 0.8)]);
   }
   // drum lanes
   const lanes = [];
@@ -121,12 +127,12 @@ export function stepScene(o = {}) {
   const w = clamp(o.w ?? 190, 40, 1000), h = clamp(o.h ?? 40, 12, 400);
   const beats = clamp(o.beats ?? 8, 1, 64), steps = Math.round(beats * 4);
   const noData = !Array.isArray(o.drums);
-  const drums = noData ? [] : o.drums;
+  const drums = noData ? [] : o.drums.filter(isHit);
   const labelW = clamp(w * 0.06, 7, 16);
   const gw = w - labelW, cw = gw / steps, rh = h / 3;
   const off = [], on = [], accent = [], beatTicks = [];
   const hit = new Map();
-  for (const d of drums) hit.set(`${d.voice}:${Math.round(clamp(d.beat, 0, beats) * 4)}`, d.velocity);
+  for (const d of drums) hit.set(`${d.voice}:${Math.round(clamp(d.beat, 0, beats) * 4)}`, fin(d.velocity, 0.8));
   DRUM_LANES.forEach((voice, lane) => {
     for (let s = 0; s < steps; s++) {
       const r = [labelW + s * cw + cw * 0.12, lane * rh + rh * 0.14, cw * 0.76, rh * 0.72];
