@@ -305,7 +305,7 @@ async ({ base, mode, browserName, only, quick }) => {
       const x = a.buffer.getChannelData(0), y = b.buffer.getChannelData(0); let first = -1;
       for (let i = 0; i < x.length; i++) if (Math.abs(x[i] - y[i]) > 1e-6) { first = i; break; }
       near(S, `WAM delay: lowpass 8000 -> 100 stamped at ${T}s (sample ${target}) first changes the output at sample ${first} (tolerance one render quantum)`, first - target, 0, 128, 'samples');
-      check(S, 'WAM delay: output level after the stamped time dropped (lowpass closed)', db(rms(b.buffer, 0.9, 1.1) / rms(a.buffer, 0.9, 1.1)) < -1, db(rms(b.buffer, 0.9, 1.1) / rms(a.buffer, 0.9, 1.1)));
+      check(S, 'WAM delay: output level 50-200 ms after the stamped time dropped (lowpass closed), dB vs untouched', db(rms(b.buffer, 0.65, 0.8) / rms(a.buffer, 0.65, 0.8)) < -6, { dB: db(rms(b.buffer, 0.65, 0.8) / rms(a.buffer, 0.65, 0.8)), before: db(rms(b.buffer, 0.35, 0.55) / rms(a.buffer, 0.35, 0.55)) });
       finish(a); finish(b); finish(a2);
     }
   });

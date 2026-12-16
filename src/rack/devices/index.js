@@ -95,17 +95,23 @@ const guarded = (mod, ctx, label) => {
  * Route panel actions through `ctx.action` when the app supplied it: every button `action` and screen
  * `open` reaches the app as `ctx.action(name, {value?, ...payload})` exactly once (the chassis `onAction`
  * path is bypassed for that unit so nothing is handled twice).
+ * Push keys fire value 1 on press and 0 on release; the release is dropped unless the action is a hold
+ * action of the kind (`HOLD_ACTIONS`, e.g. `sequence`, `audition`) or the key is a toggle (0 = off).
  * @param {HTMLElement} el
  * @param {object} ctx
+ * @param {{HOLD_ACTIONS?:readonly string[]}|null} [mod] the kind module that built `el`
  */
-function routeActions(el, ctx) {
+function routeActions(el, ctx, mod) {
   if (typeof ctx.action !== 'function' || el.dataset.routed === '1') return;
   el.dataset.routed = '1';
+  const hold = new Set(mod?.HOLD_ACTIONS ?? []);
   el.addEventListener('input', e => {
     const d = e.detail;
     if (!d || typeof d.action !== 'string' || d.action.startsWith('chassis:')) return;
     e.stopImmediatePropagation();
     e.stopPropagation();
+    const toggle = e.target?.closest?.('.dwb-btn')?.hasAttribute('aria-pressed') === true;
+    if (d.value === 0 && !toggle && !hold.has(d.action)) return;
     ctx.action(d.action, { ...(d.payload ?? {}), value: d.value });
   });
 }
@@ -134,11 +140,11 @@ export function renderFront(device, ctx = {}) {
         const real = guarded(loaded, c, descriptor.kind);
         if (!real) return;
         swapFace(placeholder, real);
-        routeActions(placeholder, c);
+        routeActions(placeholder, c, loaded);
         placeholder.dwbUpdate?.(device, c.live);
       });
     }
   }
-  routeActions(el, c);
+  routeActions(el, c, mod);
   return el;
 }

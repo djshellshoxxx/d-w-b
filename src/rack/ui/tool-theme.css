@@ -198,6 +198,7 @@ body:has(.tool-shell), body:has(.effects-shell), body[data-tool] {
 
 /* ------------------------------------------------------------------ labels, fields, inputs */
 :where(.tool-shell, .effects-shell) .field { display: flex; flex-direction: column; gap: 6px; min-width: 0; font: 800 11px/1.25 var(--dwb-tool-font); letter-spacing: .1em; text-transform: uppercase; color: var(--dwb-tool-legend); }
+:where(.tool-shell, .effects-shell) .field > output { align-self: flex-start; }
 :where(.tool-shell, .effects-shell) .field > span { font: inherit; color: inherit; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 :where(.tool-shell, .effects-shell) .field :is(input, select, output, textarea, meter, progress, .mono) { text-transform: none; }
 :where(.tool-shell, .effects-shell) :is(.check-field, .transport-check, .media-check) { display: inline-flex; align-items: center; gap: 9px; min-height: var(--dwb-tool-hit); cursor: pointer; font: 800 11px/1.2 var(--dwb-tool-font); letter-spacing: .1em; text-transform: uppercase; color: var(--dwb-tool-ink); }

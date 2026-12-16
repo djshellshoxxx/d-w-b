@@ -112,7 +112,8 @@ export function synthScene(o = {}) {
   const ts = Math.max(3.2, Math.min(5, h * 0.09));
   const texts = [
     { key: 't-wave', x: px(0) + 1, y: top - 2.2, text: `WAVE ${SHORT[kind]}`, cls: 'text', size: ts },
-    { key: 't-env', x: px(1) + 1, y: top - 2.2, text: `ENV A ${formatSeconds(attack)}  R ${formatSeconds(release)}`, cls: 'text', size: ts },
+    { key: 't-env', x: px(1) + 1, y: top - 2.2, text: 'ENV', cls: 'text', size: ts },
+    { key: 't-ar', x: 1, y: h - stripH - 2.2, text: `A ${formatSeconds(attack)}  R ${formatSeconds(release)}`, cls: 'text dim', size: ts },
     { key: 't-flt', x: px(2) + 1, y: top - 2.2, text: `LPF ${formatHz(cutoff)}`, cls: 'text', size: ts },
     { key: 't-peak', x: w - 1, y: h - stripH - 2.2, text: o.peak === undefined || o.peak === null ? `PEAK ${EM_DASH}` : `PEAK ${o.peak > 0 ? (20 * Math.log10(o.peak)).toFixed(1) : '-inf'} dB`, cls: 'text dim', anchor: 'end', size: ts }
   ];
