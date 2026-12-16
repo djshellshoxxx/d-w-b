@@ -72,16 +72,16 @@ export function spec(device, descriptor) {
     units: descriptor.units, name: device.name ?? descriptor.name, model: descriptor.model, deviceId: device.id,
     theme: { finish: 'black', accent: '#ff3b30', legend: '#c9d6e6' },
     sections: [
-      { caption: 'Counter', grow: 1, items: [{ type: 'screen', id: 'counter', w: 100, h: 72, kind: 'vfd', tint: 'amber', label: 'Recorder counter' }] },
+      { caption: 'Counter', grow: 1, items: [{ type: 'screen', id: 'counter', w: 96, h: 72, kind: 'vfd', tint: 'amber', label: 'Recorder counter' }] },
       { caption: 'Transport', items: [{ type: 'spacer', w: 52, h: 34 }] },
       { caption: 'Input', items: [
-        { type: 'knob', param: 'input-gain', label: 'Input', size: 20, cap: 'silver', min: 0, max: 1, step: 0.01, initial: descriptor.params['input-gain'].initial, value: v('input-gain') },
-        { type: 'knob', param: 'monitor', label: 'Monitor', size: 20, cap: 'silver', min: 0, max: 1, step: 0.01, initial: descriptor.params.monitor.initial, value: v('monitor') },
+        { type: 'knob', param: 'input-gain', label: 'Input', size: 16, cap: 'silver', min: 0, max: 1, step: 0.01, initial: descriptor.params['input-gain'].initial, value: v('input-gain') },
+        { type: 'knob', param: 'monitor', label: 'Monitor', size: 16, cap: 'silver', min: 0, max: 1, step: 0.01, initial: descriptor.params.monitor.initial, value: v('monitor') },
         { type: 'button', param: 'phantom', label: '48 V', mode: 'toggle', led: 'red', key: 'black', w: 11, h: 7, on: v('phantom') >= 0.5, legend: 'below' }] },
-      { caption: 'Level', items: [{ type: 'spacer', w: 62, h: 22 }] },
+      { caption: 'Level', items: [{ type: 'spacer', w: 60, h: 22 }] },
       { caption: 'Front inputs', items: [
         { type: 'jack', param: 'mic', portType: 'audio', dir: 'in', shape: 'xlr', label: 'Mic' },
-        { type: 'jack', param: 'in', portType: 'audio', dir: 'in', shape: 'trs', label: 'Line in' },
+        { type: 'jack', param: 'in', portType: 'audio', dir: 'in', shape: 'trs', label: 'Line' },
         { type: 'jack', param: 'headphone', portType: 'audio', dir: 'out', shape: 'trs', label: 'Phones' }] }
     ]
   };
@@ -101,7 +101,7 @@ export function front(ctx) {
 
   // --- counter screen
   const counter = segment({ digits: 9, color: 'amber', text: counterText(undefined), label: 'Elapsed time' });
-  Object.assign(counter.el.style, { width: 'max(calc(84 * var(--mm)), 150px)', 'justify-self': 'center' });
+  Object.assign(counter.el.style, { width: 'calc(86 * var(--mm))', 'justify-self': 'center' });
   const stateRef = h('span', { 'data-k': 'state', text: '—' });
   const inputRef = h('span', { 'data-k': 'inputs', text: '—' });
   const grid = h('div', { class: 'dwb-dev-vfdgrid', style: { 'grid-template-columns': '1fr' } },
@@ -121,16 +121,20 @@ export function front(ctx) {
   decorateKnob(el.dwb.controls.get('input-gain'), scaleMarks(10, 5), { size: 's' });
   decorateKnob(el.dwb.controls.get('monitor'), scaleMarks(10, 5), { size: 's' });
   const phantom = el.dwb.controls.get('phantom');
-  const phantomNote = chip('48 V: not switchable here');
-  sectionItems(el, 2).append(phantomNote.el);
+  const phantomNote = chip('48 V: N/A');
+  const inputBox = sectionItems(el, 2);
+  const [inCell, monCell, phCell] = [...inputBox.children];
+  inputBox.replaceChildren(h('div', { class: 'dwb-dev-stack' }, h('div', { class: 'dwb-dev-row', style: { 'flex-wrap': 'nowrap' } }, inCell, monCell), h('div', { class: 'dwb-dev-row', style: { 'align-items': 'center', 'flex-wrap': 'nowrap' } }, phCell, phantomNote.el)));
 
   // --- stereo ladder
   const left = ladder({ segments: 32, horizontal: true, label: 'Input left level', rangeDb: 48 });
   const right = ladder({ segments: 32, horizontal: true, label: 'Input right level', rangeDb: 48 });
-  for (const l of [left, right]) Object.assign(l.el.style, { width: 'calc(60 * var(--mm))', height: 'calc(4.6 * var(--mm))' });
+  for (const l of [left, right]) Object.assign(l.el.style, { width: 'calc(56 * var(--mm))', height: 'calc(4.6 * var(--mm))' });
   const tagL = h('i', { 'aria-hidden': 'true', class: 'dwb-dev-engrave', text: 'L' });
   const lineR = h('div', { class: 'dwb-dev-row', style: { 'align-items': 'center', 'flex-wrap': 'nowrap' } }, h('i', { 'aria-hidden': 'true', class: 'dwb-dev-engrave', text: 'R' }), right.el);
   const link = chip('No link data');
+  const jackBox = sectionItems(el, 4);
+  jackBox.replaceChildren(h('div', { class: 'dwb-dev-stack', style: { gap: 'calc(2.2 * var(--mm))', 'align-items': 'flex-start' } }, ...jackBox.children));
   sectionItems(el, 3).replaceChildren(h('div', { class: 'dwb-dev-stack' },
     h('div', { class: 'dwb-dev-row', style: { 'align-items': 'center', 'flex-wrap': 'nowrap' } }, tagL, left.el), lineR, link.el));
 

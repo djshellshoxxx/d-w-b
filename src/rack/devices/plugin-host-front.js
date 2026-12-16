@@ -8,10 +8,8 @@
 // empty, loading, running, editor closed, failed and unsupported (with retry), audio suspended, bypassed.
 // With no data the unit says so; no activity is ever invented. `viewModel` is pure and unit-tested. MIT licence.
 import { getKind } from '../core/device-kinds.js';
-import { h, knob, led, lcd, button } from '../ui/kit.js';
-import {
-  EM_DASH, buildFront, fillSpacer, registerControls, makeKnob, mountScreen, actionKey, readLive, ensureStyles, TINTS, applyFinish, FINISHES, decorateKnob, marksFor, scene
-} from './c2-common.js';
+import { h, knob, led, lcd } from '../ui/kit.js';
+import { EM_DASH, buildFront, fillSpacer, registerControls, makeKnob, mountScreen, actionKey, readLive, ensureStyles, decorateKnob, marksFor } from './c2-common.js';
 
 /** Actions the plugin host fronts can emit (the PluginController handles all of them). */
 export const HOST_ACTIONS = Object.freeze([
@@ -43,7 +41,7 @@ const HOST_CSS = `
 .c2-host__mount { position: absolute; inset: 0; overflow: auto; background: #000; }
 .c2-editor { position: relative; width: 100%; height: 100%; min-height: 100%; }
 .c2-host:fullscreen { width: 100vw; height: 100vh; }
-.c2-side { display: flex; flex-direction: column; gap: calc(2.2 * var(--mm)); min-width: 0; width: calc(96 * var(--mm)); max-width: 100%; }
+.c2-side { display: flex; flex-direction: column; gap: calc(2.2 * var(--mm)); min-width: 0; width: calc(90 * var(--mm)); max-width: 100%; }
 .c2-box { display: flex; flex-direction: column; gap: calc(1.4 * var(--mm)); padding: calc(1.6 * var(--mm)) calc(2 * var(--mm)); border: 1px solid rgba(var(--ink-rgb), .28); border-radius: calc(1 * var(--mm)); background: rgba(0,0,0,.16); }
 .c2-box > .c2-title { margin-bottom: 0; }
 .c2-row { display: flex; align-items: flex-end; justify-content: space-between; gap: calc(1.6 * var(--mm)); flex-wrap: wrap; }
@@ -152,7 +150,7 @@ export function viewModel(status, device, o = {}) {
     },
     lcd: [
       (name || (hasPlugin ? 'PLUGIN' : 'NO PLUGIN')).toUpperCase().replace(/[^\x20-\x7e]/g, '?').slice(0, 16).padEnd(16),
-      (o.presetName ? o.presetName : typeof bytes === 'number' ? `STATE ${bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`}` : '----').toUpperCase().replace(/[^\x20-\x7e]/g, '?').slice(0, 16).padEnd(16)
+      (o.presetName || st?.presetName ? String(o.presetName || st.presetName) : typeof bytes === 'number' ? `STATE ${bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`}` : '----').toUpperCase().replace(/[^\x20-\x7e]/g, '?').slice(0, 16).padEnd(16)
     ]
   };
 }
@@ -190,13 +188,31 @@ export function cleanUrl(text) {
 // ------------------------------------------------------------------ the front
 
 /**
+ * Panel spec of a plugin host: status column with the MIDI-in jack, the big screen, the control column.
+ * @param {{name?:string}} device
+ * @param {{kind:string,model:string,badge:string,accent:string,legend:string}} cfg
+ * @returns {object}
+ */
+export function hostSpec(device, cfg) {
+  const kdef = getKind(cfg.kind);
+  return {
+    units: 5, name: device.name ?? kdef?.name ?? cfg.badge, model: cfg.model, theme: { finish: 'black', accent: cfg.accent, legend: cfg.legend },
+    sections: [
+      { items: [{ type: 'spacer', id: 'status', w: 30, h: 70 }, { type: 'jack', param: 'midi-in', portType: 'midi', dir: 'in', label: 'MIDI in' }] },
+      { grow: 6, items: [{ type: 'screen', id: 'host', w: 225, h: 190, kind: 'crt', tint: 'dark', label: `${cfg.badge} plugin screen` }] },
+      { items: [{ type: 'spacer', id: 'side', w: 90, h: 100 }] }
+    ]
+  };
+}
+
+/**
  * @typedef {object} HostConfig
  * @property {'plugin-wclap'|'plugin-wam'} kind
  * @property {'wclap'|'wam'} adapter
  * @property {string} model
  * @property {string} badge 'WebCLAP' | 'WAM 2'
- * @property {keyof typeof FINISHES} finish
- * @property {keyof typeof TINTS} tint
+ * @property {string} finish key of FINISHES in c2-common.js
+ * @property {string} tint key of TINTS in c2-common.js
  * @property {string} accent badge colour
  * @property {string} legend silkscreen colour
  * @property {string} fileAccept <input type=file accept>
@@ -219,16 +235,9 @@ export function buildHostFront(ctx, cfg) {
   let pushed = null;
   let catalogue = [];
   let lastSignature = '';
-  const spec = {
-    units: 5, name: device.name ?? kdef.name, model: cfg.model, theme: { finish: 'black', accent: cfg.accent, legend: cfg.legend },
-    sections: [
-      { items: [{ type: 'spacer', id: 'status', w: 34, h: 70 }, { type: 'jack', param: 'midi-in', portType: 'midi', dir: 'in', label: 'MIDI in' }] },
-      { grow: 6, items: [{ type: 'screen', id: 'host', w: 270, h: 190, kind: 'crt', tint: 'dark', label: `${cfg.badge} plugin screen` }] },
-      { items: [{ type: 'spacer', id: 'side', w: 96, h: 200 }] }
-    ]
-  };
+  const spec = hostSpec(device, cfg);
   const built = buildFront(ctx, spec, {
-    kind: cfg.kind, finish: cfg.finish, lampColor: 'green',
+    kind: cfg.kind, finish: cfg.finish, noLamp: true,
     onUpdate: (next, live) => { current = next; render(live); },
     onLive: live => render(live)
   });
@@ -274,8 +283,6 @@ export function buildHostFront(ctx, cfg) {
   const fileInput = h('input', { class: 'c2-file', type: 'file', accept: cfg.fileAccept, tabindex: '-1', 'aria-hidden': 'true' });
   fileInput.addEventListener('change', () => { const f = fileInput.files?.[0]; if (f) fire('plugin-load-file', { file: f }); fileInput.value = ''; });
   const loadKey = actionKey(fire, 'plugin-load', { label: 'Load', key: 'grey', legend: 'cap', w: 13, h: 7, payload: () => ({ pluginId: select.value }), title: 'Load the chosen bundled plugin' });
-  const origFire = fire;
-  void origFire;
   const unloadKey = actionKey(fire, 'plugin-unload', { label: 'Unload', key: 'grey', legend: 'cap', w: 15, h: 7, title: 'Remove the plugin from this unit' });
   const fileKey = actionKey(() => fileInput.click(), 'local-file', { label: cfg.fileLabel, key: 'grey', legend: 'cap', w: 22, h: 7, title: `Load a plugin from a file on this computer (${cfg.fileAccept})` });
   const urlKey = actionKey(() => { const u = cleanUrl(urlInput.value); if (u) fire('plugin-load-url', { url: u }); else urlInput.setAttribute('aria-invalid', 'true'); }, 'local-url', { label: 'Load URL', key: 'grey', legend: 'cap', w: 18, h: 7, title: 'Load a plugin from the URL above' });
@@ -416,4 +423,3 @@ export function buildHostFront(ctx, cfg) {
   return el;
 }
 
-export { applyFinish, scene, button };

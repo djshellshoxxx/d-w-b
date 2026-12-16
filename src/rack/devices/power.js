@@ -58,7 +58,7 @@ export function spec(device, descriptor) {
     theme: { finish: 'black', accent: '#e8e4da', legend: '#e8e4da' },
     sections: [
       { caption: 'Engine', grow: 1, items: [{ type: 'lcd', id: 'engine', cols: 16, rows: 2, tint: 'vfd', text: engineText(null), label: 'Audio engine readout' }] },
-      { caption: 'Sequenced mains', grow: 1, items: [{ type: 'vents', w: 64, h: 13 }, { type: 'legend', text: '15 A  100-240 V' }] },
+      { caption: 'Sequenced mains', grow: 1, items: [{ type: 'vents', w: 48, h: 13 }, { type: 'legend', text: '15 A' }] },
       { caption: 'Outlets 1-8', items: [{ type: 'spacer', w: 96, h: 14 }] },
       { caption: 'Sequence', items: [
         { type: 'button', action: 'sequence', label: 'Seq', mode: 'momentary', led: 'amber', key: 'black', w: 11, h: 7, title: 'Hold to power the rack up in sequence' },

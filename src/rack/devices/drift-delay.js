@@ -24,7 +24,7 @@ const FLOOR = 0.01;
 /**
  * Echo train for the current parameters: the dry signal at t = 0 and each repeat after it.
  * @param {{time?:number,feedback?:number,mix?:number}} params
- * @param {{windowMs?:number,max?:number}} [o]
+ * @param {{windowMs?:number,max?:number}} [o] `max` = most echoes after the dry tap
  * @returns {Array<{t:number,level:number,dry:boolean,n:number}>}
  */
 export function delayTaps(params, o = {}) {

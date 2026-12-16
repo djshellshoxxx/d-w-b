@@ -59,7 +59,7 @@ export function spec(device, descriptor) {
     theme: { finish: 'black', accent: '#6fe3ff', legend: '#6fe3ff' },
     sections: [
       { caption: 'Edit', items: [{ type: 'spacer', w: 42, h: 74 }] },
-      { caption: 'Phrase canvas', grow: 4, items: [{ type: 'screen', id: 'roll', w: 270, h: 142, kind: 'crt', tint: 'cyan', label: 'Piano roll screen' }] },
+      { caption: 'Phrase canvas', grow: 4, items: [{ type: 'screen', id: 'roll', w: 206, h: 108, kind: 'crt', tint: 'cyan', label: 'Piano roll screen' }] },
       { caption: 'Control', items: [{ type: 'spacer', w: 66, h: 112 }] }
     ]
   };
@@ -79,7 +79,7 @@ export function front(ctx) {
 
   // --- screen
   const scr = el.dwb.byId.get('roll');
-  const mounted = mountScene(scr.slot, screenScene(null, 270, 142), { preserve: 'none' });
+  const mounted = mountScene(scr.slot, screenScene(null, 206, 108), { preserve: 'none' });
   openableScreen(scr, act, descriptor.tool ?? 'piano-roll', 'Piano roll screen');
 
   // --- left strip: tool keys + grid knobs
@@ -99,14 +99,15 @@ export function front(ctx) {
   const stop = stateKey({ label: 'Stop', action: 'stop', glyph: 'stop', key: 'black', w: 11, h: 7 });
   const undo = stateKey({ label: 'Undo', action: 'undo', glyph: 'undo', key: 'black', w: 11, h: 7 });
   const redo = stateKey({ label: 'Redo', action: 'redo', glyph: 'redo', key: 'black', w: 11, h: 7 });
-  const openKey = button({ label: 'Open', mode: 'momentary', key: 'black', w: 13, h: 6, legend: 'cap', title: 'Open the Piano Roll close-up' });
+  const openKey = button({ label: 'Open piano roll', mode: 'momentary', key: 'black', w: 13, h: 6, legend: 'cap', title: 'Open the Piano Roll close-up' });
+  openKey.control.querySelector('.dwb-btn__text').textContent = 'OPEN';
   onInput(openKey, v => { if (v >= 0.5) act(OPEN, { tool: descriptor.tool ?? 'piano-roll' }); });
   const midi = jack({ device: device.id, port: 'midi-in', type: 'midi', dir: 'in', shape: 'din5', label: 'MIDI in', name: `${device.name ?? descriptor.name}: MIDI in` });
   sectionItems(el, 2).replaceChildren(h('div', { class: 'dwb-dev-stack' }, h('div', { class: 'dwb-dev-inset' }, display.el), link.el,
     h('div', { class: 'dwb-dev-keygrid', style: { '--cols': 2 } }, play.el, stop.el, undo.el, redo.el), openKey.el, midi.el));
 
   const paint = (_dev, t) => {
-    mounted.update(screenScene(t, 270, 142));
+    mounted.update(screenScene(t, 206, 108));
     display.set(statusText(t));
     const st = linkStatus(t);
     link.set(st.text, st.state);

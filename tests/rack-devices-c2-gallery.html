@@ -22,8 +22,8 @@
 import { createDefaultRack, RackHistory, validateRack } from '/src/rack/core/rack-state.js';
 import { RackView } from '/src/rack/ui/chassis.js';
 import { renderFront, preloadFronts } from '/src/rack/devices/index.js';
+import { PluginController } from '/src/rack/devices/plugin-controller.js';
 import { sampleLive, fakeLoader } from '/tests/rack-devices-c2-fakes.js';
-const { PluginController } = await import('/src/rack/devices/plugin-controller.js').catch(() => ({}));
 
 const q = new URLSearchParams(location.search);
 const root = document.getElementById('root');
@@ -53,13 +53,18 @@ const chassisActions = (window.__chassisActions = []);
 let view = null;
 const live = q.get('live') === 'none' ? { meters: {}, status: {}, telemetry: {} } : sampleLive(history.state, { host: q.get('host') });
 
-const controller = (window.__controller = PluginController ? new PluginController({
+// Plugin hosts: the real PluginController over a fake loader (no wasm, no network). `?delay=ms` slows loading so the
+// loading state can be seen; `?host=<story>` pins a status story instead (live.status wins over the controller).
+const controller = (window.__controller = new PluginController({
   runtime: null,
   getState: () => history.state,
-  dispatch: cmd => { const r = history.apply(cmd); view?.update(history.state, live); return r; },
-  services: {},
-  loader: fakeLoader()
-}) : { handleAction() {} });
+  dispatch: (cmd, meta) => { const r = history.apply(cmd, meta); view?.update(history.state, live); return r; },
+  services: { confirm: async () => true },
+  loader: window.__loader = fakeLoader({ delay: Number(q.get('delay')) || 40 })
+}));
+
+// payloads recorded for the QA harness: DOM views and files become short strings so they serialise
+const plainPayload = p => Object.fromEntries(Object.entries(p ?? {}).map(([k, v]) => [k, v && typeof v === 'object' ? (v instanceof Blob ? `[file ${v.name ?? ''} ${v.size}]` : '[object]') : v]));
 
 await preloadFronts();
 view = new RackView(root, {
@@ -68,7 +73,7 @@ view = new RackView(root, {
   renderFront: (device, ctx) => renderFront(device, {
     ...ctx,
     action: (name, payload) => {
-      actions.push({ device: device.id, name, payload: payload ?? {} });
+      actions.push({ device: device.id, name, payload: plainPayload(payload) });
       controller.handleAction(device.id, name, payload ?? {});
     }
   }),
@@ -76,6 +81,7 @@ view = new RackView(root, {
   theme: { plain: q.get('plain') === '1', contrast: q.get('contrast') ?? 'normal', motion: q.get('motion') ?? 'auto' }
 });
 if (q.get('view') === 'rear') history.apply({ type: 'setView', view: 'rear' });
+controller.sync(history.state);
 view.update(history.state, live);
 window.__rack = { view, history, live, update: () => view.update(history.state, live), dispatch: cmd => { const r = history.apply(cmd); view.update(history.state, live); return r; } };
 document.documentElement.dataset.ready = '1';

@@ -2,6 +2,7 @@ import { bindWorkspaceLink, workspaceTarget } from './workspace-navigation.js';
 import { TYPES, MAX_DEVICES, validateLayout, encodeEffectsPreset, readEffectsPreset } from './core/effects-layout.js';
 import { downloadBlob } from './core/project-controller.js';
 import { renderEffectsWav } from './core/effects-render.js';
+import { bindKnobDrag } from './knob-drag.js';
 
 const STORAGE_KEY = 'daewaeb:effects-layout:v1';
 const $ = id => document.getElementById(id);
@@ -106,13 +107,51 @@ function plotMarkup(device) {
   return gridMarkup() + `<path class="plot-path" d="${path.join(' ')}"/>`;
 }
 
+// Knob visuals are pure CSS driven by custom properties: pointer angle (-135..135 deg) and the lit LED arc.
+// Bipolar controls (EQ gain) light the arc outward from the centre detent, others from the minimum.
+function knobVars(value, definition) {
+  const pos = Math.max(0, Math.min(1, (value - definition.min) / (definition.max - definition.min)));
+  const bipolar = definition.min < 0 && definition.max > 0;
+  const from = bipolar ? Math.min(pos, 0.5) : 0;
+  const to = bipolar ? Math.max(pos, 0.5) : pos;
+  return { angle: -135 + pos * 270, pos, lo: from * 270, hi: to * 270 };
+}
+
+function setKnobVars(knob, value, definition) {
+  const v = knobVars(value, definition);
+  knob.style.setProperty('--knob-angle', `${v.angle}deg`);
+  knob.style.setProperty('--knob-pos', String(v.pos));
+  knob.style.setProperty('--knob-lo', `${v.lo}deg`);
+  knob.style.setProperty('--knob-hi', `${v.hi}deg`);
+}
+
 function parameterMarkup(device) {
   return Object.entries(TYPES[device.kind].parameters).map(([key, definition]) => {
     const id = `parameter-${device.id}-${key}`;
     const value = device.params[key];
-    const angle = -135 + (value - definition.min) / (definition.max - definition.min) * 270;
-    return `<label class="parameter" for="${id}"><span class="parameter-label">${definition.label}</span><span class="knob" aria-hidden="true" style="--knob-angle:${angle}deg"></span><input id="${id}" data-parameter="${key}" type="range" min="${definition.min}" max="${definition.max}" step="${definition.step}" value="${value}" aria-label="${deviceName(device.id)} ${definition.label}"><output class="parameter-value" for="${id}">${valueLabel(value, definition)}</output></label>`;
+    const v = knobVars(value, definition);
+    return `<label class="parameter" for="${id}"><span class="parameter-label">${definition.label}</span><span class="knob-wrap"><span class="knob" aria-hidden="true" style="--knob-angle:${v.angle}deg;--knob-pos:${v.pos};--knob-lo:${v.lo}deg;--knob-hi:${v.hi}deg"><i class="knob-ring"></i><i class="knob-skirt"></i><i class="knob-cap"></i><i class="knob-ptr"></i></span><input id="${id}" data-parameter="${key}" type="range" min="${definition.min}" max="${definition.max}" step="${definition.step}" value="${value}" aria-label="${deviceName(device.id)} ${definition.label}"></span><output class="parameter-value" for="${id}">${valueLabel(value, definition)}</output></label>`;
   }).join('');
+}
+
+// Compressor gain-reduction ladder: a static readout of the reduction the current threshold and ratio apply to a
+// 0 dBFS input (same law as the transfer sketch). It is not a live meter and is labelled as such on the panel.
+const LADDER_SEGMENTS = 12;
+const LADDER_DB_PER_SEGMENT = 2;
+function ladderMarkup(device) {
+  if (device.kind !== 'compressor') return '';
+  const { threshold, ratio } = device.params;
+  const lit = Math.min(LADDER_SEGMENTS, Math.ceil((-threshold * (1 - 1 / ratio)) / LADDER_DB_PER_SEGMENT));
+  const segments = Array.from({ length: LADDER_SEGMENTS }, (_, index) => `<i${index >= LADDER_SEGMENTS - lit ? ' class="on"' : ''}></i>`).join('');
+  return `<div class="fx-ladder" aria-hidden="true"><span class="fx-ladder-caption">GR</span><span class="fx-ladder-bar">${segments}</span><span class="fx-ladder-caption">AT 0 dB</span></div>`;
+}
+
+function updateLadder(row, device) {
+  const bar = row.querySelector('.fx-ladder-bar');
+  if (!bar) return;
+  const { threshold, ratio } = device.params;
+  const lit = Math.min(LADDER_SEGMENTS, Math.ceil((-threshold * (1 - 1 / ratio)) / LADDER_DB_PER_SEGMENT));
+  [...bar.children].forEach((segment, index) => segment.classList.toggle('on', index >= LADDER_SEGMENTS - lit));
 }
 
 function bodyMarkup(device) {
@@ -120,7 +159,7 @@ function bodyMarkup(device) {
   if (definition.host) {
     return `<div class="crt-frame"><div class="crt-screen"><span class="screen-heading">PLUGIN DISPLAY / ${definition.format}</span><span class="host-format">${definition.format}</span><strong>No plugin loaded</strong><p>Host integration planned</p><span class="screen-footer">LIVE PLUGIN INTERFACE WILL APPEAR HERE</span><span class="bypass-overlay">DISPLAY OFF</span></div></div><div class="host-controls"><span class="host-label">HOST FORMAT</span><span class="host-badge">${definition.format}</span><button disabled title="Plugin host integration is planned">Load plugin</button><button data-action="expand" aria-pressed="${device.expanded}">${device.expanded ? 'Restore display' : 'Expand display'}</button><p>Original plugin controls remain inside the screen.</p></div>`;
   }
-  return `<div class="display-housing"><div class="display-screen"><span class="screen-heading">${definition.screen}</span><svg class="screen-plot" viewBox="0 0 300 60" role="img" aria-label="${definition.name} illustrative control sketch; not a measured response">${plotMarkup(device)}</svg><div class="screen-footer"><span>CONTROL PREVIEW</span><span>OFFLINE RENDER</span></div><span class="bypass-overlay">BYPASSED</span></div></div><div class="device-parameters parameter-count-${Object.keys(definition.parameters).length}">${parameterMarkup(device)}</div>`;
+  return `<div class="display-housing"><div class="display-screen"><span class="screen-heading">${definition.screen}</span><div class="screen-plot-row"><svg class="screen-plot" viewBox="0 0 300 60" role="img" aria-label="${definition.name} illustrative control sketch; not a measured response">${plotMarkup(device)}</svg>${ladderMarkup(device)}</div><div class="screen-footer"><span>CONTROL PREVIEW</span><span>OFFLINE RENDER</span></div><span class="bypass-overlay">BYPASSED</span></div></div><div class="device-parameters parameter-count-${Object.keys(definition.parameters).length}">${parameterMarkup(device)}</div>`;
 }
 
 function deviceMarkup(device, index) {
@@ -240,6 +279,14 @@ $('device-rack').addEventListener('pointerdown', event => {
   if (event.target.closest('input[data-parameter]')) layoutGeneration++;
 });
 
+// Hardware gesture on the overlay slider: vertical drag, Shift = fine, double-click = factory value.
+bindKnobDrag($('device-rack'), 'input[data-parameter]', {
+  resetValue(input) {
+    const device = state.devices.find(item => item.id === input.closest('[data-id]')?.dataset.id);
+    return TYPES[device?.kind]?.parameters?.[input.dataset.parameter]?.initial;
+  }
+});
+
 $('device-rack').addEventListener('input', event => {
   const input = event.target.closest('input[data-parameter]');
   if (!input) return;
@@ -251,10 +298,11 @@ $('device-rack').addEventListener('input', event => {
   // before the browser emits change at pointer release.
   layoutGeneration++;
   input.closest('.parameter').querySelector('output').textContent = valueLabel(next, definition);
-  input.closest('.parameter').querySelector('.knob').style.setProperty('--knob-angle', `${-135 + (next - definition.min) / (definition.max - definition.min) * 270}deg`);
+  setKnobVars(input.closest('.parameter').querySelector('.knob'), next, definition);
   invalidateAudio();
   const preview = { ...device, params: { ...device.params, [input.dataset.parameter]: next } };
   row.querySelector('.screen-plot').innerHTML = plotMarkup(preview);
+  updateLadder(row, preview);
 });
 
 $('device-rack').addEventListener('change', event => {

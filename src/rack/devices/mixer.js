@@ -1,6 +1,6 @@
 // MX-5 Console (3U, after the Alesis MultiMix / PreSonus StudioLive RM rack mixers): charcoal unit with eight channel
 // strips (name, pan knob, LED meter, gain fader, MUTE and SOLO keys with lamps), a master fader and meter, two aux
-// returns, the phones jack and level, and a CONSOLE key that opens the Mixer close-up (action `open`).
+// returns, the phones jack and level, and an OPEN key that opens the Mixer close-up (action `open`).
 // Every descriptor parameter is on the front. Strip names and meters come from real telemetry
 // (live-contract `mixer`); without it the strips read CH 1..8 and the meters stay dark. In compact layouts
 // the strip rail scrolls sideways inside the unit. MIT licence.
@@ -114,7 +114,8 @@ export function front(ctx) {
   const masterMeter = ladder({ segments: 16, label: 'Master level', rangeDb: 48 });
   Object.assign(masterMeter.el.style, { height: `calc(${THROW + 6} * var(--mm))`, width: 'calc(3.2 * var(--mm))' });
   const link = chip('No link data');
-  const open = button({ label: 'Console', mode: 'momentary', key: 'black', w: 19, h: 5.5, legend: 'cap', title: 'Open the Mixer close-up' });
+  const open = button({ label: 'Open mixer', mode: 'momentary', key: 'black', w: 14, h: 5.5, legend: 'cap', title: 'Open the Mixer close-up' });
+  keyText(open, 'OPEN');
   onInput(open, v => { if (v >= 0.5) act('open', { tool: descriptor.tool ?? 'mixer' }); });
   sectionItems(el, 1).replaceChildren(h('div', { class: 'dwb-dev-stack' },
     h('span', { class: 'dwb-dev-strip__name', style: { 'max-width': 'none' }, text: 'MASTER' }),

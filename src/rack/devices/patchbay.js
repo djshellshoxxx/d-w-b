@@ -86,7 +86,7 @@ export function front(ctx) {
   let result = patchPoints(null, device.id);
   let bypassed = device.bypassed === true;
   const built = buildFront(ctx, patchbaySpec(device), {
-    kind: KIND, finish: 'paper', lampColor: 'green',
+    kind: KIND, finish: 'paper', noLamp: true,
     onUpdate: (next, live) => { bypassed = next.bypassed === true; paint(live); },
     onLive: live => paintCount(live),
     onState: next => { result = patchPoints(next, device.id); known = result.known; paint(built.live()); }

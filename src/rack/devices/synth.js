@@ -20,7 +20,7 @@ export const HOLD_ACTIONS = Object.freeze(['audition']);
 export const PARAMS = Object.freeze(['waveform', 'attack', 'release', 'cutoff', 'level']);
 
 /** Screen size in mm. */
-const SCREEN = Object.freeze({ w: 118, h: 54 });
+const SCREEN = Object.freeze({ w: 78, h: 42 });
 const PRINTED = ['SIN', 'TRI', 'SAW', 'SQR'];
 
 /**
@@ -82,20 +82,17 @@ export function front(ctx) {
   openableScreen(scr, act, descriptor.tool ?? 'instruments', 'Instruments screen');
 
   // --- control field: black sub-panel with the five knobs
-  const wave = control('knob', descriptor, 'waveform', { label: 'Wave', size: 14, cap: 'silver' }, device);
-  const attack = control('knob', descriptor, 'attack', { label: 'Attack', size: 14, cap: 'silver' }, device);
-  const release = control('knob', descriptor, 'release', { label: 'Release', size: 14, cap: 'silver' }, device);
-  const cutoff = control('knob', descriptor, 'cutoff', { label: 'Cutoff', size: 14, cap: 'silver' }, device);
-  const level = control('knob', descriptor, 'level', { label: 'Level', size: 14, cap: 'silver' }, device);
+  const wave = control('knob', descriptor, 'waveform', { label: 'Wave', size: 12, cap: 'silver' }, device);
+  const attack = control('knob', descriptor, 'attack', { label: 'Attack', size: 12, cap: 'silver' }, device);
+  const release = control('knob', descriptor, 'release', { label: 'Release', size: 12, cap: 'silver' }, device);
+  const cutoff = control('knob', descriptor, 'cutoff', { label: 'Cutoff', size: 12, cap: 'silver' }, device);
+  const level = control('knob', descriptor, 'level', { label: 'Level', size: 12, cap: 'silver' }, device);
   const knobs = { waveform: wave, attack, release, cutoff, level };
   for (const [param, k] of Object.entries(knobs)) register(el, param, k);
   decorateKnob(wave, stepMarks(PRINTED), { size: 's' });
   decorateKnob(level, [{ at: 0, text: '0' }, { at: 0.5, text: '5' }, { at: 1, text: '10' }], { size: 's' });
-  decorateKnob(cutoff, [{ at: 0, text: 'LO' }, { at: 1, text: 'HI' }], { size: 's' });
-  decorateKnob(attack, [{ at: 0, text: 'FAST' }, { at: 1, text: 'SLOW' }], { size: 's' });
-  decorateKnob(release, [{ at: 0, text: 'SHORT' }, { at: 1, text: 'LONG' }], { size: 's' });
   const field = sectionItems(el, 1);
-  field.replaceChildren(h('div', { class: 'dwb-dev-row', style: { gap: 'calc(4.6 * var(--mm))', 'justify-content': 'center' } }, wave.el, attack.el, release.el, cutoff.el, level.el));
+  field.replaceChildren(h('div', { class: 'dwb-dev-row', 'data-fit': '1', style: { gap: 'calc(.4 * var(--mm))', 'justify-content': 'center' } }, wave.el, attack.el, release.el, cutoff.el, level.el));
   subpanel(field);
 
   // --- voice status + audition

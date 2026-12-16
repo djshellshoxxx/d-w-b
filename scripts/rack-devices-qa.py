@@ -3,7 +3,7 @@
 
 Serves the repository with scripts/serve.mjs and drives tests/rack-devices-gallery.html (the real RackView with the
 real renderFront, one unit per run: ?demo=devices&kind=<kind>). For each of power, bridge, sequencer, synth, drums,
-mixer, monitor, recorder, at 390x844 (compact) and 1440x900 (rack):
+mixer, monitor, recorder, at 390x844 (compact), 1440x900 (rack, two 447 mm cabinets) and 1280x800 (smallest rack layout):
 
   render    the unit is built (not the generic fallback), no console errors, no page errors
   overflow  no horizontal page overflow, the unit stays inside the viewport, the panel does not clip its content
@@ -17,7 +17,7 @@ mixer, monitor, recorder, at 390x844 (compact) and 1440x900 (rack):
   axe       axe-core scan of the unit (any violation fails; colour-contrast is listed with its own label)
   shots     screenshots of each unit
 
-Usage: python3 scripts/rack-devices-qa.py [--shots DIR] [--axe PATH] [--only kind,kind] [--viewports compact,rack]
+Usage: python3 scripts/rack-devices-qa.py [--shots DIR] [--axe PATH] [--only kind,kind] [--viewports compact,rack,rack-min]
 Requires Playwright with Chromium (PLAYWRIGHT_BROWSERS_PATH). Exit status is non-zero when a check fails;
 skipped checks are reported, never counted as passes. MIT licence.
 """
@@ -34,7 +34,7 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 GALLERY = '/tests/rack-devices-gallery.html'
-VIEWPORTS = {'compact': (390, 844), 'rack': (1440, 900)}
+VIEWPORTS = {'compact': (390, 844), 'rack': (1440, 900), 'rack-min': (1280, 800)}
 KINDS = ['power', 'bridge', 'sequencer', 'synth', 'drums', 'mixer', 'monitor', 'recorder']
 AXE_CANDIDATES = [
     os.environ.get('AXE_CORE', ''),
@@ -65,11 +65,11 @@ ACTIONS = {
     'sequencer': [('tool-draw', 'button[data-action="tool-draw"]', None, False), ('tool-erase', 'button[data-action="tool-erase"]', None, False),
                   ('play', 'button[data-action="play"]', None, False), ('stop', 'button[data-action="stop"]', None, False),
                   ('undo', 'button[data-action="undo"]', None, False), ('redo', 'button[data-action="redo"]', None, False),
-                  ('open', 'button[aria-label="Open"]', {'tool': 'piano-roll'}, False), ('open', '[data-open]', {'tool': 'piano-roll'}, False)],
+                  ('open', 'button[aria-label="Open piano roll"]', {'tool': 'piano-roll'}, False), ('open', '[data-open]', {'tool': 'piano-roll'}, False)],
     'synth': [('audition', 'button[data-action="audition"]', None, True), ('open', '[data-open]', {'tool': 'instruments'}, False)],
     'drums': [('trigger', 'button[aria-label="BD"]', {'voice': 'kick'}, True), ('trigger', 'button[aria-label="SD"]', {'voice': 'snare'}, True),
               ('trigger', 'button[aria-label="HH"]', {'voice': 'hat'}, True), ('open', '[data-open]', {'tool': 'instruments'}, False)],
-    'mixer': [('open', 'button[aria-label="Console"]', {'tool': 'mixer'}, False)],
+    'mixer': [('open', 'button[aria-label="Open mixer"]', {'tool': 'mixer'}, False)],
     'monitor': [],
     'recorder': [('rec', 'button[data-action="rec"]', None, False), ('stop', 'button[data-action="stop"]', None, False),
                  ('play', 'button[data-action="play"]', None, False), ('open', '[data-open]', {'tool': 'recorder'}, False)],
@@ -206,11 +206,13 @@ def scenario_overflow(u, label, report):
         if (b.width === 0 || b.height === 0) continue;
         if (b.right > r.right + 2 || b.left < r.left - 2) bad.push(`${el.tagName}.${String(el.className).slice(0, 24)} ${Math.round(b.left)}-${Math.round(b.right)}`);
       }
-      return { doc: document.documentElement.scrollWidth, vw: innerWidth, left: r.left, right: r.right, bad: bad.slice(0, 4), count: bad.length, h: r.height, pw: panel.scrollWidth, pc: panel.clientWidth };
+      const body = unit.querySelector('.dwb-panel__body');
+      return { bw: body.scrollWidth, bc: body.clientWidth, doc: document.documentElement.scrollWidth, vw: innerWidth, left: r.left, right: r.right, bad: bad.slice(0, 4), count: bad.length, h: r.height, pw: panel.scrollWidth, pc: panel.clientWidth };
     }""", u.kind)
     report.check('overflow', f'{label}: no horizontal page overflow', m['doc'] <= m['vw'] + 1, f"scrollWidth {m['doc']} vs {m['vw']}")
     report.check('overflow', f'{label}: unit inside the viewport', m['left'] >= -1 and m['right'] <= m['vw'] + 1, f"{m['left']:.0f}..{m['right']:.0f}")
     report.check('overflow', f'{label}: no content clipped by the unit', m['count'] == 0, '; '.join(m['bad']))
+    report.check('overflow', f'{label}: faceplate body fits its width (no clipped sections)', m['bw'] <= m['bc'] + 1, f"scrollWidth {m['bw']} vs clientWidth {m['bc']}")
 
 
 def press_until_changed(u, param, keys):
@@ -416,7 +418,7 @@ def main():
     parser.add_argument('--shots', default=DEFAULT_SHOTS, help='directory for screenshots')
     parser.add_argument('--axe', default='', help='path to axe.min.js')
     parser.add_argument('--only', default='', help='comma list of kinds')
-    parser.add_argument('--viewports', default='compact,rack', help='comma list of: compact,rack')
+    parser.add_argument('--viewports', default='compact,rack,rack-min', help='comma list of: compact,rack,rack-min')
     args = parser.parse_args()
     kinds = [k for k in args.only.split(',') if k] or KINDS
     viewports = [v for v in args.viewports.split(',') if v in VIEWPORTS]

@@ -75,7 +75,7 @@ export const DEVICE_CSS = String.raw`
 .dwb-dev-ledrow { display: grid; grid-template-columns: repeat(var(--cols, 8), auto); gap: calc(1.4 * var(--mm)) calc(1.8 * var(--mm)); justify-items: center; }
 .dwb-dev-ledcell { display: flex; flex-direction: column; align-items: center; gap: calc(.5 * var(--mm)); }
 .dwb-dev-ledcell > i { font: 800 max(8px, calc(1.9 * var(--mm)))/1 var(--font); font-style: normal; color: var(--legend, var(--ink)); letter-spacing: .02em; }
-.dwb-dev-chip { display: inline-flex; align-items: center; gap: calc(1 * var(--mm)); font: 800 max(8px, calc(2.3 * var(--mm)))/1 var(--font); letter-spacing: .08em; text-transform: uppercase; color: var(--legend, var(--ink)); white-space: nowrap; }
+.dwb-dev-chip { display: inline-flex; align-items: center; gap: calc(1 * var(--mm)); font: 800 max(8px, calc(2.3 * var(--mm)))/1 var(--font); letter-spacing: .03em; text-transform: uppercase; color: var(--legend, var(--ink)); white-space: nowrap; }
 .dwb-dev-chip > i { flex: none; width: max(6px, calc(2 * var(--mm))); height: max(6px, calc(2 * var(--mm))); border-radius: 50%; background: #2a2c2f; box-shadow: inset 0 0 0 1px rgba(0,0,0,.6), 0 1px 0 rgba(255,255,255,.18); }
 .dwb-dev-chip[data-state="on"] > i { background: radial-gradient(circle at 36% 30%, #fff 0 9%, #3dff7a 40%, #0b7a2e); box-shadow: 0 0 0 1px #0c0c0e, 0 0 6px #3dff7a, 0 0 14px rgba(61,255,122,.5); }
 .dwb-dev-chip[data-state="warn"] > i { background: radial-gradient(circle at 36% 30%, #fff 0 9%, #ffb21a 40%, #8a5200); box-shadow: 0 0 0 1px #0c0c0e, 0 0 6px #ffb21a; }
@@ -83,7 +83,7 @@ export const DEVICE_CSS = String.raw`
 .dwb-dev-rail { display: flex; align-items: stretch; gap: calc(1 * var(--mm)); max-width: 100%; min-width: 0; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scroll-snap-type: x proximity; scrollbar-width: thin; padding-bottom: 2px; }
 .dwb-dev-rail:focus-visible { outline: 2px solid var(--select, #7cc4ff); outline-offset: 1px; }
 .dwb-dev-strip { flex: none; display: flex; flex-direction: column; align-items: center; justify-content: space-between; gap: calc(1.2 * var(--mm)); padding: calc(1 * var(--mm)) calc(1.2 * var(--mm)); scroll-snap-align: start; border-radius: calc(.8 * var(--mm)); background: linear-gradient(180deg, rgba(255,255,255,.035), rgba(0,0,0,.12)); box-shadow: inset 0 0 0 1px rgba(255,255,255,.06); }
-.dwb-dev-strip__name { font: 800 max(8px, calc(2.2 * var(--mm)))/1 var(--font); letter-spacing: .08em; text-transform: uppercase; color: var(--legend, var(--ink)); max-width: calc(14 * var(--mm)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dwb-dev-strip__name { font: 800 max(8px, calc(2.2 * var(--mm)))/1 var(--font); letter-spacing: .08em; text-transform: uppercase; color: var(--legend, var(--ink)); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dwb-dev-strip__row { display: flex; align-items: flex-end; gap: calc(1 * var(--mm)); }
 .dwb-dev-strip__btns { display: flex; flex-direction: column; gap: calc(1.1 * var(--mm)); align-items: center; }
 .dwb-dev-strip[data-color] .dwb-dev-strip__stripe { background: var(--stripe); }
@@ -103,6 +103,8 @@ export const DEVICE_CSS = String.raw`
 .dwb-dev-outlet[data-on="1"]::before, .dwb-dev-outlet[data-on="1"]::after { background: #c9ced6; }
 .dwb-dev-grille { flex: none; width: calc(var(--w, 30) * var(--mm)); height: calc(var(--h, 10) * var(--mm)); border-radius: calc(1 * var(--mm)); background: repeating-linear-gradient(90deg, #040405 0 calc(.9 * var(--mm)), #202225 calc(.9 * var(--mm)) calc(1.8 * var(--mm))); box-shadow: inset 0 0 0 1px #000, 0 1px 0 rgba(255,255,255,.14); }
 
+.dwb-panel[data-dev] .dwb-legend { letter-spacing: .03em; font-size: max(8px, calc(2.5 * var(--mm))); }
+.dwb-cabinet:not([data-layout="compact"]) .dwb-dev-row[data-fit] { flex-wrap: nowrap; }
 .dwb-dev-open { position: absolute; inset: 0; z-index: 3; margin: 0; padding: 0; border: 0; background: transparent; cursor: pointer; border-radius: inherit; }
 .dwb-dev-open:hover { background: rgba(255,255,255,.04); }
 .dwb-dev-open:focus-visible { outline: 2px solid var(--select, #7cc4ff); outline-offset: -3px; }

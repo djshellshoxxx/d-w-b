@@ -427,22 +427,30 @@ export class PluginController {
   #adapterOf(id) { return this.#getState()?.devices?.find(d => d.id === id)?.kind === 'plugin-wam' ? 'wam' : 'wclap'; }
   #device(id) { return this.#getState()?.devices?.find(d => d.id === id) ?? null; }
   #adapter(id) { return this.#runtime?.getAdapter?.(id) ?? null; }
-  #instanceOf(e) { return this.#adapter(e.id)?.instance ?? e.instance ?? null; }
+  /** The live instance: the adapter's when a runtime owns it (never a stale one from a replaced adapter), else the one we hold. */
+  #instanceOf(e) { return this.#runtime ? this.#adapter(e.id)?.instance ?? null : e.instance ?? null; }
   #gone(e) { return this.#disposed || this.#entries.get(e.id) !== e; }
 
   #entry(id) {
     if (this.#disposed || typeof id !== 'string' || id.length < 1 || id.length > 64) return null;
     let e = this.#entries.get(id);
     if (!e) {
-      if (this.#entries.size >= MAX_DEVICES) return null;
+      if (this.#entries.size >= MAX_DEVICES || !this.#device(id)) return null;
       e = {
         id, epoch: 0, queue: Promise.resolve(), view: null, status: emptyStatus(FORMAT_LABEL[this.#adapterOf(id)] ?? ''), signature: '',
         instance: null, ownsInstance: false, offInstance: [], abort: null, prepared: new Map(), editor: 'closed', handle: null, container: null,
-        guiToken: 0, wantOpen: false, watching: false
+        guiToken: 0, wantOpen: false, watching: false, released: new WeakSet()
       };
       this.#entries.set(id, e);
     }
     return e;
+  }
+
+  /** Give an editor container back to the view exactly once (a close racing an open must not release it twice). */
+  #release(e, container, view = e.view) {
+    if (!container) return;
+    if (typeof container === 'object') { if (e.released.has(container)) return; e.released.add(container); }
+    try { view?.release?.(container); } catch { /* a view must not break the controller */ }
   }
 
   #enqueue(e, fn) {
@@ -527,6 +535,7 @@ export class PluginController {
 
   #patch(e, partial) {
     const next = { ...e.status, ...partial };
+    e.editor = next.editor;
     const signature = JSON.stringify(next);
     if (signature === e.signature) return;
     e.signature = signature;
@@ -616,14 +625,16 @@ export class PluginController {
       if (!info) throw coded('not-found', 'That plugin is not in this build\'s catalogue.');
       if (info.adapter !== adapterName) throw coded('bad-descriptor', `${info.name} is a ${FORMAT_LABEL[info.adapter] ?? info.adapter} plugin and this unit hosts ${FORMAT_LABEL[adapterName]} plugins.`);
       if (info.status === 'unsupported' || info.status === 'dev-only') throw coded('unsupported', info.reason || `${info.name} is not enabled in this build.`);
-      return { descriptor: bundledDescriptor(info), info, origin: 'bundled', prepared: null };
+      const descriptor = bundledDescriptor(info);
+      // replacing a running plugin: prove the new one loads first, so a failure leaves the old one untouched
+      const replacing = Boolean(device?.plugin) && e.status.state === 'ready';
+      return { descriptor, info, origin: 'bundled', prepared: replacing ? await this.#prepare(e, descriptor, loader) : null };
     }
     const isFile = spec.file !== undefined;
     const isUrl = typeof spec.url === 'string';
     if (!isFile && !isUrl) throw coded('bad-descriptor', 'Choose a plugin, a file or a URL to load.');
     const controller = new AbortController();
     e.abort = controller;
-    const context = this.#runtime?.context ?? this.#services.context ?? null;
     let source;
     let identity;
     if (isFile) {
@@ -637,13 +648,7 @@ export class PluginController {
       source = { adapter: adapterName, url: spec.url.slice(0, 2048) };
       identity = await sha256Of(new TextEncoder().encode(source.url));
     }
-    const instance = await loader.loadPlugin(source, { context, midi: this.#services.midi ?? null, deviceId: e.id, signal: controller.signal, confirm: this.#confirm });
-    if (e.abort === controller) e.abort = null;
-    const st = instance?.status ?? {};
-    if (instance?.placeholder === true || st.state === 'placeholder' || st.state === 'failed') {
-      try { instance?.dispose?.(); } catch { /* ignore */ }
-      throw coded(String(st.code || 'failed'), String(st.reason || 'The plugin could not be loaded.'));
-    }
+    const instance = await this.#prepare(e, source, loader, controller);
     const label = isFile ? source.file.name : source.url;
     const descriptor = {
       adapter: adapterName,
@@ -652,6 +657,20 @@ export class PluginController {
       assetSha256: identity
     };
     return { descriptor, info: null, origin: isFile ? 'user-file' : 'user-url', prepared: instance };
+  }
+
+  /** Load an instance ahead of the rack change; a placeholder counts as a failure (it is disposed and its reason thrown). */
+  async #prepare(e, source, loader, controller = new AbortController()) {
+    e.abort = controller;
+    const context = this.#runtime?.context ?? this.#services.context ?? null;
+    const instance = await loader.loadPlugin(source, { context, midi: this.#services.midi ?? null, deviceId: e.id, signal: controller.signal, confirm: this.#confirm });
+    if (e.abort === controller) e.abort = null;
+    const st = instance?.status ?? {};
+    if (instance?.placeholder === true || st.state === 'placeholder' || st.state === 'failed') {
+      try { instance?.dispose?.(); } catch { /* ignore */ }
+      throw coded(String(st.code || 'failed'), String(st.reason || 'The plugin could not be loaded.'));
+    }
+    return instance;
   }
 
   async #doLoad(e, epoch, spec) {
@@ -733,11 +752,11 @@ export class PluginController {
       if (token !== e.guiToken || this.#gone(e)) {
         // closed, detached or replaced while the editor was being built: leave nothing behind
         try { if (adapter) adapter.destroyGui?.(); else inst.destroyGui?.(); } catch { /* ignore */ }
-        try { view.release?.(container); } catch { /* ignore */ }
+        this.#release(e, container, view);
         return false;
       }
       if (!handle) {
-        try { view.release?.(container); } catch { /* ignore */ }
+        this.#release(e, container, view);
         e.container = null;
         this.#patch(e, { editor: 'closed', editorNote: 'This plugin offers no editor.' });
         return false;
@@ -746,7 +765,7 @@ export class PluginController {
       this.#patch(e, { editor: inst.hasNativeGui === false ? 'params' : 'open', editorNote: '' });
       return true;
     } catch (error) {
-      try { view.release?.(container); } catch { /* ignore */ }
+      this.#release(e, container, view);
       if (token === e.guiToken) { e.container = null; e.handle = null; this.#patch(e, { editor: 'error', editorNote: `The editor failed to open: ${plainReason(error)}` }); }
       return false;
     }
@@ -761,7 +780,7 @@ export class PluginController {
       const adapter = this.#adapter(e.id);
       const inst = this.#instanceOf(e);
       try { if (adapter && typeof adapter.destroyGui === 'function') adapter.destroyGui(); else inst?.destroyGui?.(); } catch { /* ignore */ }
-      try { if (e.container) e.view?.release?.(e.container); } catch { /* ignore */ }
+      this.#release(e, e.container);
     }
     e.container = null;
     e.handle = null;
@@ -804,7 +823,7 @@ export class PluginController {
     this.#abortInflight(e);
     const adapter = this.#adapter(id);
     try { if (e.editor !== 'closed' || e.container) { if (adapter?.destroyGui) adapter.destroyGui(); else this.#instanceOf(e)?.destroyGui?.(); } } catch { /* ignore */ }
-    try { if (e.container) e.view?.release?.(e.container); } catch { /* ignore */ }
+    this.#release(e, e.container);
     for (const off of e.offInstance) { try { off(); } catch { /* ignore */ } }
     if (e.instance && e.ownsInstance) { try { e.instance.dispose?.(); } catch { /* ignore */ } }
     for (const inst of e.prepared.values()) { try { inst.dispose?.(); } catch { /* ignore */ } }

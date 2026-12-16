@@ -61,17 +61,15 @@ export function spec(device, descriptor) {
     units: descriptor.units, name: device.name ?? descriptor.name, model: descriptor.model, deviceId: device.id,
     theme: { finish: 'black', accent: '#ffb000', legend: '#ffb000' },
     sections: [
-      { caption: 'Time', grow: 2, items: [{ type: 'screen', id: 'display', w: 156, h: 58, kind: 'vfd', tint: 'amber', label: 'Bridge display' }] },
+      { caption: 'Time', grow: 2, items: [{ type: 'screen', id: 'display', w: 106, h: 58, kind: 'vfd', tint: 'amber', label: 'Bridge display' }] },
       { caption: 'Transport', items: [{ type: 'spacer', w: 44, h: 28 }] },
       { caption: 'Tempo', items: [
         { type: 'knob', param: 'tempo', label: 'Tempo', style: 'encoder', size: 22, min: descriptor.params.tempo.min, max: descriptor.params.tempo.max, step: 1, initial: descriptor.params.tempo.initial, unit: ' BPM', value: v('tempo') }] },
-      { caption: 'Master', items: [
-        { type: 'knob', param: 'level', label: 'Master', style: 'skirt', size: 16, cap: 'silver', min: 0, max: 1, step: 0.01, initial: descriptor.params.level.initial, value: v('level') }] },
-      { caption: 'Project', items: [{ type: 'spacer', w: 78, h: 28 }] },
-      { caption: 'Session', items: [{ type: 'spacer', w: 36, h: 14 }] },
-      { caption: 'Monitor', items: [
-        { type: 'jack', param: 'headphone', portType: 'audio', dir: 'out', shape: 'trs', label: 'Phones' },
-        { type: 'knob', param: 'hp-level', label: 'Level', size: 11, cap: 'silver', min: 0, max: 1, step: 0.01, initial: descriptor.params['hp-level'].initial, value: v('hp-level') }] }
+      { caption: 'Output', items: [
+        { type: 'knob', param: 'level', label: 'Master', style: 'skirt', size: 16, cap: 'silver', min: 0, max: 1, step: 0.01, initial: descriptor.params.level.initial, value: v('level') },
+        { type: 'knob', param: 'hp-level', label: 'Level', size: 10, cap: 'silver', min: 0, max: 1, step: 0.01, initial: descriptor.params['hp-level'].initial, value: v('hp-level') },
+        { type: 'jack', param: 'headphone', portType: 'audio', dir: 'out', shape: 'trs', label: 'Phones' }] },
+      { caption: 'Project', items: [{ type: 'spacer', w: 80, h: 40 }] }
     ]
   };
 }
@@ -92,17 +90,17 @@ export function front(ctx) {
 
   // --- display
   const seg = segment({ digits: 6, color: 'amber', text: '---.-.--', label: 'Bar, beat, tick' });
+  seg.el.style.width = 'calc(58 * var(--mm))';
   const row = (cls, ...kids) => h('div', { class: `dwb-dev-vfdrow ${cls ?? ''}`.trim() }, ...kids);
   const rowOf = (attrs, ...kids) => h('div', { class: 'dwb-dev-vfdrow', ...attrs }, ...kids);
   const sp = (key, text = '') => h('span', { 'data-k': key, text });
   const refs = { elapsed: sp('elapsed'), bpm: sp('bpm'), sig: sp('sig'), project: sp('project'), save: sp('save'), session: sp('session'), mix: sp('mix'), linked: sp('linked') };
-  const grid = h('div', { class: 'dwb-dev-vfdgrid', style: { 'grid-template-columns': 'auto 1fr' } },
-    h('div', { class: 'dwb-dev-stack', style: { 'align-items': 'flex-start', gap: 'calc(.6 * var(--mm))' } }, seg.el, row('dim', h('span', { text: 'ELAPSED' }), refs.elapsed)),
-    h('div', { class: 'dwb-dev-stack', style: { 'align-items': 'flex-end', gap: 'calc(1 * var(--mm))', 'justify-self': 'end' } }, rowOf({ 'data-big': '1' }, h('span', { class: 'dim', text: 'TEMPO' }), refs.bpm), rowOf({ 'data-big': '1' }, h('span', { class: 'dim', text: 'SIG' }), refs.sig)),
+  const field = (label, ref) => h('span', {}, h('span', { class: 'dim', text: `${label} ` }), ref);
+  const grid = h('div', { class: 'dwb-dev-vfdgrid', style: { 'grid-template-columns': '1fr' } },
+    seg.el,
+    rowOf({ 'data-split': '1' }, field('ELAPSED', refs.elapsed), field('TEMPO', refs.bpm), field('SIG', refs.sig)),
     rowOf({ 'data-split': '1', 'data-rule': '1' }, refs.project, refs.save),
     rowOf({ 'data-split': '1' }, h('span', {}, refs.session), h('span', {}, h('span', { class: 'dim', text: 'LINKS ' }), refs.linked, h('span', { class: 'dim', text: '  MIX ' }), refs.mix)));
-  grid.lastElementChild.style.gridColumn = '1 / -1';
-  grid.children[2].style.gridColumn = '1 / -1';
   el.dwb.byId.get('display').mount(grid);
 
   // --- transport
@@ -121,16 +119,20 @@ export function front(ctx) {
   const mk = (label, action, glyph, extra = {}) => { const k = stateKey({ label, action, glyph, lamp: extra.lamp, w: 10, h: 6.5 }); return k; };
   const nw = mk('New', 'new'), open = mk('Open', 'open-project'), save = mk('Save', 'save', null, { lamp: 'amber' }), undo = mk('Undo', 'undo', 'undo'), redo = mk('Redo', 'redo', 'redo');
   const chk = mk('Chkpt', 'checkpoints'), attach = mk('Attach', 'attach-mix', null, { lamp: 'green' }), exp = mk('Export', 'export');
-  sectionItems(el, 4).replaceChildren(keyGrid(5, [nw, open, save, undo, redo, chk, attach, exp].map(k => k.el)));
+  const projectKeys = keyGrid(4, [nw, open, save, undo, redo, chk, attach, exp].map(k => k.el));
 
   // --- sig keys next to the encoder
-  const sigDown = button({ action: 'time-sig-down', label: 'Sig -', key: 'black', w: 8, h: 5.5, legend: 'below' });
-  const sigUp = button({ action: 'time-sig-up', label: 'Sig +', key: 'black', w: 8, h: 5.5, legend: 'below' });
-  sectionItems(el, 2).append(h('div', { class: 'dwb-dev-stack' }, sigUp.el, sigDown.el));
+  const sigDown = button({ action: 'time-sig-down', label: 'Time signature down', key: 'black', w: 8, h: 5.5, legend: 'cap' });
+  const sigUp = button({ action: 'time-sig-up', label: 'Time signature up', key: 'black', w: 8, h: 5.5, legend: 'cap' });
+  sigUp.control.querySelector('.dwb-btn__text').textContent = '+'; sigDown.control.querySelector('.dwb-btn__text').textContent = '\u2212';
+  sectionItems(el, 2).append(h('div', { class: 'dwb-dev-stack' }, h('span', { class: 'dwb-dev-engrave', 'aria-hidden': 'true', text: 'SIG' }), sigUp.el, sigDown.el));
 
   // --- session LEDs
+  const outputBox = sectionItems(el, 3);
+  const [masterCell, phonesKnob, phonesJack] = [...outputBox.children];
+  outputBox.replaceChildren(h('div', { class: 'dwb-dev-stack' }, masterCell, h('div', { class: 'dwb-dev-row', style: { 'align-items': 'flex-end', 'flex-wrap': 'nowrap' } }, phonesKnob, phonesJack)));
   const links = ledRow(12, { color: 'green', size: 2.6, columns: 6, names: Array.from({ length: 12 }, (_, i) => `Session link ${i + 1}`) });
-  sectionItems(el, 5).replaceChildren(h('div', { class: 'dwb-dev-inset' }, links.el));
+  sectionItems(el, 4).replaceChildren(h('div', { class: 'dwb-dev-stack' }, projectKeys, h('div', { class: 'dwb-dev-inset' }, links.el)));
 
   // --- decorations
   decorateKnob(el.dwb.controls.get('level'), scaleMarks(10, 2));

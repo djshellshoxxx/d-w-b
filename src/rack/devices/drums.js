@@ -25,7 +25,7 @@ export const PADS = Object.freeze([
   Object.freeze({ voice: 'hat', text: 'HH', key: 'white' })
 ]);
 
-const SCREEN = Object.freeze({ w: 200, h: 40 });
+const SCREEN = Object.freeze({ w: 150, h: 40 });
 
 /**
  * Which of the sixteen bar-step lamps is lit for a playhead (beat position in the loop), or -1 when
@@ -63,7 +63,7 @@ export function spec(device, descriptor) {
       { caption: 'Pattern', grow: 3, items: [{ type: 'screen', id: 'steps', w: SCREEN.w, h: SCREEN.h, kind: 'lcd', tint: 'stn', label: 'Drum pattern screen' }] },
       { caption: 'Bar position', items: [{ type: 'spacer', w: 78, h: 8 }] },
       { caption: 'Trigger', items: [{ type: 'spacer', w: 52, h: 16 }] },
-      { caption: 'Output', items: [{ type: 'spacer', w: 34, h: 34 }] }
+      { caption: 'Output', items: [{ type: 'spacer', w: 34, h: 28 }] }
     ]
   };
 }
@@ -88,7 +88,8 @@ export function front(ctx) {
   const colours = ['red', 'red', 'red', 'red', 'amber', 'amber', 'amber', 'amber', 'amber', 'amber', 'amber', 'amber', 'white', 'white', 'white', 'white'];
   const steps = ledRow(16, { color: 'red', size: 2.6, names: Array.from({ length: 16 }, (_, i) => `Bar step ${i + 1}`) });
   steps.leds.forEach((l, i) => l.el.setAttribute('data-color-group', colours[i]));
-  sectionItems(el, 1).replaceChildren(h('div', { class: 'dwb-dev-inset' }, steps.el));
+  const link = chip('No link data');
+  sectionItems(el, 1).replaceChildren(h('div', { class: 'dwb-dev-stack' }, h('div', { class: 'dwb-dev-inset' }, steps.el), link.el));
 
   // --- trigger pads
   const pads = PADS.map(p => {
@@ -103,8 +104,7 @@ export function front(ctx) {
   register(el, 'level', level);
   decorateKnob(level, scaleMarks(10, 5), { size: 's' });
   const peak = ladder({ segments: 12, horizontal: false, label: 'Drums peak level', rangeDb: 42 });
-  const link = chip('No link data');
-  sectionItems(el, 3).replaceChildren(h('div', { class: 'dwb-dev-row', style: { 'align-items': 'center', 'flex-wrap': 'nowrap' } }, level.el, h('div', { class: 'dwb-dev-stack', style: { height: 'calc(22 * var(--mm))' } }, peak.el)), link.el);
+  sectionItems(el, 3).replaceChildren(h('div', { class: 'dwb-dev-row', style: { 'align-items': 'center', 'flex-wrap': 'nowrap' } }, level.el, h('div', { class: 'dwb-dev-stack', style: { height: 'calc(22 * var(--mm))' } }, peak.el)));
 
   const paint = (_dev, t, m) => {
     mounted.update(screenScene(t));

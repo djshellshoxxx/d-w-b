@@ -2,14 +2,33 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Export · dæwæb</title><link rel="stylesheet" href="../src/styles.css"><link rel="stylesheet" href="../src/tools.css"><link rel="stylesheet" href="../src/rack/ui/tool-theme.css"><link rel="stylesheet" href="../src/rack/embed.css"><script>try{if(new URLSearchParams(location.search).get('embed')==='1')document.documentElement.classList.add('dwb-embed')}catch(e){}</script><script type="module">import { initEmbed } from '../src/rack/embed.js'; initEmbed({ tool: 'export', title: 'Export' });</script>
 <link rel="icon" type="image/svg+xml" href="../src/cdl-mark.svg"></head>
-<body><div class="tool-shell"><header class="tool-topbar"><a class="brand" href="../bridge/">dæwæb</a><nav aria-label="Tools"><a href="../bridge/">Bridge</a><a href="../mixer/?media=1">Mixer</a><a href="../arranger/">Arranger</a><a href="../audio-editor/">Audio editor</a></nav></header>
-<main class="tool-rack"><div class="tool-heading"><div><div class="rack-engraving">EX–01 / LOCAL RENDER STATION</div><h1>Export audio</h1><p>Render an existing file without opening or changing any running workspace. All processing remains on this device.</p></div></div>
-<section class="panel"><h2>Source and output</h2>
+<body data-tool="export"><div class="tool-shell"><header class="tool-topbar"><a class="brand" href="../bridge/">dæwæb</a><nav aria-label="Tools"><a href="../bridge/">Bridge</a><a href="../mixer/?media=1">Mixer</a><a href="../arranger/">Arranger</a><a href="../audio-editor/">Audio editor</a></nav></header>
+<main class="tool-rack" id="export-rack" data-state="idle"><div class="tool-heading"><div><div class="rack-engraving">EX–01 / LOCAL RENDER STATION</div><h1>Export audio</h1><p>Render an existing file without opening or changing any running workspace. All processing remains on this device.</p></div></div>
+<section class="panel export-station"><h2>Source and output</h2>
+<div class="export-modules">
+<div class="export-module" data-step="1"><div class="export-step"><span class="export-step-no" aria-hidden="true">01</span><span class="export-step-name">Source</span><i class="export-lamp" aria-hidden="true"></i></div>
 <label class="field">Open a supported file<input id="export-file" type="file" disabled accept=".daewaeb-bridge,.daewaeb.json,.daewaeb-mix,.daewaeb-arrangement,.daewaeb-edit,.wav,audio/wav"></label>
-<p>Bridge bundles and compositions render at 44.1 kHz stereo PCM16. Media mixes and arrangements retain their sample rate and render to stereo PCM16. Editor projects retain their original channel count and rate; WAV inputs keep their original bytes when the channel layout is unchanged. Existing source size and duration limits apply.</p>
+<ul class="export-types" aria-label="Accepted file types"><li><span>Bridge bundle</span><code>.daewaeb-bridge</code></li><li><span>Composition</span><code>.daewaeb.json</code></li><li><span>Media mix</span><code>.daewaeb-mix</code></li><li><span>Arrangement</span><code>.daewaeb-arrangement</code></li><li><span>Edited audio</span><code>.daewaeb-edit</code></li><li><span>PCM16 WAV</span><code>.wav</code></li></ul>
+<p>Bridge bundles and compositions render at 44.1 kHz stereo PCM16. Media mixes and arrangements retain their sample rate and render to stereo PCM16. Editor projects retain their original channel count and rate; WAV inputs keep their original bytes when the channel layout is unchanged. Existing source size and duration limits apply.</p></div>
+<div class="export-module" data-step="2" data-mode="original"><div class="export-step"><span class="export-step-no" aria-hidden="true">02</span><span class="export-step-name">Output</span><i class="export-lamp" aria-hidden="true"></i></div>
 <label class="field">Output channels<select id="export-channels"><option value="original">Keep rendered channels</option><option value="mono">Mono · average left and right</option><option value="left">Mono · left channel</option><option value="right">Mono · right channel</option></select></label>
-<div class="tool-panel-head"><button type="button" id="export-render" class="primary" disabled>Render WAV</button><button type="button" id="export-cancel" disabled>Cancel render</button><progress id="export-progress" aria-label="Render in progress" hidden></progress><a id="export-download" hidden download>Download rendered WAV</a></div>
+<div class="export-routing" aria-hidden="true"><svg class="export-diagram" viewBox="0 0 240 132" focusable="false">
+<path class="wire" data-show="original" d="M40 34H200M40 98H200"/>
+<path class="wire" data-show="mono" d="M40 34H92L112 66M40 98H92L112 66M128 66H200"/>
+<path class="wire" data-show="left" d="M40 34H92L200 66"/>
+<path class="wire" data-show="right" d="M40 98H92L200 66"/>
+<g class="node" data-show="mono"><circle cx="120" cy="66" r="13"/><text x="120" y="71" text-anchor="middle">Σ</text></g>
+<g class="jack" data-ch="L"><circle cx="26" cy="34" r="14"/><text x="26" y="39.5" text-anchor="middle">L</text></g>
+<g class="jack" data-ch="R"><circle cx="26" cy="98" r="14"/><text x="26" y="103.5" text-anchor="middle">R</text></g>
+<g class="jack out" data-show="original"><circle cx="214" cy="34" r="14"/><text x="214" y="39.5" text-anchor="middle">L</text><circle cx="214" cy="98" r="14"/><text x="214" y="103.5" text-anchor="middle">R</text></g>
+<g class="jack out" data-show="mono left right"><circle cx="214" cy="66" r="14"/><text x="214" y="71.5" text-anchor="middle">M</text></g>
+</svg><span class="export-route-out" id="export-lcd-out">L · R</span></div></div>
+<div class="export-module" data-step="3"><div class="export-step"><span class="export-step-no" aria-hidden="true">03</span><span class="export-step-name">Render</span><i class="export-lamp" aria-hidden="true"></i></div>
+<div class="export-lcd" aria-hidden="true"><div class="export-lcd-state" id="export-lcd-state">IDLE</div><dl><div><dt>File</dt><dd id="export-lcd-file">No file</dd></div><div><dt>Type</dt><dd id="export-lcd-kind">—</dd></div><div><dt>Size</dt><dd id="export-lcd-size">—</dd></div></dl></div>
+<div class="export-ladder"><progress id="export-progress" aria-label="Render in progress" hidden></progress></div>
+<div class="export-actions"><button type="button" id="export-render" class="primary" disabled>Render WAV</button><button type="button" id="export-cancel" disabled>Cancel render</button><a id="export-download" class="button primary" hidden download>Download rendered WAV</a></div>
 <p id="export-status" role="status" aria-live="polite">Select a supported file to begin.</p>
-<p>No session connection, automatic playback, recovery write, or source file replacement. Other DAW project formats and codecs are not supported.</p>
+<p>No session connection, automatic playback, recovery write, or source file replacement. Other DAW project formats and codecs are not supported.</p></div>
+</div>
 </section></main></div><noscript>This tool needs JavaScript.</noscript><script type="module" src="../src/export.js"></script><footer class="cdl-network"><a class="cdl-home" href="https://djshellshoxxx.github.io/circuitdriftlabs/" rel="noreferrer"><img src="../src/cdl-mark.svg" alt="" width="32" height="32"><span>Circuit Drift Labs</span></a></footer>
 </body></html>
