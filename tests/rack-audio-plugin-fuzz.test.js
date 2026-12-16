@@ -497,3 +497,53 @@ test('retry() while the new instance\'s loadState never answers: dispose() relea
   assert.deepEqual(await Promise.all([...joined, waiting.then(() => 'settled'), gui]), [false, false, 'settled', null]);
   assert.equal(made[0].count, 1);
 });
+
+test('retry() after a runtime failure restores the failed plugin\'s last state, not an older capture', async () => {
+  const context = new FakeContext();
+  const made = [];
+  const loadPlugin = async () => {
+    const node = context.createGain(); node.numberOfInputs = 1;
+    const loads = [];
+    const inst = { node, loads, status: { state: 'ready', reason: '', code: '', warnings: [] }, state: Uint8Array.from([1]), saveState: () => inst.state, loadState: async bytes => { loads.push([...bytes]); return true; }, dispose() {}, on: () => () => {} };
+    made.push(inst);
+    return inst;
+  };
+  const adapter = createPluginAdapter(context, device(''), { loadPlugin });
+  await adapter.whenSettled();
+  made[0].state = Uint8Array.from([9, 9]); // the user changed something in the plugin's own editor; nobody has saved since
+  made[0].status = { state: 'failed', reason: 'trap', code: 'failed', warnings: [] };
+  assert.equal(await adapter.retry(), true);
+  assert.deepEqual(made[1].loads, [[9, 9]], 'the new instance starts from the last state the failed one held');
+  adapter.dispose();
+});
+
+test('a parameter set while a retry is restoring state is held and lands on the new instance; repeated placeholder retries leak nothing', async () => {
+  const context = new FakeContext();
+  const gate = deferred();
+  const real = (() => {
+    const node = context.createGain(); node.numberOfInputs = 1;
+    const calls = [];
+    return { node, calls, status: { state: 'ready', reason: '', code: '', warnings: [] }, saveState: () => Uint8Array.from([2]), loadState: async () => { await gate.promise; return true; }, setParam: (...a) => { calls.push(a); return true; }, dispose() {}, on: () => () => {} };
+  })();
+  let attempts = 0;
+  const phs = [];
+  const make = () => {
+    const ph = new PlaceholderInstance({ descriptor: { adapter: 'wclap', pluginId: 'x', state: b64(1), kind: 'effect' }, context, error: new PluginError('timeout', 't'), retry: () => (++attempts < 40 ? Promise.resolve().then(make) : Promise.resolve(real)) });
+    phs.push(ph);
+    return ph;
+  };
+  const adapter = createPluginAdapter(context, device(b64(1)), { loadPlugin: async () => make() });
+  await adapter.whenSettled();
+  for (let i = 0; i < 38; i++) assert.equal(await adapter.retry(), false);
+  assert.equal(adapter.instance, phs.at(-1));
+  assert.ok(phs.slice(0, -1).every(p => p.disposed), 'every replaced placeholder was disposed');
+  assert.equal(phs.filter(p => p.node && wired(adapter.inputs.in, p.node)).length, 1, 'only the current placeholder is wired');
+  const swap = adapter.retry();
+  await tick(30);
+  assert.equal(adapter.setParam('cutoff', 0.9, 4), false, 'held: the running instance is still the placeholder');
+  gate.resolve();
+  assert.equal(await swap, true);
+  assert.deepEqual(real.calls, [['cutoff', 0.9]], 'replayed once, immediately (the old timestamp is stale)');
+  assert.equal(adapter.saveState(), b64(2));
+  adapter.dispose();
+});
