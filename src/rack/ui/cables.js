@@ -348,11 +348,29 @@ export class CableLayer {
     delete this.#root.dataset.patching;
   }
 
+  /**
+   * Hit areas (24 px mouse, 44 px touch) overlap neighbouring jacks on a dense rear panel, so the element under
+   * the pointer is not necessarily the jack the pointer is centred on: pick the visible jack of the same unit
+   * whose centre is nearest to the pointer.
+   */
+  #pickJack(e, hit) {
+    if (!hit) return hit;
+    let best = hit, bestD = Infinity;
+    for (const j of (hit.closest('.dwb-unit') ?? this.#root).querySelectorAll('.dwb-jack')) {
+      if (j.checkVisibility && !j.checkVisibility({ visibilityProperty: true })) continue;
+      const r = j.getBoundingClientRect();
+      if (!r.width) continue;
+      const d = Math.hypot(e.clientX - (r.left + r.width / 2), e.clientY - (r.top + r.height / 2));
+      if (d < bestD) { bestD = d; best = j; }
+    }
+    return best;
+  }
+
   #pointerDown(e) {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     if (this.#drag) return;
     const plugEl = e.target.closest?.('.dwb-cable .plug');
-    const jackEl = e.target.closest?.('.dwb-jack');
+    const jackEl = this.#pickJack(e, e.target.closest?.('.dwb-jack'));
     if (!this.#state || (!plugEl && !jackEl)) { if (this.#armed && !jackEl) this.#endPatch(); return; }
     let start = null;
     if (plugEl) {
