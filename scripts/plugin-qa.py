@@ -83,8 +83,8 @@ async ({ base, mode, browserName, only, quick }) => {
     return { inputs: {}, outputs: { out }, params: {}, meter, dispose() { try { src.stop(); } catch {} out.disconnect(); } };
   }
   const LOADER = P.createPluginLoader({});
-  function rig(seconds, { sr = SR, ch = 2, loader = LOADER, realtime = false } = {}) {
-    const context = realtime ? new AudioContext({ sampleRate: sr }) : new OfflineAudioContext(ch, Math.ceil(seconds * sr), sr);
+  function rig(seconds, { sr = SR, ch = 2, loader = LOADER, realtime = false, quantum = 0 } = {}) {
+    const context = realtime ? new AudioContext({ sampleRate: sr }) : quantum ? new OfflineAudioContext({ numberOfChannels: ch, length: Math.ceil(seconds * sr), sampleRate: sr, renderSizeHint: quantum }) : new OfflineAudioContext(ch, Math.ceil(seconds * sr), sr);
     const registry = createDefaultRegistry();
     registry.register('qa-osc', qaOsc);
     registry.register('qa-midi', () => ({ inputs: {}, outputs: {}, params: {}, dispose() {} }));
@@ -106,8 +106,8 @@ async ({ base, mode, browserName, only, quick }) => {
   };
   // Messages posted to a worklet before startRendering() may reach the processor after block 0, or after the whole render, so every offline run
   // delivers its parameter changes and MIDI inside a suspend(0) callback and waits for instance.sync() (a round trip) before resuming.
-  async function render(seconds, devices, cables, { sr = SR, ch = 2, loader = LOADER, midi = [], before = null, at = [] } = {}) {
-    const r = rig(seconds, { sr, ch, loader });
+  async function render(seconds, devices, cables, { sr = SR, ch = 2, loader = LOADER, midi = [], before = null, at = [], quantum = 0 } = {}) {
+    const r = rig(seconds, { sr, ch, loader, quantum });
     r.runtime.apply({ devices, cables });
     for (const d of devices) if (d.kind.startsWith('plugin-')) await r.runtime.getAdapter(d.id).whenSettled();
     const adapter = devices.some(d => d.id === 'plug') ? r.runtime.getAdapter('plug') : null;
@@ -358,9 +358,12 @@ async ({ base, mode, browserName, only, quick }) => {
     const S = 'S7 GUI create/destroy/re-create';
     const host = document.createElement('div'); document.body.appendChild(host);
     for (const [id, param, value] of [['uk.co.signalsmith.basics.chorus', '1223226259', 0.8], ['app.daewaeb.gain', '0', -12], ['com.sequencerParty.simpleDelay', 'wet', 0.66], ['uk.co.signalsmith.basics.limiter', '224108168', 0.25]]) {
-      const ctx = new OfflineAudioContext(2, 44100, SR);
+      const ctx = new AudioContext({ sampleRate: SR }); await ctx.resume();
       const inst = await LOADER(await descOf(id), { context: ctx });
       const node = inst.node; inst.setParam(param, value);
+      const src = ctx.createOscillator(); src.connect(node); node.connect(ctx.destination); src.start();
+      const blocks = async () => (typeof inst.diag === 'function' ? (await inst.diag()).blocks : null);
+      await sleep(150); const blocks0 = await blocks();
       const el1 = document.createElement('div'); host.appendChild(el1);
       const h1 = await inst.createGui(el1, { width: 640, height: 360 });
       check(S, `${id}: createGui resolves a handle (${h1?.kind})`, h1 && typeof h1.destroy === 'function' && el1.childElementCount > 0, h1?.kind);
@@ -379,13 +382,13 @@ async ({ base, mode, browserName, only, quick }) => {
       const h2 = await inst.createGui(el2, { width: 640, height: 360 });
       await sleep(300);
       check(S, `${id}: re-create works (${h2?.kind}) and state was not reset`, h2 && el2.childElementCount > 0 && inst.getParam(param) === valueBefore && inst.node === node, [valueBefore, inst.getParam(param)]);
-      if (typeof inst.diag === 'function' && id.includes('signalsmith')) { const d = await inst.diag(); check(S, `${id}: processor kept running through the editor cycle (blocks=${d?.blocks ?? 'n/a'})`, d && d.errors === 0 || d?.errors === undefined, d); }
+      if (blocks0 !== null) { await sleep(150); const blocks1 = await blocks(), d = await inst.diag(); check(S, `${id}: the same processor kept rendering through the editor cycle (blocks ${blocks0} -> ${blocks1}, errors ${d.errors}, failed ${d.failed})`, blocks1 > blocks0 && d.errors === 0 && !d.failed, d); }
       inst.destroyGui(); inst.destroyGui(); // idempotent
       const c1 = host.appendChild(document.createElement('div')), c2 = host.appendChild(document.createElement('div'));
       const [again1, again2] = await Promise.all([inst.createGui(c1), inst.createGui(c2)]);
       check(S, `${id}: two overlapping createGui calls leave exactly one editor (c1=${c1.childElementCount}, c2=${c2.childElementCount}; first call ${again1 === null ? 'superseded' : again1.kind})`, c1.childElementCount + c2.childElementCount === 1 && again2 !== null, [c1.childElementCount, c2.childElementCount]);
       inst.destroyGui();
-      await inst.dispose();
+      await inst.dispose(); await ctx.close().catch(() => {});
       check(S, `${id}: dispose after editor cycle ok, instance disposed`, inst.disposed === true);
       host.replaceChildren();
     }
@@ -564,7 +567,20 @@ async ({ base, mode, browserName, only, quick }) => {
       }
       if (quick) break;
     }
-    // large render quantum, if this browser has it
+    // big render quanta (Web Audio 1.1 renderSizeHint), if this browser has them: gain exactness and sample-exact automation must survive
+    for (const quantum of quick ? [] : [256, 1024, 4096]) {
+      try {
+        const Ar = await render(0.9, [SRC(), MONITOR], direct, { quantum }); const a = rms(Ar.buffer, 0.3, 0.8); finish(Ar);
+        const r = await render(0.9, [SRC(), await plugDevice('org.rust-audio.clack.gain'), MONITOR], viaPlug, { quantum, before: async x => { x.runtime.getAdapter('plug').setParam('1', 0.5); } });
+        near(S, `render quantum ${quantum} (context.renderQuantumSize=${r.context.renderQuantumSize}): clack gain 0.5 level vs unplugged (dB), ready=${ready(r)}`, db(rms(r.buffer, 0.3, 0.8) / a), db(0.5), 0.05, 'dB');
+        finish(r);
+        const T = 0.41377, target = Math.round(T * SR);
+        const q = await render(0.8, [SRC({ dc: 0.5 }), await plugDevice('org.rust-audio.clack.gain'), MONITOR], viaPlug, { quantum, before: async x => { x.runtime.getAdapter('plug').instance.setParam('1', 0.25, T); } });
+        const y = q.buffer.getChannelData(0), before = y[target - 3000]; let first = -1; for (let i = target - 3000; i < target + 3000; i++) if (Math.abs(y[i] - before) > 1e-6) { first = i; break; }
+        near(S, `render quantum ${quantum}: automation stamped at sample ${target} lands at (first changed sample - stamp)`, first - target, 0, 1, 'samples');
+        finish(q);
+      } catch (error) { skip(S, `render quantum ${quantum} unsupported here: ${String(error?.message ?? error).slice(0, 80)}`); }
+    }
     try {
       const ctx = new AudioContext({ renderSizeHint: 4096 });
       const inst = await LOADER(await descOf('org.rust-audio.clack.gain'), { context: ctx });

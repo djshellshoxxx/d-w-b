@@ -95,6 +95,12 @@ const C2_CSS = `
 .c2-meter__val { flex: none; min-width: 5.4ch; font: 700 max(8px, calc(2.3 * var(--mm)))/1 var(--mono); color: var(--legend, var(--ink)); opacity: .92; text-align: right; font-variant-numeric: tabular-nums; pointer-events: none; }
 .c2-stack { display: flex; flex-direction: column; align-items: stretch; justify-content: center; gap: calc(1.4 * var(--mm)); min-width: 0; }
 .c2-keys { display: flex; align-items: flex-end; justify-content: center; gap: max(6px, calc(2 * var(--mm))); }
+.c2-leds { display: flex; align-items: flex-start; justify-content: center; gap: calc(1.8 * var(--mm)); }
+.c2-leds > span { display: flex; flex-direction: column; align-items: center; gap: calc(.8 * var(--mm)); }
+.c2-leds i { font: normal 700 max(8px, calc(2.2 * var(--mm)))/1 var(--font); color: var(--legend, var(--ink)); opacity: .9; }
+.c2-leds .dwb-led { --sz: 2.6; }
+.c2-aside { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: calc(2.6 * var(--mm)); min-width: 0; }
+.c2-aside__row { display: flex; align-items: center; justify-content: center; gap: calc(5 * var(--mm)); }
 .c2-sr { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .dwb-panel[data-device-kind] .dwb-btn[aria-disabled="true"] { opacity: .45; cursor: not-allowed; filter: saturate(.6); }
 @media (prefers-reduced-motion: reduce) { .c2-hot { transition: none; } }
@@ -523,6 +529,29 @@ export function actionKey(fire, name, o) {
     },
     setLed(on) { key.led?.set(on === true); },
     destroy() { key.destroy(); }
+  };
+}
+
+/**
+ * Row of small indicator LEDs with a printed number under each. Read-only: the lit state comes only from
+ * `setAll` / `set` (real data); nothing blinks by itself.
+ * @param {number} n count
+ * @param {{color?:string,names?:string[],marks?:string[]}} [o] `names` accessible names, `marks` printed text
+ * @returns {{el:HTMLElement,set:(i:number,on:boolean)=>void,setAll:(list:Array<boolean>|null)=>void}}
+ */
+export function ledStrip(n, o = {}) {
+  const leds = [];
+  const cells = [];
+  for (let i = 0; i < n; i++) {
+    const l = led({ color: o.color ?? 'green', size: 2.6, on: false, label: o.names?.[i] ?? String(i + 1) });
+    leds.push(l);
+    cells.push(h('span', {}, l.el, h('i', { 'aria-hidden': 'true', text: o.marks?.[i] ?? String(i + 1) })));
+  }
+  const el = h('div', { class: 'c2-leds', role: 'group', 'aria-label': o.label ?? 'Indicators' }, ...cells);
+  return {
+    el,
+    set(i, on) { leds[i]?.set(on === true); },
+    setAll(list) { leds.forEach((l, i) => l.set(Array.isArray(list) && list[i] === true)); }
   };
 }
 
