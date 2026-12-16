@@ -1,0 +1,210 @@
+// Close-up overlay: opens a tool page (same origin) in one iframe with `?embed=1&session=...`, traps
+// focus, returns focus to the opener on close, offers pop-out to a named window, shows loading/failed
+// states and speaks the {source:'dwb-embed'} postMessage protocol with strict origin checks. MIT licence.
+import { icon, h } from './kit.js';
+
+/** Message types an embedded tool may post to the rack. */
+export const EMBED_MESSAGES = Object.freeze(['ready', 'close', 'title']);
+const SESSION_RE = /^[A-Za-z0-9_.-]{1,80}$/;
+
+/**
+ * Build the iframe URL: same origin only, http(s) only, `embed=1` plus an optional validated `session`.
+ * @param {string} url absolute or root-relative tool URL
+ * @param {{origin:string, session?:string}} o
+ * @returns {string} URL string to load
+ * @throws {TypeError} for cross-origin, non-http(s) or malformed URLs
+ */
+export function buildEmbedUrl(url, { origin, session }) {
+  if (typeof url !== 'string' || url.length > 2048) throw new TypeError('Close-up url must be a string.');
+  let parsed;
+  try { parsed = new URL(url, origin); } catch { throw new TypeError('Close-up url is not valid.'); }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new TypeError('Close-up url must be http or https.');
+  if (parsed.origin !== new URL(origin).origin) throw new TypeError('Close-up url must be same-origin.');
+  parsed.searchParams.set('embed', '1');
+  if (session !== undefined) {
+    if (typeof session !== 'string' || !SESSION_RE.test(session)) throw new TypeError('Session id has invalid characters.');
+    parsed.searchParams.set('session', session);
+  }
+  return parsed.pathname + parsed.search + parsed.hash;
+}
+
+/**
+ * The page the pop-out window opens: the tool URL without `embed` (the tool runs standalone).
+ * @param {string} url
+ * @param {{origin:string, session?:string}} o
+ * @returns {string}
+ */
+export function buildPopoutUrl(url, { origin, session }) {
+  const parsed = new URL(buildEmbedUrl(url, { origin, session }), origin);
+  parsed.searchParams.delete('embed');
+  return parsed.pathname + parsed.search + parsed.hash;
+}
+
+/**
+ * Validate an incoming message: origin equals ours, source is the live iframe window, shape is
+ * `{source:'dwb-embed', type:'ready'|'close'|'title', title?}`.
+ * @param {{origin:string, source:any, data:any}} event
+ * @param {{origin:string, source:any}} expect
+ * @returns {{type:string,title?:string}|null} null when not trusted
+ */
+export function parseEmbedMessage(event, { origin, source }) {
+  if (!event || event.origin !== origin || !source || event.source !== source) return null;
+  const data = event.data;
+  if (data === null || typeof data !== 'object' || Array.isArray(data) || data.source !== 'dwb-embed') return null;
+  if (!EMBED_MESSAGES.includes(data.type)) return null;
+  if (data.type === 'title') {
+    if (typeof data.title !== 'string') return null;
+    return { type: 'title', title: data.title.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 80) };
+  }
+  return { type: data.type };
+}
+
+const FOCUSABLE = 'button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
+
+/**
+ * Manager that owns at most one close-up iframe.
+ */
+export class CloseupManager {
+  #opts; #overlay = null; #iframe = null; #state = null; #titleEl = null; #opener = null; #timer = 0;
+  #current = null; #listener; #keyListener; #previousInert = null;
+
+  /**
+   * @param {object} [o]
+   * @param {HTMLElement} [o.root] where the overlay is mounted (default document.body)
+   * @param {HTMLElement} [o.background] element made inert while open (the rack)
+   * @param {string} [o.session] session id passed as `?session=`
+   * @param {string} [o.origin] trusted origin (default location.origin)
+   * @param {number} [o.timeoutMs] loading timeout before the failed state (default 15000)
+   * @param {Function} [o.windowOpen] window.open replacement (tests)
+   */
+  constructor(o = {}) {
+    this.#opts = { root: o.root ?? document.body, background: o.background ?? null, session: o.session, origin: o.origin ?? location.origin, timeoutMs: o.timeoutMs ?? 15000, windowOpen: o.windowOpen ?? ((...a) => window.open(...a)) };
+    this.#listener = e => this.#onMessage(e);
+    this.#keyListener = e => this.#onKey(e);
+    window.addEventListener('message', this.#listener);
+  }
+
+  /** True while the overlay is mounted. */
+  get isOpen() { return this.#overlay !== null; }
+
+  /** The single live iframe, or null. */
+  get iframe() { return this.#iframe; }
+
+  /**
+   * Open a tool close-up (any previous one is closed first, so only one iframe is ever alive).
+   * @param {{tool:string,url:string,title?:string}} spec
+   * @returns {boolean} false when the url was rejected
+   */
+  open({ tool, url, title }) {
+    let src;
+    try { src = buildEmbedUrl(url, { origin: this.#opts.origin, session: this.#opts.session }); } catch { return false; }
+    if (this.#overlay) this.close({ restoreFocus: false });
+    else this.#opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+    this.#current = { tool: String(tool ?? 'tool').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) || 'tool', url, title: String(title ?? tool ?? 'Close-up').slice(0, 80) };
+    const titleId = `dwb-closeup-title-${Math.random().toString(36).slice(2, 8)}`;
+    this.#titleEl = h('h2', { id: titleId, text: this.#current.title });
+    const pop = h('button', { type: 'button', 'aria-label': `Pop out ${this.#current.title} to its own window` }, icon('pop'), h('span', { text: 'Pop out' }));
+    const close = h('button', { type: 'button', 'aria-label': `Close ${this.#current.title}` }, icon('close'), h('span', { text: 'Close' }));
+    pop.addEventListener('click', () => this.popOut());
+    close.addEventListener('click', () => this.close());
+    this.#iframe = h('iframe', { title: this.#current.title, src, referrerpolicy: 'same-origin', allow: 'autoplay; microphone; clipboard-write', loading: 'eager' });
+    this.#iframe.addEventListener('load', () => this.#onLoad());
+    this.#state = h('div', { class: 'dwb-closeup__state', role: 'status' });
+    const sentinelStart = h('span', { tabindex: '0', 'data-sentinel': 'start', 'aria-hidden': 'true' });
+    const sentinelEnd = h('span', { tabindex: '0', 'data-sentinel': 'end', 'aria-hidden': 'true' });
+    sentinelStart.addEventListener('focus', () => this.#focusEdge('last'));
+    sentinelEnd.addEventListener('focus', () => this.#focusEdge('first'));
+    this.#overlay = h('div', { class: 'dwb-closeup', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId },
+      sentinelStart, h('header', {}, this.#titleEl, pop, close), h('div', { class: 'dwb-closeup__frame' }, this.#iframe, this.#state), sentinelEnd);
+    this.#setState('loading');
+    this.#opts.root.append(this.#overlay);
+    if (this.#opts.background) { this.#previousInert = this.#opts.background.inert; this.#opts.background.inert = true; }
+    document.addEventListener('keydown', this.#keyListener, true);
+    this.#timer = setTimeout(() => this.#setState('failed'), this.#opts.timeoutMs);
+    close.focus();
+    return true;
+  }
+
+  /**
+   * Close the overlay, destroy the iframe and return focus to whatever opened it.
+   * @param {{restoreFocus?:boolean}} [o]
+   */
+  close({ restoreFocus = true } = {}) {
+    if (!this.#overlay) return;
+    clearTimeout(this.#timer);
+    document.removeEventListener('keydown', this.#keyListener, true);
+    this.#iframe.src = 'about:blank';
+    this.#iframe.remove();
+    this.#overlay.remove();
+    this.#overlay = this.#iframe = this.#state = this.#titleEl = null;
+    if (this.#opts.background) this.#opts.background.inert = this.#previousInert ?? false;
+    const opener = this.#opener;
+    if (restoreFocus) { this.#opener = null; if (opener?.isConnected) opener.focus({ preventScroll: true }); }
+    this.#current = null;
+  }
+
+  /** Open the tool page standalone in a named window (reused per tool) and close the overlay. */
+  popOut() {
+    if (!this.#current) return;
+    const target = buildPopoutUrl(this.#current.url, { origin: this.#opts.origin, session: this.#opts.session });
+    this.#opts.windowOpen(target, `dwb-${this.#current.tool}`, 'noopener');
+    this.close();
+  }
+
+  /** Remove listeners and any open overlay. */
+  destroy() { this.close({ restoreFocus: false }); window.removeEventListener('message', this.#listener); }
+
+  #setState(kind) {
+    if (!this.#state) return;
+    this.#state.replaceChildren();
+    if (kind === 'ready') { this.#state.hidden = true; return; }
+    this.#state.hidden = false;
+    if (kind === 'loading') { this.#state.append(h('p', { text: `Loading ${this.#current.title}...` })); return; }
+    const retry = h('button', { type: 'button', text: 'Try again' });
+    const pop = h('button', { type: 'button', text: 'Open in its own window' });
+    retry.addEventListener('click', () => { this.#setState('loading'); clearTimeout(this.#timer); this.#timer = setTimeout(() => this.#setState('failed'), this.#opts.timeoutMs); this.#iframe.src = buildEmbedUrl(this.#current.url, { origin: this.#opts.origin, session: this.#opts.session }); });
+    pop.addEventListener('click', () => this.popOut());
+    this.#state.append(h('p', { text: `${this.#current.title} did not load.` }), h('div', { class: 'row', style: { display: 'flex', gap: '8px', justifyContent: 'center' } }, retry, pop));
+    retry.focus();
+  }
+
+  #onLoad() {
+    if (!this.#iframe || this.#iframe.getAttribute('src') === 'about:blank') return;
+    clearTimeout(this.#timer);
+    try {
+      const doc = this.#iframe.contentDocument;
+      const text = doc?.body?.textContent?.trim() ?? '';
+      if (doc && !doc.title && text.length < 120 && /not available|not found|404|error/i.test(text)) { this.#setState('failed'); return; }
+    } catch { /* cross-origin frame: cannot inspect, treat as loaded */ }
+    this.#setState('ready');
+  }
+
+  #onMessage(event) {
+    if (!this.#iframe) return;
+    const msg = parseEmbedMessage(event, { origin: this.#opts.origin, source: this.#iframe.contentWindow });
+    if (!msg) return;
+    if (msg.type === 'ready') { clearTimeout(this.#timer); this.#setState('ready'); }
+    else if (msg.type === 'close') this.close();
+    else if (msg.type === 'title' && this.#titleEl) { this.#titleEl.textContent = msg.title; this.#iframe.title = msg.title; }
+  }
+
+  #focusables() { return [...this.#overlay.querySelectorAll(FOCUSABLE)].filter(n => !n.hasAttribute('data-sentinel') && !n.closest('[hidden]')); }
+
+  #focusEdge(which) {
+    const list = this.#focusables();
+    const target = which === 'first' ? list[0] : list[list.length - 1];
+    (target ?? this.#overlay).focus?.();
+  }
+
+  #onKey(e) {
+    if (!this.#overlay) return;
+    if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); e.stopPropagation(); this.close(); return; }
+    if (e.key !== 'Tab') return;
+    const list = this.#focusables();
+    if (!list.length) return;
+    const active = document.activeElement;
+    if (e.shiftKey && active === list[0]) { e.preventDefault(); this.#iframe.focus(); }
+    else if (!e.shiftKey && active === list[list.length - 1]) { e.preventDefault(); this.#iframe.focus(); }
+    else if (!this.#overlay.contains(active)) { e.preventDefault(); list[0].focus(); }
+  }
+}
