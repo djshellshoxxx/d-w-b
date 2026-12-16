@@ -27,7 +27,7 @@ export function encodeBase64(bytes) {
 }
 
 export class PlaceholderInstance extends BaseInstance {
-  #node = null; #state; #retry; #context;
+  #node = null; #state; #retry;
   /**
    * @param {object} o
    * @param {{adapter?: string, pluginId?: string, state?: string}} [o.descriptor] the rack device's plugin descriptor
@@ -44,8 +44,8 @@ export class PlaceholderInstance extends BaseInstance {
     this.placeholder = true;
     this.error = cause;
     this.params = Object.freeze([]);
-    this.hasGui = false; this.hasNativeGui = false;
-    this.#context = context; this.#retry = retry;
+    this.hasGui = true; this.hasNativeGui = false; // createGui() shows a labelled recovery view
+    this.#retry = retry;
     this.#state = savedState instanceof Uint8Array ? savedState.slice() : (decodeBase64(descriptor.state) ?? new Uint8Array(0));
     this.#node = makeNode(context, kind);
     this.node = this.#node;
@@ -94,7 +94,7 @@ export class PlaceholderInstance extends BaseInstance {
   async release() {
     this.destroyGui();
     try { this.#node?.disconnect(); } catch { /* not connected */ }
-    this.#node = null; this.node = null; this.#retry = null; this.#context = null;
+    this.#node = null; this.node = null; this.#retry = null;
   }
 }
 

@@ -41,13 +41,15 @@ export function bundleToSrcdoc(files, uri) { return inlineBundle(files, uri); }
  * Descriptors + ports + params for every plugin in a module. Runs the plugin's own init code, so it runs in a throwaway Worker that is
  * terminated on timeout (a hostile module that loops in init cannot freeze the page). Falls back to the calling thread where Workers
  * (or module Workers) are unavailable, e.g. Node.
- * @param {Uint8Array} bytes
- * @param {{timeoutMs?: number, inline?: boolean, maximumMemoryPages?: number, module?: WebAssembly.Module}} [options]
+ * @param {Uint8Array|null} bytes wasm bytes (may be null when `module` and `info` are given)
+ * @param {{timeoutMs?: number, inline?: boolean, maximumMemoryPages?: number, module?: WebAssembly.Module, info?: object}} [options]
  */
-export async function inspectWclap(bytes, { timeoutMs = LIMITS.inspectTimeoutMs, inline = false, maximumMemoryPages = LIMITS.maxMemoryPages, module } = {}) {
-  const checked = validateWclapBytes(bytes);
-  const info = { memory: checked.memory, wasi: checked.wasi, imports: checked.imports };
-  module ??= await WebAssembly.compile(bytes);
+export async function inspectWclap(bytes, { timeoutMs = LIMITS.inspectTimeoutMs, inline = false, maximumMemoryPages = LIMITS.maxMemoryPages, module, info } = {}) {
+  if (!module || !info) {
+    const checked = validateWclapBytes(bytes);
+    info = { memory: checked.memory, wasi: checked.wasi, imports: checked.imports };
+    module ??= await WebAssembly.compile(bytes);
+  }
   if (inline || typeof Worker !== 'function') return inspectCompiled(module, info, maximumMemoryPages);
   return new Promise((resolve, reject) => {
     let worker;
@@ -136,7 +138,7 @@ function nodeClass() {
     awaitReady(timeoutMs = LIMITS.loadTimeoutMs, signal) {
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => reject(new PluginError('timeout', `the plugin did not start within ${timeoutMs / 1000} s`)), timeoutMs);
-        const onAbort = () => reject(new PluginError('aborted', 'load aborted'));
+        const onAbort = () => reject(signal.reason instanceof PluginError ? signal.reason : new PluginError('aborted', 'load aborted'));
         signal?.addEventListener('abort', onAbort, { once: true });
         this.ready.then(resolve, reject).finally(() => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); });
       });

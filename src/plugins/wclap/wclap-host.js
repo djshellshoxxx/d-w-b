@@ -106,7 +106,7 @@ export class WclapInstance extends BaseInstance {
   get files() { return this.#files; }
   get meta() { return this.#meta; }
   /** Plugin-reported counters (processed blocks, dropped events, errors, memory bytes): leak and health checks. */
-  async diag() { return this.#node.diag(); }
+  async diag() { if (!this.#node) throw new PluginError('disposed', 'plugin instance is disposed'); return this.#node.diag(); }
 
   /* ----- parameters ----- */
   /**
@@ -232,6 +232,7 @@ export class WclapInstance extends BaseInstance {
     this.#unlisten.length = 0;
     const node = this.#node;
     await node.dispose();
+    this.inputs = Object.freeze({}); this.outputs = Object.freeze({});
     this.#node = null; this.node = null; this.#files = null; this.#meta = null; this.#context = null;
   }
 }
