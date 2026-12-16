@@ -33,7 +33,7 @@ export function jacksFor(index, ref) { return index.get(`${ref.device}\u0000${re
 export class CableLayer {
   #root; #svg; #gCables; #gGhost; #tip; #opts;
   #state = null; #index = new Map(); #recs = new Map(); #frame = 0; #mode = 'all'; #selected = null;
-  #drag = null; #armed = null; #hot = new Set(); #ac = new AbortController(); #settling = false; #reduced = false;
+  #ghostFrame = 0; #drag = null; #armed = null; #hot = new Set(); #ac = new AbortController(); #settling = false; #reduced = false;
 
   /**
    * @param {object} o
@@ -112,6 +112,12 @@ export class CableLayer {
     this.#frame = requestAnimationFrame(() => { this.#frame = 0; this.#draw(); });
   }
 
+  /** While a cable is dragged only the ghost moves: skip re-measuring every jack and cable. */
+  #scheduleGhost() {
+    if (this.#frame || this.#ghostFrame || typeof requestAnimationFrame !== 'function') return;
+    this.#ghostFrame = requestAnimationFrame(() => { this.#ghostFrame = 0; this.#drawGhost(); });
+  }
+
   /**
    * Select a cable (or clear with null).
    * @param {string|null} id
@@ -126,7 +132,7 @@ export class CableLayer {
   cancel() { this.#endPatch(); }
 
   /** Remove listeners and DOM. */
-  destroy() { this.#ac.abort(); cancelAnimationFrame(this.#frame); this.#svg.remove(); this.#tip.remove(); }
+  destroy() { this.#ac.abort(); cancelAnimationFrame(this.#frame); cancelAnimationFrame(this.#ghostFrame); this.#svg.remove(); this.#tip.remove(); }
 
   // ------------------------------------------------------------------ building
 
@@ -289,7 +295,7 @@ export class CableLayer {
 
   #click(e) {
     const hit = e.target.closest?.('.dwb-cable');
-    if (hit && !this.#drag) { const rec = this.#recOf(hit); this.select(rec.cable.id); hit.focus?.({ preventScroll: true }); this.#hover(e, true); return; }
+    if (hit && !this.#drag && !this.#jackUnder(e)) { const rec = this.#recOf(hit); this.select(rec.cable.id); hit.focus?.({ preventScroll: true }); this.#hover(e, true); return; }
   }
 
   #cableKey(e) {
@@ -366,11 +372,21 @@ export class CableLayer {
     return best;
   }
 
+  /** A cable's 18 px hit stroke can lie over a jack: the jack under the pointer still wins over the cable body. */
+  #jackUnder(e) {
+    for (const el of document.elementsFromPoint(e.clientX, e.clientY)) {
+      const jack = el.closest?.('.dwb-jack');
+      if (jack) return jack;
+      if (el.closest?.('.dwb-cable .plug')) return null;
+    }
+    return null;
+  }
+
   #pointerDown(e) {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     if (this.#drag) return;
     const plugEl = e.target.closest?.('.dwb-cable .plug');
-    const jackEl = this.#pickJack(e, e.target.closest?.('.dwb-jack'));
+    const jackEl = this.#pickJack(e, e.target.closest?.('.dwb-jack') ?? (plugEl ? null : this.#jackUnder(e)));
     if (!this.#state || (!plugEl && !jackEl)) { if (this.#armed && !jackEl) this.#endPatch(); return; }
     let start = null;
     if (plugEl) {
@@ -400,9 +416,11 @@ export class CableLayer {
     const d = this.#drag;
     if (!d || e.pointerId !== d.id) return;
     d.point = { x: e.clientX, y: e.clientY };
+    let first = false;
     if (!d.moved) {
       if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < 5) return;
       d.moved = true;
+      first = true;
       d.targets = this.#markTargets(d.fixed, d.cable?.id);
       if (d.cable) { this.#recs.get(d.cable.id).g.style.display = 'none'; }
       this.#tip.hidden = true;
@@ -416,7 +434,7 @@ export class CableLayer {
       if (dist < bestDist) { best = el; bestDist = dist; }
     }
     if (d.hover !== best) { d.hover?.removeAttribute('data-hot'); if (best) best.dataset.hot = '1'; d.hover = best; }
-    this.schedule();
+    if (first) this.schedule(); else this.#scheduleGhost();
   }
 
   #pointerUp(e) {

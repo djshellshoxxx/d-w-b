@@ -694,8 +694,9 @@ def find_axe(path):
 
 
 AXE_RUN = """async () => {
-  const r = await axe.run(document, { resultTypes: ['violations'], runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'] } });
-  return r.violations.map(v => ({ id: v.id, impact: v.impact, help: v.help, count: v.nodes.length, sample: v.nodes.slice(0, 3).map(n => n.target.join(' ') + ' :: ' + (n.failureSummary || '').split('\\n').slice(0, 2).join(' ').slice(0, 160)) }));
+  const r = await axe.run(document, { resultTypes: ['violations', 'incomplete'], runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'] } });
+  const shape = v => ({ id: v.id, impact: v.impact, help: v.help, count: v.nodes.length, sample: v.nodes.slice(0, 3).map(n => n.target.join(' ') + ' :: ' + (n.failureSummary || '').split('\\n').slice(0, 2).join(' ').slice(0, 160)) });
+  return { violations: r.violations.map(shape), incomplete: r.incomplete.map(shape) };
 }"""
 
 
@@ -711,8 +712,9 @@ def scenario_axe(browser, origin, report, axe_path):
         try:
             s.settle(600)
             s.page.add_script_tag(content=source)
-            violations = s.js(AXE_RUN)
-            summary[label] = violations
+            found = s.js(AXE_RUN)
+            violations = found['violations']
+            summary[label] = found
             hard = [v for v in violations if v['impact'] in ('critical', 'serious') and v['id'] != 'color-contrast']
             contrast = [v for v in violations if v['id'] == 'color-contrast']
             report.check('axe', f'{label}: no critical/serious violations (colour contrast reported separately)', not hard, '; '.join(f"{v['id']}({v['impact']}) x{v['count']}" for v in hard) or f'{len(violations)} violation rules in total')
@@ -720,6 +722,8 @@ def scenario_axe(browser, origin, report, axe_path):
                 report.add('axe', f"{label}: {v['id']} [{v['impact']}] x{v['count']}", 'INFO', f"{v['help']} | e.g. {v['sample'][0] if v['sample'] else ''}")
             if contrast:
                 report.add('axe', f'{label}: colour contrast', 'INFO', f"{contrast[0]['count']} elements flagged")
+            for v in found['incomplete']:
+                report.add('axe', f"{label}: could not decide {v['id']} x{v['count']}", 'INFO', 'axe cannot evaluate this automatically (needs a manual check)')
         finally:
             s.close()
     return summary
