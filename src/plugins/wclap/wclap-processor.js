@@ -11,6 +11,7 @@ import { LIMITS } from '../limits.js';
 const EVENT_TYPES = new Set(['note_on', 'note_off', 'note_choke', 'param', 'midi']);
 const PROCESS_ERROR = 0;
 const MAX_CONSECUTIVE_ERRORS = 16;
+const MAX_SPLITS = 32; // sub-block splits per render quantum
 const TICK_SECONDS = 0.25;
 
 const clampInt = (value, lo, hi, fallback) => (typeof value === 'number' && Number.isFinite(value) ? Math.min(hi, Math.max(lo, Math.trunc(value))) : fallback);
@@ -88,7 +89,7 @@ class WclapProcessor extends AudioWorkletProcessor {
         case 'load': { const ok = m.bytes instanceof Uint8Array && m.bytes.length <= LIMITS.maxStateBytes && this.plugin.loadState(m.bytes, clampInt(m.maxChunk, 1, 1 << 30, 1 << 30)); this.reply(m, { type: 'loaded', ok }); break; }
         case 'params': this.reply(m, { type: 'params', params: this.plugin.params(), paramsTruncated: !!this.plugin.paramsTruncated }); break;
         case 'texts': { const items = Array.isArray(m.items) ? m.items.slice(0, 64) : []; this.reply(m, { type: 'texts', texts: items.map(it => (Array.isArray(it) && Number.isFinite(it[0]) && Number.isFinite(it[1]) ? this.plugin.paramText(it[0] >>> 0, it[1]) : null)) }); break; }
-        case 'diag': this.reply(m, { type: 'diag', ...this.stats, queued: this.queue.length, memoryBytes: this.mod.memoryBytes(), failed: this.failed }); break;
+        case 'diag': this.reply(m, { type: 'diag', ...this.stats, queued: this.queue.length, memoryBytes: this.mod.memoryBytes(), failed: this.failed, queueHead: this.queue.slice(0, 3).map(q => ({ frame: q.frame, type: q.ev.type, key: q.ev.key })), currentFrame }); break;
         case 'webview-open': { const wv = this.plugin.webview(); this.plugin.setWebviewOpen(!!m.open && !!wv); this.reply(m, { type: 'webview-uri', uri: wv ? wv.uri : null }); break; }
         case 'webview-receive': { const wv = this.plugin.webviewOpen ? this.plugin.webview() : null; if (wv && m.bytes instanceof Uint8Array) wv.send(m.bytes); break; }
         case 'webview-resource': { const wv = this.plugin.webview(); const r = wv && typeof m.path === 'string' && m.path.length < 512 ? wv.resource(m.path) : null; this.reply(m, { type: 'webview-resource', ok: !!r, mime: r?.mime ?? '', bytes: r?.bytes ?? null }, r ? [r.bytes.buffer] : []); break; }
@@ -127,13 +128,22 @@ class WclapProcessor extends AudioWorkletProcessor {
     if (this.failed || !this.plugin) { this.failSafe(inp, out, frames); return true; }
     const f0 = currentFrame;
     try {
-      for (let off = 0; off < frames; off += this.chunk) {
-        const n = Math.min(this.chunk, frames - off), base = f0 + off, events = [];
-        while (this.queue.length && this.queue[0].frame < base + n) { const { frame, ev } = this.queue.shift(); events.push({ ...ev, time: Math.max(0, frame - base) }); this.stats.consumed++; }
+      // Segments never exceed `chunk` frames and also end where the next queued event begins, so a plugin that applies every event of a call at its
+      // start still lands parameter changes and notes on the exact sample. Past MAX_SPLITS the remaining events of the chunk ride in one call with offsets.
+      let splits = 0;
+      for (let off = 0; off < frames;) {
+        const chunkEnd = Math.min(frames, off + this.chunk), base = f0 + off, events = [];
+        while (this.queue.length && this.queue[0].frame <= base) { const { ev } = this.queue.shift(); events.push({ ...ev, time: 0 }); this.stats.consumed++; }
+        let end = chunkEnd;
+        if (this.queue.length && this.queue[0].frame < f0 + chunkEnd) {
+          if (splits < MAX_SPLITS) { end = this.queue[0].frame - f0; splits++; }
+          else while (this.queue.length && this.queue[0].frame < f0 + chunkEnd) { const { frame, ev } = this.queue.shift(); events.push({ ...ev, time: Math.max(0, frame - base) }); this.stats.consumed++; }
+        }
+        const n = end - off;
         let ins = [];
         if (this.inCh && inp.length) { const chans = []; for (let c = 0; c < this.inCh; c++) { const src = inp[Math.min(c, inp.length - 1)]; chans.push(src && src.length === frames ? src.subarray(off, off + n) : null); } ins = [chans]; }
         const status = this.plugin.process({ frames: n, inputs: ins, outputs: this.scratchOut, events });
-        if (status === PROCESS_ERROR) { if (++this.stats.consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) throw new Error(`plugin returned CLAP_PROCESS_ERROR ${MAX_CONSECUTIVE_ERRORS} times in a row`); this.stats.errors++; continue; }
+        if (status === PROCESS_ERROR) { if (++this.stats.consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) throw new Error(`plugin returned CLAP_PROCESS_ERROR ${MAX_CONSECUTIVE_ERRORS} times in a row`); this.stats.errors++; off = end; continue; }
         this.stats.consecutiveErrors = 0;
         if (this.outCh) {
           const clamp = LIMITS.outputClamp;
@@ -144,6 +154,7 @@ class WclapProcessor extends AudioWorkletProcessor {
         }
         const oe = this.plugin.outEvents;
         if (oe.length) { for (const e of oe) if ((e.type === 'param' || e.type === 'note_end') && this.outAccum.length < LIMITS.maxOutEventsPerBlock) this.outAccum.push({ ...e, time: e.time + off }); this.plugin.outEvents = []; }
+        off = end;
       }
       this.stats.blocks++;
       this.checkMemory();

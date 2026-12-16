@@ -10,5 +10,5 @@ export * from './charts.js';
 export { DEVICE_CSS, ensureDeviceStyles } from './css.js';
 export {
   OPEN_ACTION, emitAction, makeAction, readLive, wireLifecycle, sectionItems, register, control, decorateKnob, scaleMarks, stepMarks,
-  GLYPHS, keyGlyph, setKeyDisabled, openableScreen, onInput, rail, ledRow, chip, tintPanel, subpanel, readout, swapFace
+  GLYPHS, keyGlyph, setKeyDisabled, openableScreen, onInput, rail, ledRow, chip, linkStatus, stateKey, tintPanel, subpanel, readout, swapFace
 } from './parts.js';

@@ -248,6 +248,40 @@ export function chip(text = '') {
 }
 
 /**
+ * Link / engine status label and lamp state for a tool unit, per the PLUGIN_CRT_SPEC state table:
+ * connected and active glows green with its label; connecting / suspended are amber; disconnected,
+ * standalone and unknown stay dark.
+ * @param {object|null} t sanitised telemetry (`link`, `engine`, `status`)
+ * @returns {{text:string,state:'on'|'warn'|'off'}}
+ */
+export function linkStatus(t) {
+  const link = t?.link, status = t?.status;
+  if (!t || (link === undefined && status === undefined && t.engine === undefined)) return { text: `${EM_DASH} no link data`, state: 'off' };
+  if (link === 'connecting') return { text: 'Connecting', state: 'warn' };
+  if (link === 'disconnected') return { text: 'Disconnected', state: 'off' };
+  if (link === 'standalone') return { text: 'Standalone', state: 'off' };
+  if (t.engine === 'suspended' || status === 'suspended') return { text: 'Connected, suspended', state: link === 'connected' ? 'warn' : 'off' };
+  if (link === 'connected') return { text: `Connected, ${status ?? 'ready'}`, state: 'on' };
+  return { text: status ?? EM_DASH, state: 'off' };
+}
+
+/**
+ * Key whose lamp shows real state (not the press): momentary key with its own LED above and a printed
+ * legend below. `setLamp(on)` is the only thing that lights it.
+ * @param {{label:string,action?:string,param?:string,glyph?:string,lamp?:string|null,key?:string,w?:number,h?:number,legend?:'below'|'above'|'cap'}} o
+ * @returns {{el:HTMLElement,btn:object,lamp:object|null,setLamp:(on:boolean)=>void}}
+ */
+export function stateKey(o) {
+  const btn = button({ action: o.action, param: o.param, label: o.label, mode: 'momentary', key: o.key ?? 'black', w: o.w ?? 11, h: o.h ?? 7, legend: 'cap' });
+  const text = btn.control.querySelector('.dwb-btn__text');
+  text?.remove();
+  if (o.glyph) keyGlyph(btn, o.glyph);
+  const lamp = o.lamp ? led({ color: o.lamp, size: 2.8, on: false }) : null;
+  const el = h('div', { class: 'dwb-cell', 'data-type': 'button', 'data-led': lamp ? '1' : undefined }, lamp?.el ?? null, btn.control, o.legend === 'cap' ? null : legend(o.label));
+  return { el, btn, lamp, setLamp(on) { lamp?.set(on); } };
+}
+
+/**
  * Tint the panel surface beyond the stock finishes (inline custom properties on the panel element).
  * @param {HTMLElement} el
  * @param {{top?:string,bottom?:string,ear?:string,ear2?:string,ink?:string,inkRgb?:string}} c

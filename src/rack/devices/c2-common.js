@@ -4,7 +4,7 @@
 // action protocol, and small pure helpers. Nothing here touches the document at import time, so the pure
 // parts are unit-tested in node. Every number that reaches the screen comes from real params or real live
 // data; a missing reading prints an em dash. MIT licence.
-import { panel, h, led, knob, ladder, button } from '../ui/kit.js';
+import { panel, h, led, knob, ladder, button, paramDef, valueToNorm } from '../ui/kit.js';
 import { getKind } from '../core/device-kinds.js';
 import { scene, mountScene, clamp, fin, EM_DASH } from './draw/scene.js';
 import { makeAction, readLive } from './draw/parts.js';
@@ -51,7 +51,8 @@ const C2_CSS = `
 .c2-group__title::before { border-left: 1px solid currentColor; flex: 0 0 calc(2 * var(--mm)); }
 .c2-group__title::after { border-right: 1px solid currentColor; }
 .c2-group__title > span { white-space: nowrap; }
-.c2-group__row { display: flex; align-items: flex-end; justify-content: center; gap: max(6px, calc(2 * var(--mm))); }
+.c2-group__title { margin-bottom: calc(var(--tg, 1.6) * var(--mm)); }
+.c2-group__row { display: flex; align-items: flex-end; justify-content: center; gap: max(var(--gmin, 14px), calc(var(--gap, 9) * var(--mm))); }
 .c2-lamp { display: flex; align-items: center; gap: calc(1 * var(--mm)); margin-top: calc(.8 * var(--mm)); pointer-events: none; }
 .c2-lamp .dwb-led { --sz: 2.6; }
 .c2-lamp > span { font: 800 max(8px, calc(2.2 * var(--mm)))/1 var(--font); letter-spacing: .12em; text-transform: uppercase; color: var(--legend, var(--ink)); opacity: .9; white-space: nowrap; }
@@ -388,11 +389,12 @@ export function buildFront(ctx, spec, o) {
  * A group frame with a printed bracket title above a row of controls (silkscreen style). Returns the
  * wrapper (put it in a spacer) and the row to append controls to.
  * @param {string} title
+ * @param {{gap?:number,gapMin?:number,titleGap?:number}} [o] knob gap (mm / min px) and gap under the bracket title (mm)
  * @returns {{el:HTMLElement,row:HTMLElement}}
  */
-export function groupFrame(title) {
-  const row = h('div', { class: 'c2-group__row' });
-  const el = h('div', { class: 'c2-group' }, h('div', { class: 'c2-group__title', 'aria-hidden': 'true' }, h('span', { text: title })), row);
+export function groupFrame(title, o = {}) {
+  const row = h('div', { class: 'c2-group__row', style: { '--gap': o.gap, '--gmin': o.gapMin === undefined ? undefined : `${o.gapMin}px` } });
+  const el = h('div', { class: 'c2-group', style: o.titleGap === undefined ? undefined : { '--tg': o.titleGap } }, h('div', { class: 'c2-group__title', 'aria-hidden': 'true' }, h('span', { text: title })), row);
   return { el, row };
 }
 
@@ -421,6 +423,55 @@ export function registerControls(el, handles) {
   for (const handle of handles) if (handle.param) el.dwb.controls.set(handle.param, handle);
   const base = el.dwb.destroy;
   el.dwb.destroy = () => { base(); for (const handle of handles) handle.destroy?.(); };
+}
+
+/**
+ * Printed scale marks for a descriptor parameter: values are placed along the knob sweep through the same
+ * value-to-position law the knob uses, so a printed numeral always sits where the pointer will be.
+ * @param {string} kind device kind
+ * @param {string} id parameter id
+ * @param {Array<[number,string]>} pairs `[value, printed text]`
+ * @returns {Array<{at:number,text:string}>}
+ */
+export function marksFor(kind, id, pairs) {
+  const def = getKind(kind)?.params?.[id];
+  if (!def) return [];
+  const d = paramDef(def);
+  return pairs.map(([value, text]) => ({ at: valueToNorm(value, d), text }));
+}
+
+/**
+ * Build a bracketed knob group from compact definitions: kit knobs (descriptor ranges), printed scale marks
+ * and sub-legends. Returns the wrapper element and the knob handles (register them with `registerControls`).
+ * @param {string} kind device kind
+ * @param {{params?:object}} device
+ * @param {string} title printed bracket title
+ * @param {Array<{id:string,label?:string,size?:number,cap?:string,style?:string,ring?:boolean,format?:Function,marks?:Array<[number,string]>,sub?:string,radius?:number}>} defs
+ * @param {{gap?:number,gapMin?:number,titleGap?:number}} [o]
+ * @returns {{el:HTMLElement,knobs:ReturnType<typeof knob>[]}}
+ */
+export function knobGroup(kind, device, title, defs, o = {}) {
+  const group = groupFrame(title, o);
+  const knobs = defs.map(d => {
+    const k = makeKnob(kind, d.id, device, { label: d.label, size: d.size ?? 10, cap: d.cap, style: d.style, ring: d.ring, format: d.format });
+    decorateKnob(k, { marks: marksFor(kind, d.id, d.marks ?? []).map(m => ({ ...m, radius: d.radius })), sub: d.sub });
+    group.row.append(k.el);
+    return k;
+  });
+  return { el: group.el, knobs };
+}
+
+/**
+ * Put custom DOM into a panel spacer item and let the content size it.
+ * @param {HTMLElement} el panel element
+ * @param {string} id spacer id from the spec
+ * @param {Node} content
+ */
+export function fillSpacer(el, id, content) {
+  const spacer = el.dwb.byId.get(id).el;
+  spacer.replaceChildren(content);
+  spacer.style.setProperty('width', 'auto');
+  spacer.style.setProperty('height', 'auto');
 }
 
 /**

@@ -110,7 +110,7 @@ export async function createWamInstance({ context, entry, registry, source, conf
 
 export class WamInstance extends BaseInstance {
   #wam; #node; #context; #byId = new Map(); #values = new Map(); #state = new Uint8Array(0); #latency = 0; #gui = null; #guiGen = 0; #guiQueue = new SerialQueue();
-  #notes = new NoteTracker(); #refreshTimer = null; #refreshing = null; #future = []; #choices = new Map();
+  #notes = new NoteTracker(); #ignoredDelay = false; #refreshTimer = null; #refreshing = null; #future = []; #choices = new Map();
 
   constructor({ wam, context, entry, kind, sha256 }) {
     const node = wam.audioNode;
@@ -155,7 +155,13 @@ export class WamInstance extends BaseInstance {
   /** Compensation delay is a developer-provided HINT in seconds (WAM API), reported here in samples. Never a measurement. */
   async refreshLatency() {
     const seconds = await withTimeout(this.#node.getCompensationDelay(), 'getCompensationDelay');
-    const samples = Number.isFinite(seconds) && seconds > 0 ? Math.min(Math.round(seconds * this.#context.sampleRate), 1 << 20) : 0;
+    // The WAM SDK documents seconds, but a plugin can return anything (both bundled Burns plugins return 128, a sample-count-looking number). A hint over
+    // one second is not a believable latency, so it is ignored with a warning instead of delaying the rack by minutes.
+    let samples = 0;
+    if (Number.isFinite(seconds) && seconds > 0) {
+      if (seconds <= 1) samples = Math.round(seconds * this.#context.sampleRate);
+      else if (!this.#ignoredDelay) { this.#ignoredDelay = true; this.addWarning(`Ignored an implausible compensation delay hint (${seconds}; seconds expected, 1 s maximum).`); }
+    }
     if (samples !== this.#latency) { this.#latency = samples; this.emit('latency', samples); }
     return samples;
   }
@@ -168,17 +174,28 @@ export class WamInstance extends BaseInstance {
     if (time > now) this.#future.push(time);
     return true;
   }
-  /** Automation at an absolute AudioContext time (omit: immediately). Values are clamped to the parameter range; NaN and unknown ids are refused. */
-  setParam(id, value, t) {
+  /**
+   * Automation at an absolute AudioContext time (omit: immediately). Values are clamped to the parameter range; NaN and unknown ids are refused.
+   * The WAM SDK's parameter manager interpolates TO a stamped value from the previous event on that parameter, so a lone future event would be a long ramp.
+   * By default a step is wanted ("change at this sample"), so a future change is preceded by an anchor event one sample earlier that holds the old value;
+   * pass `{ramp: true}` to get the SDK's interpolation toward the stamped value instead.
+   */
+  setParam(id, value, t, { ramp = false } = {}) {
     const p = this.#byId.get(String(id));
     if (!p || this.disposed || typeof value !== 'number' || !Number.isFinite(value)) return false;
     let v = clampNumber(value, p.min, p.max, p.default);
     if (p.stepped) v = Math.round(v);
-    const time = Math.max(typeof t === 'number' && Number.isFinite(t) ? t : 0, this.#context.currentTime);
+    const now = this.#context.currentTime;
+    const time = Math.max(typeof t === 'number' && Number.isFinite(t) ? t : 0, now);
     if (!this.#futureRoom(time)) return false;
+    const previous = this.#values.get(p.id);
     this.#values.set(p.id, v);
-    this.#node.scheduleEvents({ type: 'wam-automation', data: { id: p.id, value: v, normalized: false }, time });
-    this.#scheduleRefresh(Math.min(5000, (time - this.#context.currentTime) * 1000 + 80));
+    const events = [];
+    const oneSample = 1 / this.#context.sampleRate;
+    if (!ramp && time - now > 2 * oneSample && Number.isFinite(previous)) events.push({ type: 'wam-automation', data: { id: p.id, value: previous, normalized: false }, time: time - oneSample });
+    events.push({ type: 'wam-automation', data: { id: p.id, value: v, normalized: false }, time });
+    this.#node.scheduleEvents(...events);
+    this.#scheduleRefresh(Math.min(5000, (time - now) * 1000 + 80));
     return true;
   }
   getParam(id) { const v = this.#values.get(String(id)); return v === undefined ? NaN : v; }

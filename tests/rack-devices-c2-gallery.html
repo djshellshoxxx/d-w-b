@@ -1,0 +1,84 @@
+<!doctype html>
+<!-- Dev-only gallery for the WS-C2 rack device fronts (not shipped; the C1 units have tests/rack-devices-gallery.html): the effects trio (EQ-3, CP-1, DL-2), WE-4,
+     AR-4, EX-2, PB-48 and the two plugin hosts (HX-C, HX-W), drawn by src/rack/devices through the real RackView.
+     Default = the default rack plus a patchbay with sample live data. ?demo=devices = the effects trio in one cabinet, every other unit
+     alone in its own (clean element screenshots). Flags: ?live=none (no telemetry at all: honest dark states), ?view=rear,
+     ?plain=1, ?contrast=high, ?motion=reduce, ?host=failed|loading|ready|unsupported|suspended|empty (fake plugin
+     host statuses). Harness: window.__rack, __dispatches, __actions, __chassisActions, __controller. MIT licence. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Rack device fronts (C2) gallery</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/src/rack/ui/rack.css">
+<style>
+  html, body { margin: 0; background: #060708; }
+</style>
+</head>
+<body>
+<main><h1 class="dwb-sr" style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)">dæwæb rack device fronts gallery</h1><div id="root"></div></main>
+<script type="module">
+import { createDefaultRack, RackHistory, validateRack } from '/src/rack/core/rack-state.js';
+import { RackView } from '/src/rack/ui/chassis.js';
+import { renderFront, preloadFronts } from '/src/rack/devices/index.js';
+import { sampleLive, fakeLoader } from '/tests/rack-devices-c2-fakes.js';
+const { PluginController } = await import('/src/rack/devices/plugin-controller.js').catch(() => ({}));
+
+const q = new URLSearchParams(location.search);
+const root = document.getElementById('root');
+
+function buildState() {
+  let state = createDefaultRack();
+  const history = new RackHistory(state);
+  history.apply({ type: 'addDevice', kind: 'patchbay', id: 'patch', cabinet: 'tools' });
+  state = history.state;
+  if (q.get('demo') === 'devices') {
+    const groups = [['bridge'], ['eq', 'comp', 'delay'], ['editor'], ['arranger'], ['export'], ['patch'], ['wclap'], ['wam']];
+    const keep = new Set(groups.flat());
+    const cabinets = groups.map(slots => ({ id: `c-${slots[0]}`, slots }));
+    state = validateRack({
+      ...state, cabinets, devices: state.devices.filter(d => keep.has(d.id)),
+      cables: state.cables.filter(c => keep.has(c.from.device) && keep.has(c.to.device)), view: q.get('view') === 'rear' ? 'rear' : 'front'
+    });
+    return new RackHistory(state);
+  }
+  return history;
+}
+
+const history = buildState();
+const dispatches = (window.__dispatches = []);
+const actions = (window.__actions = []);
+const chassisActions = (window.__chassisActions = []);
+let view = null;
+const live = q.get('live') === 'none' ? { meters: {}, status: {}, telemetry: {} } : sampleLive(history.state, { host: q.get('host') });
+
+const controller = (window.__controller = PluginController ? new PluginController({
+  runtime: null,
+  getState: () => history.state,
+  dispatch: cmd => { const r = history.apply(cmd); view?.update(history.state, live); return r; },
+  services: {},
+  loader: fakeLoader()
+}) : { handleAction() {} });
+
+await preloadFronts();
+view = new RackView(root, {
+  getState: () => history.state,
+  dispatch(cmd, meta) { dispatches.push(cmd); const result = history.apply(cmd, meta); view.update(history.state, live); return result; },
+  renderFront: (device, ctx) => renderFront(device, {
+    ...ctx,
+    action: (name, payload) => {
+      actions.push({ device: device.id, name, payload: payload ?? {} });
+      controller.handleAction(device.id, name, payload ?? {});
+    }
+  }),
+  onAction: (device, action, value) => chassisActions.push({ device: device.id, action, value }),
+  theme: { plain: q.get('plain') === '1', contrast: q.get('contrast') ?? 'normal', motion: q.get('motion') ?? 'auto' }
+});
+if (q.get('view') === 'rear') history.apply({ type: 'setView', view: 'rear' });
+view.update(history.state, live);
+window.__rack = { view, history, live, update: () => view.update(history.state, live), dispatch: cmd => { const r = history.apply(cmd); view.update(history.state, live); return r; } };
+document.documentElement.dataset.ready = '1';
+</script>
+</body>
+</html>
