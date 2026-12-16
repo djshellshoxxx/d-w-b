@@ -16,6 +16,7 @@ import wave
 
 from playwright.sync_api import expect, sync_playwright
 
+from smoke_launch import launch_browser
 from workstation_checks import check_workstation_files
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -2651,7 +2652,7 @@ def run(browser_name):
             raise RuntimeError(f'Server did not announce its listening port: {line!r}')
         origin = f'http://127.0.0.1:{match.group(1)}'
         with sync_playwright() as playwright:
-            browser = getattr(playwright, browser_name).launch()
+            browser = launch_browser(playwright, browser_name)
             context = browser.new_context()
             try:
                 errors = []
