@@ -111,7 +111,7 @@ export function front(ctx) {
     h('span', {}, led({ color: 'amber', size: 2.4, on: true }).el, h('i', { text: 'ONE SIDE' })),
     h('span', {}, led({ color: 'green', size: 2.4, on: false }).el, h('i', { text: 'NORMALLED' })));
   fillSpacer(el, 'points', h('div', { class: 'c2-stack', style: { alignItems: 'center' } },
-    h('span', { class: 'c2-title', 'aria-hidden': 'true', text: 'NORMALLED POINTS 1-24 / JACKS ON REAR' }), ...rows, key));
+    h('span', { class: 'c2-title', 'aria-hidden': 'true', text: 'POINTS 1-24 / JACKS AT REAR' }), ...rows, key));
 
   const count = segment({ digits: 3, color: 'amber', text: '---', label: 'Patched jacks' });
   fillSpacer(el, 'count', h('div', { class: 'c2-aside' }, h('span', { class: 'c2-note', 'aria-hidden': 'true', text: 'PATCHED' }), count.el, h('span', { class: 'c2-note', 'aria-hidden': 'true', text: 'OF 48 JACKS' })));

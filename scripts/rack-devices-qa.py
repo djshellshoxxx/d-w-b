@@ -161,6 +161,7 @@ class Unit:
         self.kind, self.report, self.errors = kind, report, []
         self.context = browser.new_context(viewport={'width': size[0], 'height': size[1]}, reduced_motion='no-preference')
         self.page = self.context.new_page()
+        self.page.set_default_timeout(6000)
         self.page.on('console', lambda m: self.errors.append(m.text) if m.type == 'error' else None)
         self.page.on('pageerror', lambda e: self.errors.append(f'pageerror: {e}'))
         self.page.goto(f'{origin}{GALLERY}?demo=devices&kind={kind}{query}')
@@ -382,6 +383,14 @@ def find_axe(path):
     return ''
 
 
+def guarded(report, group, label, fn, *args):
+    """Run one scenario; an exception (timeout, missing control) is a FAIL, not a crash."""
+    try:
+        fn(*args)
+    except Exception as error:  # noqa: BLE001
+        report.add(group, f'{label}: scenario crashed', 'FAIL', str(error).splitlines()[0][:220] if str(error) else type(error).__name__)
+
+
 def run(kinds, viewports, shots, axe_source):
     report = Report()
     child, origin = serve()
@@ -395,18 +404,18 @@ def run(kinds, viewports, shots, axe_source):
                     print(f'-- {label} {size[0]}x{size[1]}', flush=True)
                     u = Unit(browser, origin, kind, size)
                     try:
-                        scenario_render(u, label, report)
-                        scenario_overflow(u, label, report)
-                        scenario_disabled_key(u, label, report)
-                        u.unit.screenshot(path=str(shots / f'{kind}-{vp}.png'))
-                        scenario_actions(u, label, report)
-                        scenario_params(u, label, report)
-                        scenario_live(u, label, report)
-                        scenario_axe(u, label, report, axe_source)
+                        guarded(report, 'render', label, scenario_render, u, label, report)
+                        guarded(report, 'overflow', label, scenario_overflow, u, label, report)
+                        guarded(report, 'actions', label, scenario_disabled_key, u, label, report)
+                        guarded(report, 'shots', label, lambda: u.unit.screenshot(path=str(shots / f'{kind}-{vp}.png')))
+                        guarded(report, 'actions', label, scenario_actions, u, label, report)
+                        guarded(report, 'params', label, scenario_params, u, label, report)
+                        guarded(report, 'live', label, scenario_live, u, label, report)
+                        guarded(report, 'axe', label, scenario_axe, u, label, report, axe_source)
                     finally:
                         u.close()
-                    scenario_chassis_route(browser, origin, kind, size, label, report)
-                    scenario_empty(browser, origin, kind, size, label, report)
+                    guarded(report, 'actions', label, scenario_chassis_route, browser, origin, kind, size, label, report)
+                    guarded(report, 'live', label, scenario_empty, browser, origin, kind, size, label, report)
             browser.close()
     finally:
         child.terminate()

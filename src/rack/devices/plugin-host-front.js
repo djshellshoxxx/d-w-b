@@ -9,7 +9,7 @@
 // With no data the unit says so; no activity is ever invented. `viewModel` is pure and unit-tested. MIT licence.
 import { getKind } from '../core/device-kinds.js';
 import { h, knob, led, lcd } from '../ui/kit.js';
-import { EM_DASH, buildFront, fillSpacer, registerControls, makeKnob, mountScreen, actionKey, readLive, ensureStyles, decorateKnob, marksFor } from './c2-common.js';
+import { EM_DASH, buildFront, fillSpacer, registerControls, makeKnob, mountScreen, readLive, ensureStyles, decorateKnob, marksFor } from './c2-common.js';
 
 /** Actions the plugin host fronts can emit (the PluginController handles all of them). */
 export const HOST_ACTIONS = Object.freeze([
@@ -34,6 +34,7 @@ const HOST_CSS = `
 .c2-host__sub { margin: 0; font: 700 12px/1.3 var(--font); letter-spacing: .1em; text-transform: uppercase; color: var(--scr-dim); }
 .c2-host__body { margin: 0; font: 500 14px/1.45 var(--font); color: var(--scr-text); max-width: 60ch; }
 .c2-host__meta { margin: 0; font: 600 12px/1.4 var(--mono); color: var(--scr-dim); }
+.c2-host__acts[hidden], .c2-host__acts > [hidden] { display: none; }
 .c2-host__acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
 .c2-host__acts button { font: 800 12px/1 var(--font); letter-spacing: .1em; text-transform: uppercase; color: var(--scr-ink); background: transparent; border: 1px solid var(--scr-ink); border-radius: 3px; padding: 8px 12px; cursor: pointer; min-height: 32px; }
 .c2-host__acts button:hover { background: rgba(255,255,255,.08); }
@@ -41,21 +42,32 @@ const HOST_CSS = `
 .c2-host__mount { position: absolute; inset: 0; overflow: auto; background: #000; }
 .c2-editor { position: relative; width: 100%; height: 100%; min-height: 100%; }
 .c2-host:fullscreen { width: 100vw; height: 100vh; }
-.c2-side { display: flex; flex-direction: column; gap: calc(2.2 * var(--mm)); min-width: 0; width: calc(90 * var(--mm)); max-width: 100%; }
-.c2-box { display: flex; flex-direction: column; gap: calc(1.4 * var(--mm)); padding: calc(1.6 * var(--mm)) calc(2 * var(--mm)); border: 1px solid rgba(var(--ink-rgb), .28); border-radius: calc(1 * var(--mm)); background: rgba(0,0,0,.16); }
-.c2-box > .c2-title { margin-bottom: 0; }
-.c2-row { display: flex; align-items: flex-end; justify-content: space-between; gap: calc(1.6 * var(--mm)); flex-wrap: wrap; }
-.c2-select, .c2-url { box-sizing: border-box; width: 100%; min-height: 26px; padding: 3px 6px; font: 700 max(10px, calc(2.8 * var(--mm)))/1.2 var(--font); color: #e9f3ff; background: #0b0d10; border: 1px solid rgba(255,255,255,.35); border-radius: 3px; letter-spacing: .03em; }
+.c2-side { display: flex; flex-direction: column; gap: calc(2 * var(--mm)); min-width: 0; width: calc(90 * var(--mm)); max-width: 100%; }
+.c2-box { position: relative; display: flex; flex-direction: column; gap: calc(1.2 * var(--mm)); padding: calc(1.4 * var(--mm)) calc(1.8 * var(--mm)) calc(1.8 * var(--mm)); border: 1px solid rgba(var(--ink-rgb), .3); border-radius: calc(1 * var(--mm)); background: rgba(0,0,0,.18); }
+.c2-box > .c2-title { margin: 0; }
+.c2-row { display: flex; align-items: stretch; gap: calc(1.2 * var(--mm)); min-width: 0; }
+.c2-row > .dwb-lcd { flex: 0 0 auto; }
+.c2-enc__slot .dwb-legend { font-size: max(8px, calc(2.1 * var(--mm))); letter-spacing: 0; }
+.c2-select, .c2-url { box-sizing: border-box; flex: 1.8 1 0; min-width: 0; min-height: max(24px, calc(6.4 * var(--mm))); padding: 2px 4px; font: 700 max(10px, calc(2.6 * var(--mm)))/1.2 var(--font); color: #e9f3ff; background: #0b0d10; border: 1px solid rgba(255,255,255,.35); border-radius: 3px; letter-spacing: .03em; text-overflow: ellipsis; }
 .c2-select:focus-visible, .c2-url:focus-visible { outline: 2px solid var(--select); outline-offset: 1px; }
+.c2-url[aria-invalid="true"] { border-color: #ff6a5c; box-shadow: 0 0 0 1px #ff6a5c; }
 .c2-select:disabled { opacity: .55; }
-.c2-enc { display: flex; align-items: flex-end; justify-content: space-between; gap: calc(1 * var(--mm)); }
-.c2-enc__slot { display: flex; flex-direction: column; align-items: center; gap: calc(1 * var(--mm)); width: calc(15 * var(--mm)); min-width: 30px; }
-.c2-enc__ph { width: calc(9 * var(--mm)); min-width: 18px; aspect-ratio: 1; border-radius: 50%; border: 1px dashed rgba(var(--ink-rgb), .4); }
-.c2-enc__name { font: 800 max(8px, calc(2.2 * var(--mm)))/1 var(--font); letter-spacing: .08em; text-transform: uppercase; color: var(--legend, var(--ink)); opacity: .9; max-width: 100%; overflow: hidden; text-overflow: clip; white-space: nowrap; }
+.c2-key { box-sizing: border-box; flex: 1 1 0; min-width: 0; min-height: max(24px, calc(6.4 * var(--mm))); padding: 0 calc(1.4 * var(--mm)); font: 800 max(9px, calc(2.3 * var(--mm)))/1 var(--font); letter-spacing: .06em; text-transform: uppercase; color: #eef1f4; background: linear-gradient(#656a72, #3b3f45); border: 1px solid #14161a; border-radius: calc(1 * var(--mm)); box-shadow: inset 0 1px 0 rgba(255,255,255,.28), 0 1px 0 rgba(0,0,0,.55); cursor: pointer; white-space: nowrap; overflow: hidden; }
+.c2-key--fit { flex: 0 0 auto; padding: 0 calc(2 * var(--mm)); }
+.c2-key:hover { background: linear-gradient(#70757d, #42464d); }
+.c2-key:active { transform: translateY(1px); box-shadow: inset 0 1px 3px rgba(0,0,0,.65); }
+.c2-key[aria-disabled="true"] { opacity: .42; cursor: not-allowed; transform: none; }
+.c2-key[aria-pressed="true"] { background: linear-gradient(#2b2f34, #464b52); box-shadow: inset 0 1px 3px rgba(0,0,0,.7); color: var(--accent, #ffd24a); }
+.c2-key:focus-visible { outline: 2px solid var(--select); outline-offset: 1px; }
+.c2-enc { display: flex; align-items: flex-end; justify-content: space-between; gap: calc(.6 * var(--mm)); }
+.c2-enc__slot { display: flex; flex-direction: column; align-items: center; flex: 1 1 0; min-width: 0; }
+.c2-enc__ph { width: calc(9 * var(--mm)); min-width: 16px; aspect-ratio: 1; border-radius: 50%; border: 1px dashed rgba(var(--ink-rgb), .4); margin: calc(1.2 * var(--mm)) 0; }
+.c2-enc__name { font: 800 max(8px, calc(2.2 * var(--mm)))/1 var(--font); letter-spacing: .06em; text-transform: uppercase; color: var(--legend, var(--ink)); opacity: .55; }
 .c2-state { display: flex; flex-direction: column; gap: calc(1.4 * var(--mm)); }
 .c2-state > span { display: flex; align-items: center; gap: calc(1.6 * var(--mm)); }
 .c2-state i { font: normal 800 max(8px, calc(2.3 * var(--mm)))/1.15 var(--font); letter-spacing: .08em; text-transform: uppercase; color: var(--legend, var(--ink)); }
-.c2-state em { display: block; font: normal 700 max(8px, calc(2 * var(--mm)))/1.1 var(--font); letter-spacing: .06em; text-transform: uppercase; opacity: .7; font-style: normal; }
+.c2-left { align-items: flex-start; gap: calc(3 * var(--mm)); }
+.c2-trim { display: flex; justify-content: center; width: 100%; padding-top: calc(4 * var(--mm)); }
 .c2-file { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 `;
 
@@ -123,7 +135,7 @@ export function viewModel(status, device, o = {}) {
       const meta = [`${st?.params?.length ?? 0} parameters`, typeof st?.latencySamples === 'number' ? `latency ${st.latencySamples} samples` : '', typeof st?.stateBytes === 'number' ? `stored state ${st.stateBytes} bytes` : ''].filter(Boolean).join(' · ');
       story = {
         ...base, mode: editorVisible ? 'editor' : 'running', title: bits[0], sub: bits[1],
-        body: editor === 'error' ? (st?.editorNote || 'The editor failed to open.') : editor === 'opening' ? 'Opening the editor…' : (st?.editorNote || (st?.hasGui === false ? 'This plugin has no editor of its own; Open shows generated parameter controls.' : 'The editor is closed. The plugin keeps processing audio. Press Open editor to show it here.')),
+        body: editor === 'error' ? (st?.editorNote || 'The editor failed to open.') : editor === 'opening' ? 'Opening the editor…' : editor === 'open' ? 'The editor is open.' : editor === 'params' ? 'Showing generated parameter controls: this plugin has no editor of its own.' : (st?.editorNote || (st?.hasGui === false ? 'This plugin has no editor of its own; Open shows generated parameter controls.' : 'The editor is closed. The plugin keeps processing audio. Press Open editor to show it here.')),
         meta
       };
       break;
@@ -149,8 +161,8 @@ export function viewModel(status, device, o = {}) {
       load: st?.busy !== true, params: loaded
     },
     lcd: [
-      (name || (hasPlugin ? 'PLUGIN' : 'NO PLUGIN')).toUpperCase().replace(/[^\x20-\x7e]/g, '?').slice(0, 16).padEnd(16),
-      (o.presetName || st?.presetName ? String(o.presetName || st.presetName) : typeof bytes === 'number' ? `STATE ${bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`}` : '----').toUpperCase().replace(/[^\x20-\x7e]/g, '?').slice(0, 16).padEnd(16)
+      (name || (hasPlugin ? 'PLUGIN' : 'NO PLUGIN')).toUpperCase().replace(/[^\x20-\x7e]/g, '?').slice(0, 12).padEnd(12),
+      (o.presetName || st?.presetName ? String(o.presetName || st.presetName) : typeof bytes === 'number' ? `STATE ${bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`}` : '----').toUpperCase().replace(/[^\x20-\x7e]/g, '?').slice(0, 12).padEnd(12)
     ]
   };
 }
@@ -158,11 +170,11 @@ export function viewModel(status, device, o = {}) {
 /**
  * The first four plugin parameters as encoder definitions (ranges from the plugin, never invented).
  * @param {Array<{id:string,name:string,value:number|null,min:number,max:number,def:number,unit:string}>|undefined} params
- * @returns {Array<{id:string,label:string,min:number,max:number,step:number,initial:number,unit:string,value:number}>}
+ * @returns {Array<{id:string,name:string,label:string,min:number,max:number,step:number,initial:number,unit:string,value:number}>}
  */
 export function encoderDefs(params) {
   return (Array.isArray(params) ? params : []).slice(0, 4).filter(p => typeof p?.id === 'string' && p.max > p.min).map(p => ({
-    id: p.id, label: String(p.name || p.id).slice(0, 10), min: p.min, max: p.max, step: Math.max((p.max - p.min) / 200, 1e-6),
+    id: p.id, name: String(p.name || p.id).slice(0, 32), label: String(p.name || p.id).slice(0, 5), min: p.min, max: p.max, step: Math.max((p.max - p.min) / 200, 1e-6),
     initial: Math.min(p.max, Math.max(p.min, Number.isFinite(p.def) ? p.def : p.min)), unit: p.unit || '', value: Math.min(p.max, Math.max(p.min, Number.isFinite(p.value) ? p.value : Number.isFinite(p.def) ? p.def : p.min))
   }));
 }
@@ -198,8 +210,8 @@ export function hostSpec(device, cfg) {
   return {
     units: 5, name: device.name ?? kdef?.name ?? cfg.badge, model: cfg.model, theme: { finish: 'black', accent: cfg.accent, legend: cfg.legend },
     sections: [
-      { items: [{ type: 'spacer', id: 'status', w: 30, h: 70 }, { type: 'jack', param: 'midi-in', portType: 'midi', dir: 'in', label: 'MIDI in' }] },
-      { grow: 6, items: [{ type: 'screen', id: 'host', w: 225, h: 190, kind: 'crt', tint: 'dark', label: `${cfg.badge} plugin screen` }] },
+      { align: 'center', items: [{ type: 'spacer', id: 'status', w: 34, h: 70 }, { type: 'jack', param: 'midi-in', portType: 'midi', dir: 'in', label: 'MIDI in' }] },
+      { grow: 6, items: [{ type: 'screen', id: 'host', w: 220, h: 190, kind: 'crt', tint: 'dark', label: `${cfg.badge} plugin screen` }] },
       { items: [{ type: 'spacer', id: 'side', w: 90, h: 100 }] }
     ]
   };
@@ -265,57 +277,81 @@ export function buildHostFront(ctx, cfg) {
   retryBtn.addEventListener('click', () => fire('plugin-retry'));
   removeBtn.addEventListener('click', () => fire('plugin-unload'));
 
-  // ---- status area (separate from bypass)
+  // ---- keys: native buttons dressed as rubber keys (readable text at any unit scale, real focus, Enter / Space)
+  const keys = [];
+  /**
+   * @param {string} label printed legend
+   * @param {()=>void} onPress
+   * @param {string} title
+   * @returns {{el:HTMLButtonElement,setDisabled:(on:boolean,why?:string)=>void}}
+   */
+  function key(label, onPress, title) {
+    const b = h('button', { type: 'button', class: 'c2-key', title, text: label });
+    let disabled = false;
+    b.addEventListener('click', () => { if (!disabled) onPress(); });
+    const api = {
+      el: b,
+      setDisabled(on, why) { disabled = on === true; if (disabled) { b.setAttribute('aria-disabled', 'true'); if (why) b.title = why; } else { b.removeAttribute('aria-disabled'); b.title = title; } }
+    };
+    keys.push(api);
+    return api;
+  }
+
+  // ---- status area (separate from bypass) and the real output trim
   const lampNodes = {};
   const stateBox = h('div', { class: 'c2-state', role: 'group', 'aria-label': 'Host status' });
-  for (const key of ['plugin', 'engine', 'bypass']) {
+  for (const name of ['plugin', 'engine', 'bypass']) {
     const l = led({ color: 'green', size: 2.8, on: false });
     const text = h('i', { text: EM_DASH });
-    lampNodes[key] = { l, text };
+    lampNodes[name] = { l, text };
     stateBox.append(h('span', {}, l.el, text));
   }
-  fillSpacer(el, 'status', h('div', { class: 'c2-stack' }, h('span', { class: 'c2-title', 'aria-hidden': 'true', text: 'STATUS' }), stateBox,
-    h('span', { class: 'c2-badge', 'aria-hidden': 'true', text: cfg.badge })));
-
-  // ---- loader
-  const select = h('select', { class: 'c2-select', 'aria-label': 'Bundled plugin to load' }, h('option', { value: '', text: 'Choose a plugin…' }));
-  const urlInput = h('input', { class: 'c2-url', type: 'url', inputmode: 'url', autocomplete: 'off', spellcheck: 'false', maxlength: String(MAX_URL), placeholder: 'https://…', 'aria-label': 'Plugin URL' });
-  const fileInput = h('input', { class: 'c2-file', type: 'file', accept: cfg.fileAccept, tabindex: '-1', 'aria-hidden': 'true' });
-  fileInput.addEventListener('change', () => { const f = fileInput.files?.[0]; if (f) fire('plugin-load-file', { file: f }); fileInput.value = ''; });
-  const loadKey = actionKey(fire, 'plugin-load', { label: 'Load', key: 'grey', legend: 'cap', w: 13, h: 7, payload: () => ({ pluginId: select.value }), title: 'Load the chosen bundled plugin' });
-  const unloadKey = actionKey(fire, 'plugin-unload', { label: 'Unload', key: 'grey', legend: 'cap', w: 15, h: 7, title: 'Remove the plugin from this unit' });
-  const fileKey = actionKey(() => fileInput.click(), 'local-file', { label: cfg.fileLabel, key: 'grey', legend: 'cap', w: 22, h: 7, title: `Load a plugin from a file on this computer (${cfg.fileAccept})` });
-  const urlKey = actionKey(() => { const u = cleanUrl(urlInput.value); if (u) fire('plugin-load-url', { url: u }); else urlInput.setAttribute('aria-invalid', 'true'); }, 'local-url', { label: 'Load URL', key: 'grey', legend: 'cap', w: 18, h: 7, title: 'Load a plugin from the URL above' });
-  urlInput.addEventListener('input', () => urlInput.removeAttribute('aria-invalid'));
-  urlInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); const u = cleanUrl(urlInput.value); if (u) fire('plugin-load-url', { url: u }); else urlInput.setAttribute('aria-invalid', 'true'); } });
-  select.addEventListener('keydown', e => { if (e.key === 'Enter' && select.value) { e.preventDefault(); fire('plugin-load', { pluginId: select.value }); } });
-  const loaderBox = h('div', { class: 'c2-box' }, h('span', { class: 'c2-title', 'aria-hidden': 'true', text: 'PLUGIN' }), select,
-    h('div', { class: 'c2-row' }, loadKey.el, unloadKey.el), urlInput, h('div', { class: 'c2-row' }, fileKey.el, urlKey.el), fileInput);
-
-  // ---- preset / state
-  const display = lcd({ cols: 16, rows: 2, tint: 'amber', label: 'Plugin and preset', text: 'NO PLUGIN       \n----            ' });
-  const storeKey = actionKey(fire, 'plugin-save', { label: 'Store', key: 'grey', legend: 'cap', w: 14, h: 7, title: 'Store the plugin state in the rack so it is restored with the project' });
-  const presetBox = h('div', { class: 'c2-box' }, h('span', { class: 'c2-title', 'aria-hidden': 'true', text: 'PRESET / STATE' }), h('div', { class: 'c2-row' }, display.el, storeKey.el));
-
-  // ---- editor controls
-  const openKey = actionKey(fire, 'plugin-open', { label: 'Open editor', key: 'grey', legend: 'cap', w: 22, h: 7, title: 'Show the plugin editor on the screen' });
-  const closeKey = actionKey(fire, 'plugin-close', { label: 'Close editor', key: 'grey', legend: 'cap', w: 22, h: 7, title: 'Hide the editor; the plugin keeps processing and its state is stored' });
-  const expandKey = actionKey(() => { const doc = el.ownerDocument; if (doc.fullscreenElement === root) doc.exitFullscreen?.(); else root.requestFullscreen?.(); }, 'local-expand', { label: 'Expand', key: 'grey', legend: 'cap', w: 16, h: 7, title: 'Show the screen full size (Escape returns)' });
-  if (typeof root.requestFullscreen !== 'function') expandKey.setDisabled(true, 'Full screen is not available in this browser');
-  const collapseKey = actionKey(() => ctx.dispatch?.({ type: 'collapse', id: device.id, value: true }), 'local-collapse', { label: 'Collapse', key: 'grey', legend: 'cap', w: 18, h: 7, title: 'Collapse this unit to a one-unit strip (the plugin keeps running)' });
-  let plain = false;
-  const plainKey = actionKey(() => { plain = !plain; scr.setPlain(plain); plainKey.control.setAttribute('aria-pressed', String(plain)); }, 'local-plain', { label: 'Plain', key: 'grey', legend: 'cap', w: 14, h: 7, title: 'Plain, crisp screen: no glass, scanlines or glow' });
-  plainKey.control.setAttribute('aria-pressed', 'false');
-  const editorBox = h('div', { class: 'c2-box' }, h('span', { class: 'c2-title', 'aria-hidden': 'true', text: 'EDITOR' }),
-    h('div', { class: 'c2-row' }, openKey.el, closeKey.el), h('div', { class: 'c2-row' }, expandKey.el, collapseKey.el, plainKey.el));
-
-  // ---- encoders (the plugin's own parameters) and the real output trim
-  const encRow = h('div', { class: 'c2-enc' });
   const trim = makeKnob(cfg.kind, 'gain', device, { label: 'Trim', size: 11, cap: 'silver' });
   decorateKnob(trim, { marks: marksFor(cfg.kind, 'gain', [[-24, '-24'], [0, '0'], [12, '+12']]).map(m => ({ ...m, radius: 1.1 })) });
   registerControls(el, [trim]);
-  const encBox = h('div', { class: 'c2-box' }, h('span', { class: 'c2-title', 'aria-hidden': 'true', text: 'ENCODERS / OUTPUT' }), h('div', { class: 'c2-row' }, encRow, trim.el));
+  fillSpacer(el, 'status', h('div', { class: 'c2-stack c2-left' }, h('span', { class: 'c2-title', 'aria-hidden': 'true', text: 'STATUS' }), stateBox,
+    h('span', { class: 'c2-badge', 'aria-hidden': 'true', text: cfg.badge }), h('div', { class: 'c2-trim' }, trim.el)));
+
+  // ---- loader
+  const select = h('select', { class: 'c2-select', 'aria-label': 'Bundled plugin to load' }, h('option', { value: '', text: 'Choose…' }));
+  const urlInput = h('input', { class: 'c2-url', type: 'url', inputmode: 'url', autocomplete: 'off', spellcheck: 'false', maxlength: String(MAX_URL), placeholder: 'https://…', 'aria-label': 'Plugin URL' });
+  const fileInput = h('input', { class: 'c2-file', type: 'file', accept: cfg.fileAccept, tabindex: '-1', 'aria-hidden': 'true' });
+  fileInput.addEventListener('change', () => { const f = fileInput.files?.[0]; if (f) fire('plugin-load-file', { file: f }); fileInput.value = ''; });
+  const loadBundled = () => { if (select.value) fire('plugin-load', { pluginId: select.value }); };
+  const loadUrl = () => { const u = cleanUrl(urlInput.value); if (u) { urlInput.removeAttribute('aria-invalid'); fire('plugin-load-url', { url: u }); } else urlInput.setAttribute('aria-invalid', 'true'); };
+  const loadKey = key('Load', loadBundled, 'Load the chosen bundled plugin');
+  const goKey = key('Go', loadUrl, 'Load a plugin from the URL typed on the left');
+  const fileKey = key('File…', () => fileInput.click(), `Load a plugin from a file on this computer (${cfg.fileAccept})`);
+  const unloadKey = key('Unload', () => fire('plugin-unload'), 'Remove the plugin from this unit');
+  urlInput.addEventListener('input', () => urlInput.removeAttribute('aria-invalid'));
+  urlInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); loadUrl(); } });
+  select.addEventListener('keydown', e => { if (e.key === 'Enter' && select.value) { e.preventDefault(); loadBundled(); } });
+  const loaderBox = h('div', { class: 'c2-box', role: 'group', 'aria-label': 'Plugin loader' }, h('span', { class: 'c2-title', 'aria-hidden': 'true', text: 'PLUGIN' }),
+    h('div', { class: 'c2-row' }, select, loadKey.el), h('div', { class: 'c2-row' }, urlInput, goKey.el), h('div', { class: 'c2-row' }, fileKey.el, unloadKey.el), fileInput);
+
+  // ---- preset / state
+  const display = lcd({ cols: 12, rows: 2, tint: 'amber', label: 'Plugin and preset', text: 'NO PLUGIN   \n----        ' });
+  const storeKey = key('Store', () => fire('plugin-save'), 'Store the plugin state in the rack so it is restored with the project');
+  storeKey.el.classList.add('c2-key--fit');
+  const presetBox = h('div', { class: 'c2-box', role: 'group', 'aria-label': 'Preset and state' }, h('span', { class: 'c2-title', 'aria-hidden': 'true', text: 'PRESET / STATE' }), h('div', { class: 'c2-row' }, display.el, storeKey.el));
+
+  // ---- editor controls
+  const openKey = key('Open', () => fire('plugin-open'), 'Open the plugin editor on the screen');
+  const closeKey = key('Close', () => fire('plugin-close'), 'Close the editor; the plugin keeps processing and its state is stored');
+  const expandKey = key('Full', () => { const doc = el.ownerDocument; if (doc.fullscreenElement === root) doc.exitFullscreen?.(); else root.requestFullscreen?.(); }, 'Full: show the screen full size (Escape returns)');
+  if (typeof root.requestFullscreen !== 'function') expandKey.setDisabled(true, 'Full screen is not available in this browser');
+  const collapseKey = key('Fold', () => ctx.dispatch?.({ type: 'collapse', id: device.id, value: true }), 'Fold: collapse this unit to a one-unit strip (the plugin keeps running)');
+  let plain = false;
+  const plainKey = key('Plain', () => { plain = !plain; scr.setPlain(plain); plainKey.el.setAttribute('aria-pressed', String(plain)); }, 'Plain: crisp screen without glass, scanlines or glow');
+  plainKey.el.setAttribute('aria-pressed', 'false');
+  const editorBox = h('div', { class: 'c2-box', role: 'group', 'aria-label': 'Editor controls' }, h('span', { class: 'c2-title', 'aria-hidden': 'true', text: 'EDITOR' }),
+    h('div', { class: 'c2-row' }, openKey.el, closeKey.el), h('div', { class: 'c2-row' }, expandKey.el, collapseKey.el, plainKey.el));
+
+  // ---- encoders: the loaded plugin's own first four parameters
+  const encRow = h('div', { class: 'c2-enc' });
+  const encBox = h('div', { class: 'c2-box', role: 'group', 'aria-label': 'Plugin encoders' }, h('span', { class: 'c2-title', 'aria-hidden': 'true', text: 'ENCODERS' }), encRow);
   let encoders = [];
+  encoders.signature = '';
   function buildEncoders(defs) {
     for (const e of encoders) e.knob.destroy?.();
     encoders = [];
@@ -323,11 +359,11 @@ export function buildHostFront(ctx, cfg) {
     for (let i = 0; i < 4; i++) {
       const d = defs[i];
       if (!d) { encRow.append(h('span', { class: 'c2-enc__slot', 'aria-hidden': 'true' }, h('span', { class: 'c2-enc__ph' }), h('span', { class: 'c2-enc__name', text: `E${i + 1}` }))); continue; }
-      const k = knob({ label: d.label, size: 11, style: 'encoder', cap: 'silver', min: d.min, max: d.max, step: d.step, initial: d.initial, unit: d.unit, value: d.value });
-      k.control.setAttribute('aria-label', `${d.label}, encoder ${i + 1}`);
+      const k = knob({ size: 11, style: 'encoder', cap: 'silver', min: d.min, max: d.max, step: d.step, initial: d.initial, unit: d.unit, value: d.value, label: d.label });
+      k.control.setAttribute('aria-label', `${d.name}, encoder ${i + 1}`);
       k.control.addEventListener('input', ev => { ev.stopPropagation(); fire('plugin-param', { id: d.id, value: ev.detail.value }); });
       encoders.push({ id: d.id, knob: k });
-      encRow.append(h('span', { class: 'c2-enc__slot' }, k.el));
+      encRow.append(h('span', { class: 'c2-enc__slot', title: d.name }, k.el));
     }
   }
   buildEncoders([]);
@@ -352,7 +388,7 @@ export function buildHostFront(ctx, cfg) {
     setCatalogue(list) {
       catalogue = Array.isArray(list) ? list.slice(0, 64) : [];
       const keep = select.value;
-      select.replaceChildren(h('option', { value: '', text: 'Choose a plugin…' }), ...catalogue.map(p => h('option', { value: p.id, text: `${p.name}${p.vendor ? ` (${p.vendor})` : ''}`.slice(0, 60) })));
+      select.replaceChildren(h('option', { value: '', text: 'Choose…' }), ...catalogue.map(p => h('option', { value: p.id, text: `${p.name}${p.vendor ? ` (${p.vendor})` : ''}`.slice(0, 60) })));
       if (catalogue.some(p => p.id === keep)) select.value = keep;
       select.disabled = catalogue.length === 0;
       select.title = catalogue.length === 0 ? 'No bundled plugins are available in this build' : '';
@@ -398,6 +434,8 @@ export function buildHostFront(ctx, cfg) {
     unloadKey.setDisabled(!vm.can.unload, 'No plugin is loaded');
     storeKey.setDisabled(!vm.can.save, 'Close the editor and load a plugin to store its state');
     loadKey.setDisabled(!vm.can.load, 'A plugin is loading');
+    goKey.setDisabled(!vm.can.load, 'A plugin is loading');
+    fileKey.setDisabled(!vm.can.load, 'A plugin is loading');
     display.set(vm.lcd.join('\n'));
     const wantSig = encoderSignature(encs);
     if (wantSig !== encoders.signature) { buildEncoders(encs); encoders.signature = wantSig; }
@@ -412,7 +450,6 @@ export function buildHostFront(ctx, cfg) {
   el.dwb.destroy = () => {
     try { fire('plugin-detach', { view }); } catch { /* the app may already be gone */ }
     baseDestroy();
-    for (const k of [loadKey, unloadKey, fileKey, urlKey, storeKey, openKey, closeKey, expandKey, collapseKey, plainKey]) k.destroy();
     for (const e of encoders) e.knob.destroy?.();
     display.destroy?.();
   };

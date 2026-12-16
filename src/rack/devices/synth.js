@@ -92,7 +92,7 @@ export function front(ctx) {
   decorateKnob(wave, stepMarks(PRINTED), { size: 's' });
   decorateKnob(level, [{ at: 0, text: '0' }, { at: 0.5, text: '5' }, { at: 1, text: '10' }], { size: 's' });
   const field = sectionItems(el, 1);
-  field.replaceChildren(h('div', { class: 'dwb-dev-row', 'data-fit': '1', style: { gap: 'calc(.4 * var(--mm))', 'justify-content': 'center' } }, wave.el, attack.el, release.el, cutoff.el, level.el));
+  field.replaceChildren(h('div', { class: 'dwb-dev-row', 'data-fit': '1', style: { gap: 'calc(1 * var(--mm))', 'justify-content': 'center' } }, wave.el, attack.el, release.el, cutoff.el, level.el));
   subpanel(field);
 
   // --- voice status + audition

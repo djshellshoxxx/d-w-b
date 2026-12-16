@@ -249,3 +249,79 @@ body[data-tool="export"] .tool-shell .panel.export-station { flex: 1 1 auto; dis
 .export-actions { display: flex; flex-wrap: wrap; gap: 10px; padding: 10px; border: 1px solid #000; border-radius: 3px; background: var(--dwb-tool-well); box-shadow: inset 0 2px 5px rgba(0, 0, 0, .55), 0 1px 0 rgba(255, 255, 255, .1); }
 .export-actions > * { flex: 1 1 150px; }
 .export-module > [role="status"] { flex: none; }
+
+/* =====================================================================================================
+   INSTRUMENTS (IN-01): sound unit with dials + wave scope, a real piano keybed, preset bar.
+   Dials are pointer-only companions (.hw-knob, aria-hidden); the number field under each stays the control.
+   Keybed: horizontal piano when its unit is wide, vertical "rotated piano" (all 13 notes, 44px+ targets)
+   when narrow, via a container query on the keybed unit.
+   ===================================================================================================== */
+body[data-tool="instruments"] .tool-rack { display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: auto; align-content: stretch; }
+body[data-tool="instruments"] .tool-rack > * { grid-column: 1 / -1; }
+body[data-tool="instruments"] .tool-shell .panel.instrument-unit { display: flex; flex-direction: column; align-items: stretch; padding: 0; }
+.instrument-unit > fieldset { flex: 1 1 auto; display: flex; flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 14px; margin: var(--dwb-tool-pad-y) var(--dwb-tool-pad-x); }
+.instrument-keybed { container-type: inline-size; container-name: keybed; }
+@media (min-width: 1024px) {
+  body[data-tool="instruments"] .tool-rack { grid-template-columns: minmax(320px, 2fr) minmax(0, 3fr); grid-template-rows: auto minmax(0, 1fr) auto auto; }
+  body[data-tool="instruments"] .tool-rack > .instrument-sound, body[data-tool="instruments"] .tool-rack > .instrument-keybed { grid-column: auto; }
+}
+@media (max-width: 479px) {
+  .instrument-unit > fieldset { margin: 8px; padding: 10px 10px 12px; gap: 10px; }
+}
+
+/* sound unit */
+.synth-wave { flex: 1 1 auto; display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px 14px; align-items: stretch; min-height: 0; }
+.wave-scope { position: relative; min-height: 84px; border: 1px solid #000; border-radius: 3px; background: linear-gradient(180deg, #050402, var(--dwb-tool-lcd-bg)); box-shadow: inset 0 3px 8px rgba(0, 0, 0, .9), inset 0 0 0 1px rgba(255, 176, 46, .08), 0 1px 0 rgba(255, 255, 255, .16); overflow: hidden; }
+.wave-scope svg { position: absolute; inset: 8px; width: calc(100% - 16px); height: calc(100% - 16px); }
+.wave-scope .grid { fill: none; stroke: rgba(255, 176, 46, .22); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.wave-scope polyline { display: none; fill: none; stroke: var(--dwb-tool-lcd-ink); stroke-width: 2.6; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; filter: drop-shadow(0 0 3px rgba(255, 176, 46, .6)); }
+.wave-scope[data-wave="sine"] polyline[data-w="sine"], .wave-scope[data-wave="triangle"] polyline[data-w="triangle"], .wave-scope[data-wave="sawtooth"] polyline[data-w="sawtooth"], .wave-scope[data-wave="square"] polyline[data-w="square"] { display: inline; }
+.synth-knobs { flex: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; align-items: start; }
+body[data-tool="instruments"] .tool-shell .synth-knob { align-items: center; text-align: center; gap: 6px; }
+.synth-knob input[type=number] { text-align: center; padding: 6px 4px; font-size: 15px; }
+.hw-knob { --t: 0; --knob: clamp(68px, 7.5vw, 112px); position: relative; display: block; flex: none; order: -1; width: var(--knob); height: var(--knob); max-width: 100%; margin: 6px auto 2px; touch-action: none; cursor: ns-resize; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+.hw-knob svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.hw-knob .ticks { fill: none; stroke: rgba(236, 233, 224, .62); stroke-width: 2.4; stroke-dasharray: .8 9.2; stroke-dashoffset: .4; }
+.hw-knob .track { fill: none; stroke: rgba(255, 255, 255, .18); stroke-width: 4.5; stroke-linecap: round; }
+.hw-knob .arc { fill: none; stroke: var(--dwb-tool-accent); stroke-width: 5; stroke-linecap: round; stroke-dasharray: calc(var(--t) * 100) 200; filter: drop-shadow(0 0 3px rgba(255, 138, 61, .5)); }
+.hw-knob-skirt, .hw-knob-cap { position: absolute; left: 50%; top: 50%; display: block; border-radius: 50%; transform: translate(-50%, -50%); pointer-events: none; }
+.hw-knob-skirt { width: 72%; height: 72%; background: radial-gradient(circle, #0a0a0b 56%, #25272b 60%, #08080a 100%); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .28), 0 2px 4px rgba(0, 0, 0, .5); }
+.hw-knob-cap { width: 60%; height: 60%; background: radial-gradient(circle at 30% 24%, rgba(255, 255, 255, .55) 0, rgba(255, 255, 255, 0) 36%), radial-gradient(circle at 36% 30%, #54565b 0, #2a2b2f 46%, #0e0e10 100%); box-shadow: inset 0 -2px 3px rgba(0, 0, 0, .5), inset 0 1px 1px rgba(255, 255, 255, .3), 0 3px 5px rgba(0, 0, 0, .5); }
+.hw-knob-cap::after { content: ""; position: absolute; inset: 7%; border-radius: 50%; background: repeating-conic-gradient(rgba(255, 255, 255, .09) 0 2.5deg, rgba(0, 0, 0, .12) 2.5deg 5deg); -webkit-mask: radial-gradient(circle, transparent 66%, #000 68%, #000 97%, transparent 100%); mask: radial-gradient(circle, transparent 66%, #000 68%, #000 97%, transparent 100%); }
+.hw-knob-ptr { position: absolute; inset: 0; display: block; transform: rotate(calc(-135deg + var(--t) * 270deg)); }
+.hw-knob-ptr::before { content: ""; position: absolute; left: 50%; top: 9%; width: 4px; height: 34%; transform: translateX(-50%); border-radius: 99px; background: #f2efe6; box-shadow: 0 0 0 .5px rgba(0, 0, 0, .4); }
+.synth-knob:focus-within .hw-knob-cap { box-shadow: inset 0 -2px 3px rgba(0, 0, 0, .5), 0 0 0 3px var(--dwb-tool-focus), 0 3px 5px rgba(0, 0, 0, .5); }
+.instrument-sound #instrument-reset { flex: none; align-self: stretch; }
+
+/* keybed unit */
+.keybed-bar { flex: none; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 14px; }
+.keybed-bar > .field { flex: 1 1 150px; }
+.keybed-bar > .keybed-peak { flex: 2 1 200px; }
+.keybed-bar > #instrument-stop { flex: 0 1 auto; }
+.instrument-keybed fieldset > p { flex: none; margin: 0; font-size: 12px; color: var(--dwb-tool-ink-dim); }
+.piano-strip { --kh: 56px; position: relative; flex: 1 1 auto; display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); grid-template-rows: minmax(0, 1fr); min-height: clamp(190px, 18vw, 300px); padding: 8px 8px 0; border: 1px solid #000; border-radius: 3px; background: linear-gradient(180deg, #050506, #101113); box-shadow: inset 0 3px 8px rgba(0, 0, 0, .9), 0 1px 0 rgba(255, 255, 255, .14); }
+.tool-shell .piano-strip .key { position: relative; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 5px; min-width: 0; margin: 0; padding: 8px 2px 12px; border: 1px solid #000; border-top: 0; border-radius: 0 0 5px 5px; font: 800 13px/1 var(--dwb-tool-mono); letter-spacing: 0; text-transform: none; text-shadow: none; white-space: nowrap; touch-action: manipulation; }
+.tool-shell .piano-strip .key kbd { display: inline-block; min-width: 20px; padding: 2px 4px 1px; border: 1px solid currentColor; border-radius: 3px; font: 700 11px/1.2 var(--dwb-tool-mono); text-align: center; background: transparent; color: inherit; box-shadow: none; opacity: .85; }
+.tool-shell .piano-strip .key.key-white { color: #16181b; background: linear-gradient(180deg, #d9d7cd, #fbfaf6 34%, #e6e4da 92%, #bdbbb0); box-shadow: inset 0 -5px 0 rgba(0, 0, 0, .1), inset 1px 0 0 rgba(255, 255, 255, .8), 0 2px 3px rgba(0, 0, 0, .55); }
+.tool-shell .piano-strip .key.key-white:hover:not(:disabled) { color: #16181b; background: linear-gradient(180deg, #e6e4da, #fff 34%, #efede4 92%, #cbc9be); }
+.tool-shell .piano-strip .key.key-white:is(:active, .is-playing):not(:disabled) { color: #1b1203; background: linear-gradient(180deg, #ffd27a, #ffe9b8 40%, #ffc255); box-shadow: inset 0 -8px 14px rgba(213, 138, 12, .55), 0 0 12px rgba(255, 176, 46, .45); transform: translateY(2px); }
+.tool-shell .piano-strip .key.key-black { position: absolute; z-index: 2; top: 8px; left: calc(8px + var(--b) * (100% - 16px) / 8 - max(44px, 7.4%) / 2); width: max(44px, 7.4%); height: calc((100% - 8px) * .62); color: #e8e6df; background: linear-gradient(180deg, #2f3034, #0c0c0e 82%, #2a2b2f); border-radius: 0 0 4px 4px; box-shadow: inset 0 -6px 0 rgba(255, 255, 255, .07), inset 1px 0 0 rgba(255, 255, 255, .12), 0 4px 6px rgba(0, 0, 0, .7); }
+.tool-shell .piano-strip .key.key-black:hover:not(:disabled) { color: #fff; background: linear-gradient(180deg, #3b3c41, #151518 82%, #34353a); }
+.tool-shell .piano-strip .key.key-black:is(:active, .is-playing):not(:disabled) { color: #1b1203; background: linear-gradient(180deg, #ffc255, #d58a0c); box-shadow: 0 0 12px rgba(255, 176, 46, .55); transform: translateY(2px); }
+.tool-shell .piano-strip .key:focus-visible { z-index: 3; }
+.key-w1 { grid-column: 1; } .key-w2 { grid-column: 2; } .key-w3 { grid-column: 3; } .key-w4 { grid-column: 4; } .key-w5 { grid-column: 5; } .key-w6 { grid-column: 6; } .key-w7 { grid-column: 7; } .key-w8 { grid-column: 8; }
+.key-b1 { --b: 1; } .key-b2 { --b: 2; } .key-b4 { --b: 4; } .key-b5 { --b: 5; } .key-b6 { --b: 6; }
+@container keybed (max-width: 719px) {
+  .piano-strip { flex: none; grid-template-columns: minmax(0, 1fr); grid-template-rows: repeat(8, var(--kh)); min-height: 0; padding: 8px 0 8px 8px; }
+  .tool-shell .piano-strip .key { flex-direction: row; justify-content: space-between; padding: 0 16px; border: 1px solid #000; border-left: 0; border-radius: 0 5px 5px 0; font-size: 15px; }
+  .tool-shell .piano-strip .key.key-white { grid-column: 1; justify-content: flex-start; gap: 14px; }
+  .key-w1 { grid-row: 8; } .key-w2 { grid-row: 7; } .key-w3 { grid-row: 6; } .key-w4 { grid-row: 5; } .key-w5 { grid-row: 4; } .key-w6 { grid-row: 3; } .key-w7 { grid-row: 2; } .key-w8 { grid-row: 1; }
+  .tool-shell .piano-strip .key.key-black { left: auto; right: 0; width: 60%; height: 44px; top: calc(8px + (8 - var(--b)) * var(--kh) - 22px); padding: 0 14px; border-radius: 5px 0 0 5px; box-shadow: inset 0 -3px 0 rgba(255, 255, 255, .07), -3px 2px 6px rgba(0, 0, 0, .7); }
+  .tool-shell .piano-strip .key.key-white:is(:active, .is-playing):not(:disabled), .tool-shell .piano-strip .key.key-black:is(:active, .is-playing):not(:disabled) { transform: translateX(2px); }
+}
+
+/* preset bar */
+.instrument-presets > fieldset { flex-direction: row; flex-wrap: wrap; align-items: flex-end; }
+.instrument-presets > fieldset > .field { flex: 1 1 260px; }
+.instrument-presets > fieldset > [role="status"] { flex: 2 1 260px; align-self: stretch; display: flex; align-items: center; }
+.instrument-presets > fieldset > #instrument-save { flex: 0 1 auto; }

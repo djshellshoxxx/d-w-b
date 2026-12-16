@@ -128,7 +128,7 @@ async ({ base, mode, browserName, only, quick }) => {
 
   const run = async (id, enabled, fn) => {
     if (!want(id) || !enabled) return;
-    try { await fn(); } catch (error) { check(id, 'scenario completed without throwing', false, String(error?.stack ?? error).slice(0, 400)); }
+    try { await fn(); } catch (error) { check(id, 'scenario completed without throwing', false, `${error?.name ?? 'Error'}: ${error?.message ?? error}\n${String(error?.stack ?? '')}`.slice(0, 500)); }
   };
   const catalogue = await P.listPlugins();
   const bundled = catalogue.filter(p => p.status === 'ok');

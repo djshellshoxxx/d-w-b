@@ -61,7 +61,7 @@ export function spec(device, descriptor) {
     units: descriptor.units, name: device.name ?? descriptor.name, model: descriptor.model, deviceId: device.id,
     theme: { finish: 'black', accent: '#ffb000', legend: '#ffb000' },
     sections: [
-      { caption: 'Time', grow: 2, items: [{ type: 'screen', id: 'display', w: 106, h: 58, kind: 'vfd', tint: 'amber', label: 'Bridge display' }] },
+      { caption: 'Time', grow: 2, items: [{ type: 'screen', id: 'display', w: 98, h: 58, kind: 'vfd', tint: 'amber', label: 'Bridge display' }] },
       { caption: 'Transport', items: [{ type: 'spacer', w: 44, h: 28 }] },
       { caption: 'Tempo', items: [
         { type: 'knob', param: 'tempo', label: 'Tempo', style: 'encoder', size: 22, min: descriptor.params.tempo.min, max: descriptor.params.tempo.max, step: 1, initial: descriptor.params.tempo.initial, unit: ' BPM', value: v('tempo') }] },
@@ -125,7 +125,7 @@ export function front(ctx) {
   const sigDown = button({ action: 'time-sig-down', label: 'Time signature down', key: 'black', w: 8, h: 5.5, legend: 'cap' });
   const sigUp = button({ action: 'time-sig-up', label: 'Time signature up', key: 'black', w: 8, h: 5.5, legend: 'cap' });
   sigUp.control.querySelector('.dwb-btn__text').textContent = '+'; sigDown.control.querySelector('.dwb-btn__text').textContent = '\u2212';
-  sectionItems(el, 2).append(h('div', { class: 'dwb-dev-stack' }, h('span', { class: 'dwb-dev-engrave', 'aria-hidden': 'true', text: 'SIG' }), sigUp.el, sigDown.el));
+  sectionItems(el, 2).append(h('div', { class: 'dwb-dev-stack' }, h('span', { class: 'dwb-dev-engrave', 'aria-hidden': 'true', text: 'SIG' }), h('div', { class: 'dwb-dev-row', style: { 'flex-wrap': 'nowrap', gap: 'calc(3 * var(--mm))' } }, sigDown.el, sigUp.el)));
 
   // --- session LEDs
   const outputBox = sectionItems(el, 3);

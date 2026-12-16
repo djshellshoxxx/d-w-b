@@ -114,7 +114,7 @@ export function front(ctx) {
   const masterMeter = ladder({ segments: 16, label: 'Master level', rangeDb: 48 });
   Object.assign(masterMeter.el.style, { height: `calc(${THROW + 6} * var(--mm))`, width: 'calc(3.2 * var(--mm))' });
   const link = chip('No link data');
-  const open = button({ label: 'Open mixer', mode: 'momentary', key: 'black', w: 14, h: 5.5, legend: 'cap', title: 'Open the Mixer close-up' });
+  const open = button({ label: 'Open mixer', mode: 'momentary', key: 'black', w: 17, h: 5.5, legend: 'cap', title: 'Open the Mixer close-up' });
   keyText(open, 'OPEN');
   onInput(open, v => { if (v >= 0.5) act('open', { tool: descriptor.tool ?? 'mixer' }); });
   sectionItems(el, 1).replaceChildren(h('div', { class: 'dwb-dev-stack' },

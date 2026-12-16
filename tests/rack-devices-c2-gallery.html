@@ -2,7 +2,7 @@
 <!-- Dev-only gallery for the WS-C2 rack device fronts (not shipped; the C1 units have tests/rack-devices-gallery.html): the effects trio (EQ-3, CP-1, DL-2), WE-4,
      AR-4, EX-2, PB-48 and the two plugin hosts (HX-C, HX-W), drawn by src/rack/devices through the real RackView.
      Default = the default rack plus a patchbay with sample live data. ?demo=devices = the effects trio in one cabinet, every other unit
-     alone in its own (clean element screenshots). Flags: ?live=none (no telemetry at all: honest dark states), ?view=rear,
+     alone in its own (clean element screenshots). Flags: ?live=none (no telemetry at all: honest dark states), ?clean=1 (no floating dock), ?view=rear,
      ?plain=1, ?contrast=high, ?motion=reduce, ?host=failed|loading|ready|unsupported|suspended|empty (fake plugin
      host statuses). Harness: window.__rack, __dispatches, __actions, __chassisActions, __controller. MIT licence. -->
 <html lang="en">
@@ -26,6 +26,8 @@ import { PluginController } from '/src/rack/devices/plugin-controller.js';
 import { sampleLive, fakeLoader } from '/tests/rack-devices-c2-fakes.js';
 
 const q = new URLSearchParams(location.search);
+// ?clean=1 hides the rack's floating dock (clean element screenshots)
+if (q.get('clean') === '1') document.head.append(Object.assign(document.createElement('style'), { textContent: '.dwb-dock{display:none!important}' }));
 const root = document.getElementById('root');
 
 function buildState() {
@@ -51,6 +53,11 @@ const dispatches = (window.__dispatches = []);
 const actions = (window.__actions = []);
 const chassisActions = (window.__chassisActions = []);
 let view = null;
+// the app contract for cable-driven fronts: after every state change call `panel.dwb.state(state)` (patchbay LEDs)
+const push = () => {
+  view.update(history.state, live);
+  for (const p of root.querySelectorAll('.dwb-panel')) p.dwb?.state?.(history.state);
+};
 const live = q.get('live') === 'none' ? { meters: {}, status: {}, telemetry: {} } : sampleLive(history.state, { host: q.get('host') });
 
 // Plugin hosts: the real PluginController over a fake loader (no wasm, no network). `?delay=ms` slows loading so the
@@ -58,7 +65,7 @@ const live = q.get('live') === 'none' ? { meters: {}, status: {}, telemetry: {} 
 const controller = (window.__controller = new PluginController({
   runtime: null,
   getState: () => history.state,
-  dispatch: (cmd, meta) => { const r = history.apply(cmd, meta); view?.update(history.state, live); return r; },
+  dispatch: (cmd, meta) => { const r = history.apply(cmd, meta); if (view) push(); return r; },
   services: { confirm: async () => true },
   loader: window.__loader = fakeLoader({ delay: Number(q.get('delay')) || 40 })
 }));
@@ -69,7 +76,7 @@ const plainPayload = p => Object.fromEntries(Object.entries(p ?? {}).map(([k, v]
 await preloadFronts();
 view = new RackView(root, {
   getState: () => history.state,
-  dispatch(cmd, meta) { dispatches.push(cmd); const result = history.apply(cmd, meta); view.update(history.state, live); return result; },
+  dispatch(cmd, meta) { dispatches.push(cmd); const result = history.apply(cmd, meta); push(); return result; },
   renderFront: (device, ctx) => renderFront(device, {
     ...ctx,
     action: (name, payload) => {
@@ -82,8 +89,8 @@ view = new RackView(root, {
 });
 if (q.get('view') === 'rear') history.apply({ type: 'setView', view: 'rear' });
 controller.sync(history.state);
-view.update(history.state, live);
-window.__rack = { view, history, live, update: () => view.update(history.state, live), dispatch: cmd => { const r = history.apply(cmd); view.update(history.state, live); return r; } };
+push();
+window.__rack = { view, history, live, update: push, dispatch: cmd => { const r = history.apply(cmd); push(); return r; } };
 document.documentElement.dataset.ready = '1';
 </script>
 </body>

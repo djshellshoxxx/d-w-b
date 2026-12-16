@@ -382,7 +382,7 @@ test('host view model: every state of the PLUGIN_CRT_SPEC table has its screen, 
   assert.equal(empty.can.open, false);
   assert.equal(empty.can.unload, false);
   assert.equal(empty.can.load, true);
-  assert.match(empty.lcd[0], /^NO PLUGIN {7}$/);
+  assert.match(empty.lcd[0], /^NO PLUGIN {3}$/);
 
   const loading = vm({ state: 'loading', name: 'Reverb', format: 'WebCLAP' });
   assert.equal(loading.mode, 'loading');
@@ -441,15 +441,15 @@ test('host view model: every state of the PLUGIN_CRT_SPEC table has its screen, 
   assert.equal(vm({ state: 'empty' }, { bypassed: true }).banner, '', 'bypass notice only when a plugin runs');
 });
 
-test('host view model: no fake numbers, em dash for an unknown audio engine, LCD rows are exactly 16 printable characters', () => {
+test('host view model: no fake numbers, em dash for an unknown audio engine, LCD rows are exactly 12 printable characters', () => {
   const vm = host.viewModel({ state: 'ready', name: 'Ünïcode ☃ Name that is long long long', audio: 'unknown', params: [] }, {}, {});
   assert.equal(vm.lamps.engine.text, `Audio ${c.EM_DASH}`);
   assert.equal(vm.lamps.engine.lit, false);
-  for (const row of vm.lcd) assert.match(row, /^[\x20-\x7e]{16}$/);
+  for (const row of vm.lcd) assert.match(row, /^[\x20-\x7e]{12}$/);
   const withState = host.viewModel({ state: 'ready', stateBytes: 2048 }, {}, {});
   assert.match(withState.lcd[1], /STATE 2\.0 KB/);
   assert.match(host.viewModel({ state: 'ready', stateBytes: 12 }, {}, {}).lcd[1], /STATE 12 B/);
-  assert.match(host.viewModel({ state: 'ready' }, {}, {}).lcd[1], /^-{4} {12}$/);
+  assert.match(host.viewModel({ state: 'ready' }, {}, {}).lcd[1], /^-{4} {8}$/);
 });
 
 test('host: telemetry-only status maps the documented states honestly', () => {
@@ -480,7 +480,8 @@ test('host encoders: at most four, ranges from the plugin, stable signature', ()
   assert.equal(defs[0].initial, 0.2);
   assert.equal(defs[1].value, 0, 'missing value falls back to the plugin default, not a made-up number');
   assert.equal(defs[2].value, 1, 'clamped to the range');
-  assert.ok(defs[1].label.length <= 10);
+  assert.ok(defs[1].label.length <= 6);
+  assert.equal(defs[1].name, 'A very long parameter name');
   assert.deepEqual(host.encoderDefs(undefined), []);
   assert.deepEqual(host.encoderDefs([null, { id: 5 }]), []);
   const sig = host.encoderSignature(defs);

@@ -1,6 +1,7 @@
 // CP-1 "Press": 1U compressor front, a silver unit with black knobs modelled on the classic 1U compressors in
 // docs/HARDWARE_REFERENCE.md. Four knobs (threshold, ratio, attack, release) with printed scales, a static
-// transfer-curve screen drawn from the real parameters (hard knee, as the audio adapter builds it), a
+// transfer-curve screen drawn from the real parameters (hard knee, as the audio adapter builds it, including the
+// automatic make-up gain every Web Audio DynamicsCompressorNode applies), a
 // gain-reduction ladder and an output ladder. The gain-reduction ladder lights only from a real reading
 // (`live.telemetry[id].gainReduction`); with none it stays dark and prints an em dash. The sidechain jack is a
 // rear-panel jack that the adapter only meters: the front says so in print and there is no key / enable
@@ -39,6 +40,22 @@ export function transferDb(params, inDb) {
 }
 
 /**
+ * Automatic make-up gain (dB) of a Web Audio DynamicsCompressorNode: the node boosts its output by 0.6 times the
+ * reduction it applies to a full-scale (0 dB) input. Measured against Chromium in scripts/rack-devices-c2-qa.py.
+ * @param {{threshold?:number,ratio?:number}} params
+ * @returns {number}
+ */
+export function makeupDb(params) { return 0.6 * Math.max(0, 0 - transferDb(params, 0)); }
+
+/**
+ * Steady-state output level the node really produces for an input level: the static law plus make-up gain.
+ * @param {{threshold?:number,ratio?:number}} params
+ * @param {number} inDb
+ * @returns {number}
+ */
+export function outputDb(params, inDb) { return transferDb(params, inDb) + makeupDb(params); }
+
+/**
  * Gain reduction (dB, >= 0) the static curve applies at an input level.
  * @param {{threshold?:number,ratio?:number}} params
  * @param {number} inDb
@@ -59,8 +76,9 @@ export function peakToDb(peak) {
 const px = (db, size) => (clamp(db, CURVE_LO, CURVE_HI) - CURVE_LO) / (CURVE_HI - CURVE_LO) * size;
 
 /**
- * Transfer-curve scene (viewBox 100 x 100): dB grid, unity line, the curve, the reduction wedge between them,
- * the threshold guides and, when a real input peak is supplied, a dot on the curve at that level.
+ * Transfer-curve scene (viewBox 100 x 100): dB grid, the in = out line, the output curve (static law plus the
+ * node's automatic make-up gain), the threshold guide and, when a real input peak is supplied, a dot on the
+ * curve at that level.
  * @param {{threshold?:number,ratio?:number}} params
  * @param {{inputDb?:number|null,size?:number}} [o]
  * @returns {ReturnType<typeof scene>}
@@ -69,21 +87,20 @@ export function compressorScene(params, o = {}) {
   const S = o.size ?? 100;
   const X = db => px(db, S), Y = db => S - px(db, S);
   const t = clamp(params?.threshold ?? -18, CURVE_LO, CURVE_HI);
-  const pts = [[X(CURVE_LO), Y(CURVE_LO)], [X(t), Y(t)], [X(CURVE_HI), Y(transferDb(params, CURVE_HI))]];
+  const out = db => outputDb(params, db);
+  const pts = [[X(CURVE_LO), Y(out(CURVE_LO))], [X(t), Y(out(t))], [X(CURVE_HI), Y(out(CURVE_HI))]];
   const grid = [];
   for (let db = CURVE_LO; db <= CURVE_HI; db += 12) { grid.push([X(db), 0, X(db), S]); grid.push([0, Y(db), S, Y(db)]); }
-  const wedge = polylinePath([[X(t), Y(t)], [X(CURVE_HI), Y(CURVE_HI)], [X(CURVE_HI), Y(transferDb(params, CURVE_HI))]], true);
   const dots = [];
   const inDb = o.inputDb;
-  if (typeof inDb === 'number' && Number.isFinite(inDb)) { const x = X(inDb), y = Y(transferDb(params, inDb)); dots.push([x - 2.2, y - 2.2, 4.4, 4.4]); }
+  if (typeof inDb === 'number' && Number.isFinite(inDb)) { const x = X(inDb), y = Y(out(inDb)); dots.push([x - 2.2, y - 2.2, 4.4, 4.4]); }
   return scene(S, S, [
     { key: 'grid', cls: 'grid', d: segmentsPath(grid) },
     { key: 'unity', cls: 'faint', d: segmentsPath([[X(CURVE_LO), Y(CURVE_LO), X(CURVE_HI), Y(CURVE_HI)]]) },
-    { key: 'wedge', cls: 'area', d: wedge },
-    { key: 'guide', cls: 'faint', d: segmentsPath([[X(t), Y(t), X(t), S], [0, Y(t), X(t), Y(t)]]) },
+    { key: 'guide', cls: 'faint', d: segmentsPath([[X(t), Y(out(t)), X(t), S], [0, Y(out(t)), X(t), Y(out(t))]]) },
     { key: 'curve', cls: 'curve', d: polylinePath(pts) },
     { key: 'dot', cls: 'dot', d: rectsPath(dots) }
-  ], [], { label: `Compressor transfer curve, threshold ${signed(t, 0, ' dB')}, ratio ${fin(params?.ratio, 4)} to 1` });
+  ], [], { label: `Compressor transfer curve, threshold ${signed(t, 0, ' dB')}, ratio ${fin(params?.ratio, 4)} to 1, make-up gain ${signed(makeupDb(params), 1, ' dB')}` });
 }
 
 /**
@@ -92,7 +109,7 @@ export function compressorScene(params, o = {}) {
  * @returns {string}
  */
 export function describeCompressor(params) {
-  return `Compressor curve: threshold ${signed(params?.threshold, 0, ' dB')}, ratio ${fin(params?.ratio, 4)} to 1, attack ${fin(params?.attack, 0)} milliseconds, release ${fin(params?.release, 0)} milliseconds, hard knee. Open the effects editor`;
+  return `Compressor curve: threshold ${signed(params?.threshold, 0, ' dB')}, ratio ${fin(params?.ratio, 4)} to 1, attack ${fin(params?.attack, 0)} milliseconds, release ${fin(params?.release, 0)} milliseconds, hard knee, automatic make-up gain ${signed(makeupDb(params), 1, ' dB')}. Open the effects editor`;
 }
 
 /**
