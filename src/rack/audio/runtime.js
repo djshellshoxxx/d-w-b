@@ -152,6 +152,7 @@ export class RackRuntime {
     const model = this._model;
     this._report.unresolved = [];
     const desired = new Map();
+    const patched = new Map();
     this._midiRoutes = new Map();
     for (const cable of model.cables) {
       const from = this._endpoint(cable.from, 'out');
@@ -168,6 +169,8 @@ export class RackRuntime {
       if (from.type !== 'audio' || to.type !== 'audio') continue;
       if (!from.node || !to.node) { this._report.unresolved.push({ id: cable.id, reason: !from.node ? 'no such output jack' : 'no such input jack' }); continue; }
       desired.set(cable.id, { from: from.node, to: to.node });
+      this._patchedPorts(patched, cable.from.device).out.add(cable.from.port);
+      this._patchedPorts(patched, cable.to.device).in.add(cable.to.port);
     }
     for (const [id, edge] of [...this._edges]) {
       const want = desired.get(id);
@@ -179,21 +182,57 @@ export class RackRuntime {
       if (!this._edges.has(id)) this._edges.set(id, this._createEdge(want.from, want.to));
     }
     this._notifyMidiSources();
+    this._notifyPatched(patched);
   }
 
-  /** Per-device meters from real analyser data: { [deviceId]: {peak, rms, channels?} }. */
+  _patchedPorts(table, deviceId) {
+    if (!table.has(deviceId)) table.set(deviceId, { in: new Set(), out: new Set() });
+    return table.get(deviceId);
+  }
+
+  /** Tell adapters which of their audio jacks have a cable (only when that set changed): `adapter.setPatched({in, out})`. */
+  _notifyPatched(patched) {
+    for (const [id, entry] of this._entries) {
+      if (typeof entry.adapter.setPatched !== 'function') continue;
+      const ports = patched.get(id);
+      const ports_in = ports ? [...ports.in].sort() : [];
+      const ports_out = ports ? [...ports.out].sort() : [];
+      const key = `${ports_in.join(',')}|${ports_out.join(',')}`;
+      if (key === entry.patchKey) continue;
+      entry.patchKey = key;
+      try { entry.adapter.setPatched({ in: ports_in, out: ports_out }); } catch (error) { this._note('errors', `${id}: ${error?.message ?? error}`); }
+    }
+  }
+
+  /**
+   * Per-device meters from real analyser data: { [deviceId]: {peak, rms, channels?, ...telemetry} }. An adapter may add
+   * real numbers and short labels of its own through `readTelemetry()` (the compressor's gain reduction and sidechain state).
+   */
   readMeters() {
     const out = dict();
     for (const [id, entry] of this._entries) {
       const adapter = entry.adapter;
       const reading = adapter.meter ? readAnalyser(adapter.meter) : { peak: 0, rms: 0 };
+      const extra = this._telemetry(entry);
       if (adapter.meters instanceof Map && adapter.meters.size) {
         const channels = dict();
         for (const [name, analyser] of adapter.meters) channels[name] = readAnalyser(analyser);
-        out[id] = { ...reading, channels };
-      } else out[id] = reading;
+        out[id] = { ...reading, channels, ...extra };
+      } else out[id] = { ...reading, ...extra };
     }
     return out;
+  }
+
+  _telemetry(entry) {
+    if (typeof entry.adapter.readTelemetry !== 'function') return null;
+    try {
+      const out = {};
+      for (const [key, value] of Object.entries(entry.adapter.readTelemetry() ?? {})) {
+        if (['peak', 'rms', 'channels'].includes(key) || isForbiddenKey(key)) continue;
+        if ((typeof value === 'number' && Number.isFinite(value)) || (typeof value === 'string' && value.length <= 24)) out[key] = value;
+      }
+      return out;
+    } catch { return null; }
   }
 
   /** The live adapter instance for a device id, or null. */

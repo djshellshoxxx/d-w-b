@@ -62,6 +62,11 @@ def bridge_lamp(page, action):
     return page.locator(f'{BRIDGE_UNIT} .dwb-cell:has(> .dwb-btn[data-action="{action}"]) > .dwb-led')
 
 
+def unit_open_key(page, device):
+    """The key that opens a unit's tool: its accessible name starts with "Open" (Open, Open mixer, ...)."""
+    return page.locator(f'.dwb-unit[data-device="{device}"]').get_by_role('button', name=re.compile(r'^Open( |$)'))
+
+
 def open_rack(page, origin, path='/bridge/', session=None, owner=True):
     """Open the rack home page and wait until the app finished booting (rack loaded, ownership decided)."""
     page.goto(origin + path + (f'?session={session}' if session else ''), wait_until='domcontentloaded')
@@ -95,6 +100,124 @@ def expect_notice(page, text, timeout=SLOW):
     expect(page.locator('.dwb-tray')).to_be_visible(timeout=timeout)
     expect(page.locator('.dwb-tray__list li').filter(has_text=re.compile(re.escape(text))).first).to_be_attached(timeout=timeout)
 
+
+
+def watch_problems(page):
+    """Collect everything that must not happen while a page boots: uncaught errors, console errors, failed or
+    erroring script/style/data requests. Returns the live list."""
+    problems = []
+
+    def on_console(message):
+        if message.type == 'error':
+            problems.append(f'console error: {message.text}')
+
+    def on_failed(request):
+        if request.resource_type not in ('script', 'stylesheet', 'fetch', 'xhr'):
+            return
+        try:
+            if request.frame.is_detached:  # a close-up frame removed while still loading is not a failure
+                return
+        except Exception:  # noqa: BLE001 - the frame is already gone
+            return
+        problems.append(f'request failed: {request.url} ({request.failure})')
+
+    def on_response(response):
+        if response.status >= 400:
+            problems.append(f'HTTP {response.status}: {response.url}')
+
+    page.on('pageerror', lambda error: problems.append(f'uncaught: {error}'))
+    page.on('console', on_console)
+    page.on('requestfailed', on_failed)
+    page.on('response', on_response)
+    return problems
+
+
+def check_rack_home(browser, origin):
+    """The rack is the home page: /bridge/ and its /studio/ alias boot the same 16-unit chassis without errors,
+    the Studio dialog opens and closes, tempo and transport reach the real project and engine, and a close-up
+    opens a tool page as an embedded iframe (?embed=1)."""
+    for path in ('/bridge/', '/studio/'):
+        context = browser.new_context()
+        try:
+            page = context.new_page()
+            problems = watch_problems(page)
+            session = 'rack-home-' + path.strip('/')
+            open_rack(page, origin, path, session=session)
+            expect(page.locator('.dwb-unit')).to_have_count(RACK_UNIT_COUNT, timeout=SLOW)
+            assert page.evaluate('window.__dawRack.state.devices.length') == RACK_UNIT_COUNT
+            assert page.evaluate('window.__dawRack.owner') is True and page.evaluate('window.__dawRack.writable') is True
+
+            # Studio dialog: opens from the bar (keyboard, so focus is deterministic in every engine), shows the
+            # session facts, closes on Escape and gives focus back; the Bridge Chkpt key opens it too.
+            studio = page.locator('dialog#studio')
+            expect(studio).to_be_hidden()
+            studio_open = page.locator('#studio-open')
+            studio_open.focus()
+            studio_open.press('Enter')
+            expect(studio).to_be_visible(timeout=SLOW)
+            assert page.evaluate('window.__dawRack.studioOpen') is True
+            expect(page.locator('#owner-label')).to_have_text('Session owner', timeout=SLOW)
+            expect(page.locator('#session-id')).to_have_text(session)
+            page.keyboard.press('Escape')
+            expect(studio).to_be_hidden()
+            assert page.evaluate('window.__dawRack.studioOpen') is False
+            expect(studio_open).to_be_focused()
+            bridge_key(page, 'checkpoints').click()
+            expect(studio).to_be_visible(timeout=SLOW)
+            expect(page.locator('#latest-time')).to_be_visible()
+            page.locator('#studio-close').click()
+            expect(studio).to_be_hidden()
+
+            # Tempo is a knob on the Bridge; one arrow-key step is 2 bpm and lands in the real project.
+            tempo = page.locator(f'{BRIDGE_UNIT} [role="slider"][data-param="tempo"]')
+            before = page.evaluate('window.__dawRack.project.transport.bpm')
+            tempo.focus()
+            tempo.press('ArrowUp')
+            expect(tempo).to_have_attribute('aria-valuenow', str(before + 2), timeout=SLOW)
+            assert page.evaluate('window.__dawRack.project.transport.bpm') == before + 2
+
+            if path == '/bridge/':
+                # Transport keys drive the real engine; the lamps report what the engine really does.
+                bridge_key(page, 'play').click()
+                expect(bridge_lamp(page, 'play')).to_have_attribute('data-on', '1', timeout=SLOW)
+                assert page.evaluate('window.__dawRack.stats().playing') is True
+                bridge_key(page, 'stop').click()
+                expect(bridge_lamp(page, 'play')).to_have_attribute('data-on', '0', timeout=SLOW)
+                expect(bridge_lamp(page, 'stop')).to_have_attribute('data-on', '1', timeout=SLOW)
+                assert page.evaluate('window.__dawRack.stats().playing') is False
+
+            # Close-up: the Mixer unit opens the tool page inside the rack as an embedded iframe.
+            closeup = page.locator('.dwb-closeup')
+            expect(closeup).to_have_count(0)
+            unit_open_key(page, 'mixer').click()
+            expect(closeup).to_be_visible(timeout=SLOW)
+            frame_element = closeup.locator('iframe')
+            expect(frame_element).to_have_attribute('src', re.compile(r'^/mixer/\?(?=.*\bembed=1\b)(?=.*\bsession=' + session + r'\b)'))
+            opened = page.evaluate('window.__dawRack.closeup')
+            assert opened['open'] is True and 'embed=1' in opened['src'], opened
+            # The loading state clears when the frame's load event (all module scripts included) has fired.
+            expect(closeup.locator('.dwb-closeup__state')).to_be_hidden(timeout=SLOW)
+            embedded = page.frame_locator('.dwb-closeup iframe')
+            expect(embedded.locator('html.dwb-embed')).to_have_count(1, timeout=SLOW)
+            expect(embedded.locator('#mixer-workspace')).to_be_visible(timeout=SLOW)
+            # The embedded tool finished its own startup (local recovery read) when its project name is filled.
+            expect(embedded.locator('#project-name')).not_to_have_value('', timeout=SLOW)
+            closeup.get_by_role('button', name=re.compile(r'^Close')).click()
+            expect(closeup).to_have_count(0)
+            assert page.evaluate('window.__dawRack.closeup') == {'open': False, 'src': None}
+            unit_open_key(page, 'mixer').click()
+            expect(closeup).to_be_visible(timeout=SLOW)
+            expect(closeup.locator('.dwb-closeup__state')).to_be_hidden(timeout=SLOW)
+            expect(page.frame_locator('.dwb-closeup iframe').locator('html.dwb-embed')).to_have_count(1, timeout=SLOW)
+            expect(page.frame_locator('.dwb-closeup iframe').locator('#project-name')).not_to_have_value('', timeout=SLOW)
+            page.keyboard.press('Escape')
+            expect(closeup).to_have_count(0, timeout=SLOW)
+
+            expect(page.locator('#owner-badge')).to_have_text('Session owner')
+            assert not problems, problems
+            print(f'Rack home {path}: {RACK_UNIT_COUNT} units, no console errors, Studio dialog, tempo, transport, embedded close-up: passed', flush=True)
+        finally:
+            context.close()
 
 
 def check_attachment(browser, origin):
@@ -750,9 +873,8 @@ def check_audio_editor(browser, origin):
         page.on('pageerror', lambda error: errors.append(str(error)))
         open_rack(page, origin)
         # A modifier-click on a unit's Open key pops the standalone tool out into its named session window.
-        editor_open = page.locator('.dwb-unit[data-device="editor"] .dwb-btn[data-action="open"]')
         with page.expect_popup() as opened:
-            editor_open.click(modifiers=['Shift'])
+            unit_open_key(page, 'editor').click(modifiers=['Shift'])
         page = opened.value
         page.on('pageerror', lambda error: errors.append(str(error)))
         expect(page.locator('#editor-file')).to_be_visible()
@@ -2755,10 +2877,14 @@ def run(browser_name):
                 errors = []
                 page = context.new_page()
                 page.on('pageerror', lambda error: errors.append(str(error)))
-                page.goto(origin + '/bridge/', wait_until='domcontentloaded')
-                expect(page.locator('#owner-label')).to_have_text('Session owner', timeout=15000)
-                expect(page.locator('#module-piano-roll')).to_be_visible()
+                open_rack(page, origin)
+                open_studio(page)
+                expect(page.locator('#owner-label')).to_have_text('Session owner', timeout=SLOW)
+                close_studio(page)
+                # The piano roll module of the old page is the sequencer unit of the rack.
+                expect(page.locator('.dwb-unit[data-kind="sequencer"]')).to_be_visible()
                 print('Bridge owner and rack: passed', flush=True)
+                check_rack_home(browser, origin)
                 for route, selector in [('mixer', '#mixer-workspace'), ('piano-roll', '#piano-grid')]:
                     page.goto(origin + '/' + route + '/', wait_until='domcontentloaded')
                     expect(page.locator('#connection-state')).to_have_text('Standalone', timeout=15000)

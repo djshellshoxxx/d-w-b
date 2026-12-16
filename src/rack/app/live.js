@@ -10,6 +10,8 @@ import { featureConnection } from '../../bridge-rack.js';
 export const SEQUENCE_BEATS = 8;
 /** Number of Bridge session lamps. */
 export const SESSION_LAMPS = 12;
+/** What the compressor's sidechain jack is doing (the audio adapter's report). */
+export const SIDECHAIN_STATES = Object.freeze(['open', 'pending', 'keyed', 'unavailable']);
 /** Tool kinds that join the session as peers (SessionHost accepts exactly these). */
 export const PEER_KINDS = Object.freeze(['piano-roll', 'mixer']);
 
@@ -328,9 +330,13 @@ export function deviceTelemetry(device, input) {
     case 'contour-eq':
       put(t, 'peak', meter);
       break;
-    case 'press-compressor':
+    case 'press-compressor': {
       put(t, 'peakOut', meter);
+      const reading = meters?.[device.id];
+      put(t, 'gainReduction', num(reading?.gainReduction, 0, 60));
+      if (SIDECHAIN_STATES.includes(reading?.sidechain)) t.sidechain = reading.sidechain;
       break;
+    }
     case 'drift-delay':
       put(t, 'timeMs', num(device.params.time, 0, 20000));
       put(t, 'peakOut', meter);

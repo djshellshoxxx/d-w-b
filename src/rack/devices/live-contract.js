@@ -105,7 +105,10 @@ export const TELEMETRY = Object.freeze({
   }),
   // Kinds below belong to workstream C2; documented here so one gate serves the whole rack.
   'contour-eq': Object.freeze({ peak: N(0, 4, 'Output peak.'), peakIn: N(0, 4, 'Input peak.'), spectrum: A(128, { t: 'num', min: 0, max: 1 }, 'Real analyser bins 0..1.') }),
-  'press-compressor': Object.freeze({ gainReduction: N(0, 60, 'Gain reduction (dB, positive).'), peakIn: N(0, 4, 'Input peak.'), peakOut: N(0, 4, 'Output peak.') }),
+  'press-compressor': Object.freeze({
+    gainReduction: N(0, 60, 'Gain reduction (dB, positive), read from the compressor.'), peakIn: N(0, 4, 'Input peak.'), peakOut: N(0, 4, 'Output peak.'),
+    sidechain: E(['open', 'pending', 'keyed', 'unavailable'], 'Sidechain jack: open (no cable, self-keyed), pending (keyed processor loading), keyed (the cable keys the gain reduction), unavailable (this browser cannot run the keyed processor).')
+  }),
   'drift-delay': Object.freeze({ timeMs: N(0, 20000, 'Effective delay time (ms).'), peakIn: N(0, 4, 'Input peak.'), peakOut: N(0, 4, 'Output peak.') }),
   'audio-editor': Object.freeze({ waveform: A(1024, { t: 'arr', max: 2, item: { t: 'num', min: -1, max: 1 } }, 'min/max pairs per column.'), playhead: N(0, 1, 'Playhead fraction.'), durationSec: N(0, 359999, 'Length (s).'), name: S(48, 'Clip name.'), sampleRate: N(8000, 384000, 'Rate (Hz).'), channels: N(1, 8, 'Channels.', { int: true }), status: E(['ready', 'playing', 'stopped', 'empty', 'error'], 'Status.') }),
   arranger: Object.freeze({ clips: A(256, O({ track: N(0, 63, 'Track index', { int: true }), start: N(0, 359999, 'Start (s)'), length: N(0, 359999, 'Length (s)'), name: S(24, 'Name') }), 'Timeline clips.'), tracks: N(0, 64, 'Track count.', { int: true }), playheadSec: N(0, 359999, 'Playhead (s).'), durationSec: N(0, 359999, 'Arrangement length (s).'), status: E(['ready', 'playing', 'stopped', 'empty', 'error'], 'Status.') }),

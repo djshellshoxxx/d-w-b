@@ -3,9 +3,11 @@
 // transfer-curve screen drawn from the real parameters (hard knee, as the audio adapter builds it, including the
 // automatic make-up gain every Web Audio DynamicsCompressorNode applies), a
 // gain-reduction ladder and an output ladder. The gain-reduction ladder lights only from a real reading
-// (`live.telemetry[id].gainReduction`); with none it stays dark and prints an em dash. The sidechain jack is a
-// rear-panel jack that the adapter only meters: the front says so in print and there is no key / enable
-// switch, because the compressor is not keyed by it. The screen opens the effects tool. MIT licence.
+// (`live.telemetry[id].gainReduction`, read from the compressor node); with none it stays dark and prints an em dash.
+// The sidechain jack is on the rear panel and has no enable switch: a cable on it keys the gain reduction (the audio
+// adapter runs the keyed processor), no cable leaves the unit self-keyed. A small legend says which, from the adapter's
+// real report (`telemetry.sidechain`) or, before audio runs, from the cables; where the browser cannot key it prints
+// "SC N/A". The screen opens the effects tool. MIT licence.
 import { getKind } from '../core/device-kinds.js';
 import { polylinePath, segmentsPath, rectsPath } from './draw/scene.js';
 import {
@@ -113,6 +115,16 @@ export function describeCompressor(params) {
 }
 
 /**
+ * Is a cable plugged into the compressor's sidechain jack?
+ * @param {{cables?:Array<{to?:{device?:string,port?:string}}>}|null|undefined} state rack state
+ * @param {string} deviceId
+ * @returns {boolean}
+ */
+export function sidechainPatched(state, deviceId) {
+  return Array.isArray(state?.cables) && state.cables.some(c => c?.to?.device === deviceId && c.to.port === 'sidechain');
+}
+
+/**
  * Gain-reduction readout text: "-6.5 dB" or an em dash when there is no reading.
  * @param {number|null|undefined} reductionDb positive amount of reduction
  * @returns {string}
@@ -121,6 +133,20 @@ export function formatReduction(reductionDb) {
   if (typeof reductionDb !== 'number' || !Number.isFinite(reductionDb)) return EM_DASH;
   const a = Math.abs(reductionDb);
   return a < 0.05 ? '0.0' : `-${a.toFixed(1)}`;
+}
+
+/**
+ * Legend and description of the sidechain jack, from what is really known.
+ * @param {'open'|'pending'|'keyed'|'unavailable'|undefined} sidechain the audio adapter's report (undefined: audio not running)
+ * @param {boolean} patched a cable ends on the sidechain jack
+ * @returns {{text:string, description:string}}
+ */
+export function sidechainNote(sidechain, patched) {
+  if (sidechain === 'keyed') return { text: 'SC KEYED', description: 'The sidechain cable keys the gain reduction of this compressor.' };
+  if (sidechain === 'pending') return { text: 'SC LOADING', description: 'The sidechain cable is patched; the keyed processor is loading, the compressor keys itself until it is ready.' };
+  if (sidechain === 'unavailable') return { text: 'SC N/A', description: 'A cable is patched to the sidechain jack, but this browser cannot run the keyed processor; the compressor keys itself.' };
+  if (sidechain === undefined && patched) return { text: 'SC PATCHED', description: 'A cable is patched to the sidechain jack. It keys the compressor once audio runs.' };
+  return { text: 'SC OPEN', description: 'Nothing is patched to the sidechain jack on the rear panel: the compressor keys itself. Patch a cable there to key it from another signal.' };
 }
 
 // ------------------------------------------------------------------ panel
@@ -156,7 +182,8 @@ export function front(ctx) {
   const built = buildFront(ctx, compressorSpec(device), {
     kind: KIND, finish: 'silver', lampColor: 'green',
     onUpdate: (next, live) => { params = { ...next.params }; paint(live); },
-    onLive: live => paint(live)
+    onLive: live => paint(live),
+    onState: () => paint(built.live())
   });
   const { el } = built;
 
@@ -178,9 +205,9 @@ export function front(ctx) {
   const grVal = h('span', { class: 'c2-meter__val', text: EM_DASH });
   const grRow = h('div', { class: 'c2-meter', style: { '--lw': 22 } }, h('span', { class: 'c2-meter__name', 'aria-hidden': 'true', text: 'GR' }), gr.el, grVal);
   const outRow = meterRow('Out', { width: 22 });
-  const note = h('span', { class: 'c2-note', 'aria-hidden': 'true', text: 'SC REAR: NOT KEYED', title: 'The sidechain jack is on the rear panel. It is metered only and does not key this compressor.' });
+  const note = h('span', { class: 'c2-note', 'aria-hidden': 'true' });
   const makeup = h('span', { class: 'c2-note', 'aria-hidden': 'true', title: 'Automatic make-up gain of the Web Audio compressor: 0.6 times the reduction at full scale.' });
-  const noteSr = h('span', { class: 'c2-sr', text: 'The sidechain input is on the rear panel. It is metered only and does not key this compressor.' });
+  const noteSr = h('span', { class: 'c2-sr' });
   fillSpacer(el, 'meters', h('div', { class: 'c2-stack' }, grRow, outRow.el, makeup, note, noteSr));
 
   let lastGr = '';
@@ -194,6 +221,8 @@ export function front(ctx) {
     screenApi.draw(compressorScene(params, { inputDb: peakToDb(t?.peakIn) }));
     const mk = `MAKE-UP ${signed(makeupDb(params), 1)} DB`;
     if (makeup.textContent !== mk) makeup.textContent = mk;
+    const sc = sidechainNote(t?.sidechain, sidechainPatched(built?.state?.(), device.id));
+    if (note.textContent !== sc.text) { note.textContent = sc.text; note.title = sc.description; noteSr.textContent = sc.description; }
     const label = describeCompressor(params);
     hotspot.setAttribute('aria-label', label);
     hotspot.title = label;
