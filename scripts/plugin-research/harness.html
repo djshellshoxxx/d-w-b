@@ -93,7 +93,7 @@ window.qa = {
     const ctx = new AudioContext({ sampleRate: 48000 }), { wasm, files } = await fetchBundle(url), node = await WclapNode.create(ctx, { bytes: wasm, pluginId }); await node.ready;
     const r = { uri: await node.openWebview() }, fromUi = [], toUi = [];
     const iframe = document.createElement('iframe'); iframe.setAttribute('sandbox', 'allow-scripts'); iframe.style.cssText = 'width:640px;height:360px;border:0';
-    iframe.srcdoc = bundleToSrcdoc(files, r.uri); r.srcdocBytes = iframe.srcdoc.length;
+    iframe.srcdoc = await bundleToSrcdoc(files, r.uri); r.srcdocBytes = iframe.srcdoc.length;
     window.addEventListener('message', e => { if (e.source === iframe.contentWindow && e.data instanceof ArrayBuffer) { fromUi.push(e.data.byteLength); node.webviewSend(e.data); } });
     node.onWebviewMessage = bytes => { toUi.push(bytes.byteLength); iframe.contentWindow.postMessage(bytes.buffer, '*'); };
     document.getElementById('gui').appendChild(iframe); await new Promise(res => setTimeout(res, 1500));
