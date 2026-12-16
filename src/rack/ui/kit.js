@@ -8,7 +8,7 @@ import {
 } from './model.js';
 
 export { paramDef, valueToNorm, normToValue, formatValue, parseValue };
-export { panel, rearPanel } from './panel.js';
+export { panel, rearPanel, blankPanel, placeholderPanel } from './panel.js';
 
 const HTML_NS = 'http://www.w3.org/1999/xhtml';
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -232,7 +232,7 @@ export function knob(opts = {}) {
 
   const track = s('circle', { class: 'track', r: 34, pathLength: 100, 'stroke-dasharray': '75 100', transform: 'rotate(135)' });
   const arc = s('circle', { class: 'arc', r: 34, pathLength: 100, 'stroke-dasharray': '0 100', transform: 'rotate(135)' });
-  const scale = ring ? s('svg', { class: 'dwb-knob__scale', viewBox: '-50 -50 100 100', 'aria-hidden': 'true', focusable: 'false' }, use('dwb-scale'), track, arc) : null;
+  const scale = ring ? s('svg', { class: 'dwb-knob__scale', viewBox: '-50 -50 100 100', 'aria-hidden': 'true', focusable: 'false' }, use('dwb-scale', { x: -50, y: -50, width: 100, height: 100 }), track, arc) : null;
   const readout = h('span', { class: 'dwb-readout', 'aria-hidden': 'true' });
   const ptr = h('i', { class: 'dwb-knob__ptr' });
   const control = h('div', {

@@ -1,0 +1,166 @@
+<!doctype html>
+<!-- Dev-only gallery for the rack UI (not shipped). Modes: default = full rack from createDefaultRack with
+     generated placeholder fronts; ?demo=kit = component sampler; ?demo=panels = the two README examples.
+     Flags: ?view=rear, ?plain=1, ?contrast=high, ?motion=reduce, ?mm=2.2 (demo scale). MIT licence. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Rack UI gallery</title>
+<link rel="stylesheet" href="/src/rack/ui/rack.css">
+<style>
+  html, body { margin: 0; background: #060708; }
+  .demo { padding: 12px; display: grid; gap: 14px; }
+  .demo h2 { margin: 6px 0 0; font: 700 13px/1 ui-monospace, monospace; color: #8b94a1; }
+  .demo .row { display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-start; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="module">
+import { panel, rearPanel, knob, fader, button, led, lcd, segment, ladder, screen, jack, ensureDefs, blankPanel } from '/src/rack/ui/kit.js';
+import { createDefaultRack, RackHistory } from '/src/rack/core/rack-state.js';
+import { getKind } from '/src/rack/core/device-kinds.js';
+import { indexCables } from '/src/rack/ui/model.js';
+
+const q = new URLSearchParams(location.search);
+const root = document.getElementById('root');
+ensureDefs();
+
+// --- the two documented example specs (README.md) -------------------------------------------------------
+export const EQ_SPEC = {
+  units: 2, name: 'Contour', model: 'EQ-3', theme: { finish: 'black', accent: '#36d1c4' },
+  sections: [
+    { caption: 'Shelves', items: [
+      { type: 'knob', param: 'low', label: 'Low', min: -15, max: 15, step: 0.5, initial: 0, unit: ' dB', cap: 'silver', size: 14 },
+      { type: 'knob', param: 'high', label: 'High', min: -15, max: 15, step: 0.5, initial: 0, unit: ' dB', cap: 'silver', size: 14 } ] },
+    { caption: 'Mid', items: [{ type: 'knob', param: 'mid', label: 'Gain', min: -15, max: 15, step: 0.5, initial: 3, unit: ' dB', cap: 'silver', size: 18 }] },
+    { caption: 'Response', grow: 1, items: [{ type: 'screen', id: 'curve', w: 120, h: 48, kind: 'lcd', tint: 'dark', label: 'EQ response' }] },
+    { caption: 'Level', items: [{ type: 'ladder', segments: 10, label: 'In', bind: 'meter.peak' }, { type: 'button', param: 'bypass', label: 'In', mode: 'toggle', led: 'green', on: true }] }
+  ]
+};
+export const SEQ_SPEC = {
+  units: 4, name: 'Phrase Canvas', model: 'PC-4', theme: { finish: 'black', accent: '#6fe3ff', legend: '#6fe3ff' },
+  sections: [
+    { caption: 'Tools', items: [
+      { type: 'button', action: 'tool-select', label: 'Select', mode: 'toggle', led: 'red', on: true, w: 12, h: 8 },
+      { type: 'button', action: 'tool-draw', label: 'Draw', mode: 'toggle', led: 'red', w: 12, h: 8 },
+      { type: 'button', action: 'tool-erase', label: 'Erase', mode: 'toggle', led: 'red', w: 12, h: 8 }] },
+    { caption: 'Grid', items: [{ type: 'knob', param: 'snap', label: 'Snap', min: 0, max: 5, step: 1, initial: 2, options: ['1/1', '1/2', '1/4', '1/8', '1/16', '1/32'], size: 12, cap: 'silver' },
+      { type: 'knob', param: 'velocity', label: 'Velocity', min: 1, max: 127, step: 1, initial: 100, size: 12, cap: 'silver' }] },
+    { caption: 'Phrase', grow: 3, items: [{ type: 'screen', id: 'roll', w: 290, h: 150, kind: 'crt', tint: 'cyan', label: 'Piano roll' }] },
+    { caption: 'Transport', items: [{ type: 'button', action: 'rec', label: 'Rec', led: 'red', key: 'red' }, { type: 'button', action: 'play', label: 'Play', led: 'green' }, { type: 'button', action: 'stop', label: 'Stop' }] },
+    { caption: 'Data', items: [{ type: 'knob', param: 'data', label: 'Data', style: 'encoder', size: 24, min: 0, max: 100, step: 1, initial: 40 }] }
+  ]
+};
+
+// --- generated placeholder fronts for the gallery rack ----------------------------------------------------
+const FINISH = { clock: 'black', sequencer: 'black', instrument: 'champagne', mixer: 'black', effect: 'steel', source: 'black', sink: 'steel', host: 'black', utility: 'white', power: 'black' };
+const ACCENT = { clock: '#ffb000', sequencer: '#6fe3ff', instrument: '#e8590c', mixer: '#f1f1ee', effect: '#36d1c4', source: '#86f7a0', sink: '#ff3b30', host: '#ff8a3d', utility: '#16171a', power: '#e8e4da' };
+function drawRoll(canvas) {
+  const c = canvas.getContext('2d'); const w = canvas.width = 580, hgt = canvas.height = 300;
+  c.fillStyle = '#031416'; c.fillRect(0, 0, w, hgt);
+  c.strokeStyle = 'rgba(111,227,255,.18)'; c.lineWidth = 1;
+  for (let x = 0; x <= w; x += 36) { c.beginPath(); c.moveTo(x, 0); c.lineTo(x, hgt); c.stroke(); }
+  for (let y = 0; y <= hgt; y += 20) { c.beginPath(); c.moveTo(0, y); c.lineTo(w, y); c.stroke(); }
+  c.fillStyle = '#6fe3ff';
+  [[1,5,3],[3,7,2],[5,4,3],[8,9,4],[11,6,2],[13,8,3],[2,12,2],[6,11,3],[10,13,2]].forEach(([x,y,l]) => c.fillRect(x*36+2, y*20+2, l*36-4, 16));
+  c.fillStyle = '#fff'; c.fillRect(250, 0, 2, hgt);
+}
+function genericSpec(device, d) {
+  const u = d.units, role = d.role;
+  const params = Object.entries(d.params).filter(([, p]) => p.max - p.min !== 0);
+  const knobParams = params.filter(([k]) => !/^(mute|solo|pan|gain)\d|^aux|return/.test(k)).slice(0, u === 1 ? 4 : 6);
+  const knobs = knobParams.map(([k, p]) => ({ type: 'knob', param: k, label: p.label.slice(0, 10), min: p.min, max: p.max, step: p.step, initial: p.initial, unit: p.unit, curve: p.curve, options: p.options, size: u === 1 ? 11 : 14, cap: role === 'instrument' ? 'black' : 'silver', style: u > 1 && knobParams.length < 3 ? 'skirt' : 'skirt', value: device.params[k] }));
+  const sections = [];
+  if (role === 'clock') {
+    sections.push({ caption: 'Time', items: [{ type: 'segment', digits: 6, color: 'amber', text: '001.01', bind: 'telemetry.time', label: 'Bar beat' }] });
+    sections.push({ caption: 'Transport', items: ['Rew', 'Play', 'Stop', 'Rec'].map((l, i) => ({ type: 'button', action: l.toLowerCase(), label: l, led: i === 3 ? 'red' : i === 1 ? 'green' : undefined, key: i === 3 ? 'red' : 'grey', w: 10, h: 7 })) });
+    sections.push({ caption: 'Tempo', items: [{ type: 'knob', param: 'tempo', label: 'Tempo', style: 'encoder', size: 22, min: 40, max: 240, step: 1, initial: 120, value: device.params.tempo }] });
+    sections.push({ caption: 'Session', items: Array.from({ length: 8 }, (_, i) => ({ type: 'led', color: 'green', on: i < 3, label: String(i + 1) })) });
+    sections.push({ caption: 'Phones', items: [{ type: 'jack', param: 'headphone', portType: 'audio', dir: 'out', label: 'Phones' }, { type: 'knob', param: 'hp-level', label: 'Level', size: 11, min: 0, max: 1, step: .01, initial: .6, value: device.params['hp-level'] }] });
+    return sections;
+  }
+  if (d.tool || role === 'sequencer' || u >= 4) sections.push({ caption: d.name, grow: 2, items: [{ type: 'screen', id: 'screen', w: u >= 4 ? 200 : 90, h: u >= 4 ? 110 : 44, kind: role === 'host' ? 'crt' : 'lcd', tint: role === 'host' ? 'dark' : 'cyan', label: `${d.name} screen` }] });
+  if (u >= 2 || role === 'instrument') sections.unshift({ caption: 'Display', items: [{ type: 'lcd', cols: 16, rows: 2, tint: role === 'instrument' ? 'stn' : 'blue', text: `${d.model} ${d.name.toUpperCase()}\nPRESET 001`, label: 'Display' }] });
+  if (role === 'mixer') {
+    sections.push({ caption: 'Strips', items: [1, 2, 3, 4].flatMap(n => [{ type: 'fader', param: `gain${n}`, label: `Ch ${n}`, min: 0, max: 1, step: 0.01, initial: .7, throw: 50, value: device.params[`gain${n}`] }, { type: 'ladder', segments: 12, bind: 'meter.peak' }]) });
+    sections.push({ caption: 'Master', items: [{ type: 'knob', param: 'master', label: 'Master', size: 16, min: 0, max: 1, step: .01, initial: .7, value: device.params.master, cap: 'silver' }, { type: 'knob', param: 'hp-level', label: 'Phones', size: 12, min: 0, max: 1, step: .01, initial: .6, value: device.params['hp-level'] }] });
+    return sections;
+  }
+  sections.push({ caption: 'Controls', items: knobs });
+  if (role === 'effect') sections.push({ caption: 'Level', items: [{ type: 'ladder', segments: 8, horizontal: true, label: 'Out', bind: 'meter.peak' }, { type: 'button', action: 'bypass', label: 'Bypass', mode: 'toggle', led: 'amber', key: 'black' }] });
+  if (role === 'source' || role === 'sink') sections.push({ caption: 'Transport', items: [{ type: 'button', action: 'rec', label: 'Rec', led: 'red', key: 'red' }, { type: 'button', action: 'play', label: 'Play', led: 'green' }] });
+  return sections;
+}
+function generic(device, ctx) {
+  const d = ctx.descriptor;
+  const el = panel({ units: d.units, name: device.name, model: d.model, deviceId: device.id, theme: { finish: FINISH[d.role] ?? 'black', accent: ACCENT[d.role] }, sections: genericSpec(device, d) });
+  const cv = el.dwb.byId.get('screen');
+  if (cv) { const canvas = document.createElement('canvas'); canvas.style.cssText = 'width:100%;height:100%;display:block'; drawRoll(canvas); cv.mount(canvas); }
+  const roll = el.dwb.byId.get('roll'); if (roll) { const canvas = document.createElement('canvas'); canvas.style.cssText = 'width:100%;height:100%;display:block'; drawRoll(canvas); roll.mount(canvas); }
+  return el;
+}
+
+// --- demos ----------------------------------------------------------------------------------------------
+function section(title, ...nodes) {
+  const wrap = document.createElement('div'); const h2 = document.createElement('h2'); h2.textContent = title; wrap.append(h2);
+  const row = document.createElement('div'); row.className = 'row'; row.append(...nodes); wrap.append(row); return wrap;
+}
+function stage(mm, ...nodes) {
+  const s = document.createElement('div'); s.className = 'dwb-stage'; s.style.cssText = `--mm:${mm}px;--ear:${Math.max(26, 15.875 * mm)}px;width:${482.6 * mm}px`;
+  s.append(...nodes); return s;
+}
+function kitDemo() {
+  const mm = Number(q.get('mm') ?? 2.4);
+  const demo = document.createElement('div'); demo.className = 'demo'; root.append(demo);
+  const wrapPanel = (finish, ...cells) => { const p = panel({ units: 2, name: 'Kit', model: 'K-1', theme: { finish }, sections: [] }); p.querySelector('.dwb-panel__body').style.flexWrap = 'wrap'; p.querySelector('.dwb-panel__body').append(...cells.map(c => c.el ?? c)); return p; };
+  const k = [knob({ label: 'Skirt', size: 14, min: 0, max: 1, step: .01, initial: .5, cap: 'black' }), knob({ label: 'Silver', size: 14, cap: 'silver', min: 0, max: 1, step: .01, initial: .75 }), knob({ label: 'Gold', size: 14, cap: 'gold', min: 0, max: 1, initial: .3 }), knob({ label: 'Rubber', size: 14, style: 'rubber', min: 0, max: 1, initial: .6 }), knob({ label: 'Chicken', size: 16, style: 'chicken', cap: 'black', min: 0, max: 10, step: .1, initial: 6 }), knob({ label: 'Pointer', size: 12, style: 'pointer', cap: 'white', min: 0, max: 1, initial: .2 }), knob({ label: 'Data', size: 26, style: 'encoder', min: 0, max: 100, step: 1, initial: 30 }), knob({ label: 'Freq', size: 14, cap: 'red', min: 20, max: 20000, step: 1, curve: 'log', unit: ' Hz', initial: 1000 })];
+  const f = [fader({ label: 'Ch 1', throw: 50, min: 0, max: 1, step: .01, initial: .7 }), fader({ label: 'Ch 2', throw: 50, min: 0, max: 1, step: .01, initial: .3, cap: 'black' }), fader({ label: 'Pan', horizontal: true, throw: 30, min: -1, max: 1, step: .01, initial: 0, cap: 'red' })];
+  const b = [button({ label: 'Play', led: 'green', on: true }), button({ label: 'Rec', led: 'red', key: 'red', mode: 'toggle' }), button({ label: 'Tap', key: 'white' }), button({ label: 'Menu', legend: 'cap', w: 14, h: 7, key: 'black' }), button({ label: 'Power', shape: 'rocker', mode: 'toggle', w: 9, h: 14, on: true }), button({ label: 'Round', shape: 'round', w: 8, h: 8, key: 'blue', led: 'blue' })];
+  const l = [lcd({ cols: 16, rows: 2, text: 'LCD STN 16x2\nHELLO WORLD 123' }), lcd({ cols: 20, rows: 2, tint: 'blue', text: 'BLUE BACKLIGHT\nTAP 120.0 BPM' }), lcd({ cols: 16, rows: 2, tint: 'vfd', text: 'VFD CYAN\nL-3.5dB R-4.0' }), lcd({ cols: 12, rows: 1, tint: 'amber', text: 'AMBER 440HZ' }), lcd({ cols: 14, rows: 1, tint: 'green', text: 'GREEN MODE 7' })];
+  const sg = [segment({ digits: 3, text: '128' }), segment({ digits: 4, color: 'amber', text: '12.5' }), segment({ digits: 2, color: 'blue', text: '3' }), segment({ digits: 5, color: 'green', text: '-6.02' })];
+  const lad = [ladder({ segments: 12 }), ladder({ segments: 8, horizontal: true })]; lad[0].set(0.5, 0.8); lad[1].set(0.3);
+  const leds = ['red', 'green', 'amber', 'blue', 'white', 'cyan'].flatMap(c => [led({ color: c, on: true, size: 4 }).el, led({ color: c, on: false, size: 4 }).el]);
+  const jacks = [['trs', 'audio'], ['xlr', 'audio'], ['rca', 'audio'], ['din5', 'midi'], ['mini', 'cv'], ['rj', 'link'], ['bnc', 'cv']].map(([shape, type]) => jack({ shape, type, label: shape.toUpperCase(), name: shape, connected: shape === 'trs' }).el);
+  const scr = screen({ w: 120, h: 50, kind: 'crt', tint: 'green', label: 'CRT' }); scr.slot.style.cssText = 'display:grid;place-items:center;color:#8dff4a;font:700 20px monospace'; scr.slot.textContent = 'CRT 4:3';
+  demo.append(
+    stage(mm, wrapPanel('black', ...k)), stage(mm, wrapPanel('champagne', ...k.slice(0, 4), ...f)), stage(mm, wrapPanel('black', ...b, ...leds)),
+    stage(mm, wrapPanel('steel', ...l.map(x => x.el))), stage(mm, wrapPanel('black', ...sg.map(x => x.el), ...lad.map(x => x.el), scr.el)),
+    stage(mm, wrapPanel('teal', ...jacks)));
+}
+function panelsDemo() {
+  const mm = Number(q.get('mm') ?? 1.5);
+  const demo = document.createElement('div'); demo.className = 'demo'; root.append(demo);
+  const eq = panel(EQ_SPEC); const seq = panel(SEQ_SPEC);
+  const cv = document.createElement('canvas'); cv.style.cssText = 'width:100%;height:100%;display:block'; drawRoll(cv); seq.dwb.byId.get('roll').mount(cv);
+  const d = getKind('press-compressor'); const st = createDefaultRack();
+  const rear = rearPanel(d, st.devices.find(x => x.id === 'comp'), indexCables(st), { state: st, number: 3 });
+  const mixer = rearPanel(getKind('mixer'), st.devices.find(x => x.id === 'mixer'), indexCables(st), { state: st, number: 1 });
+  const syn = rearPanel(getKind('synth'), st.devices.find(x => x.id === 'synth'), indexCables(st), { state: st });
+  demo.append(stage(mm, eq), stage(mm, seq), stage(mm, rear), stage(mm, syn), stage(mm, mixer), stage(mm, blankPanel(1)));
+}
+
+// --- the rack ---------------------------------------------------------------------------------------------
+async function rackMode() {
+  const { RackView } = await import('/src/rack/ui/chassis.js');
+  let history = new RackHistory(createDefaultRack());
+  const view = new RackView(root, {
+    getState: () => history.state,
+    dispatch(cmd, meta) { const result = history.apply(cmd, meta); view.update(history.state, live); return result; },
+    renderFront: generic,
+    theme: { plain: q.get('plain') === '1', contrast: q.get('contrast') ?? 'normal', motion: q.get('motion') ?? 'auto' }
+  });
+  const live = { meters: {}, status: {}, telemetry: {} };
+  for (const dev of history.state.devices) { live.meters[dev.id] = { peak: 0.1 + Math.random() * 0.5, rms: 0.1 }; live.telemetry[dev.id] = { tempo: 120, time: '012.03' }; }
+  if (q.get('view') === 'rear') history.apply({ type: 'setView', view: 'rear' });
+  view.update(history.state, live);
+  window.__rack = { view, history, live, update: () => view.update(history.state, live), dispatch: cmd => { const r = history.apply(cmd); view.update(history.state, live); return r; } };
+  document.documentElement.dataset.ready = '1';
+}
+const demo = q.get('demo');
+if (demo === 'kit') kitDemo(); else if (demo === 'panels') panelsDemo(); else await rackMode();
+document.documentElement.dataset.ready = '1';
+</script>
+</body>
+</html>

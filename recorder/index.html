@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Recorder · dæwæb</title><link rel="stylesheet" href="../src/styles.css"><link rel="stylesheet" href="../src/tools.css"><link rel="stylesheet" href="../src/audio-editor.css"><link rel="icon" type="image/svg+xml" href="../src/cdl-mark.svg"></head>
+<title>Recorder · dæwæb</title><link rel="stylesheet" href="../src/styles.css"><link rel="stylesheet" href="../src/tools.css"><link rel="stylesheet" href="../src/audio-editor.css"><link rel="stylesheet" href="../src/rack/embed.css"><script>try{if(new URLSearchParams(location.search).get('embed')==='1')document.documentElement.classList.add('dwb-embed')}catch(e){}</script><script type="module">import { initEmbed } from '../src/rack/embed.js'; initEmbed({ tool: 'recorder', title: 'Recorder' });</script>
+<link rel="icon" type="image/svg+xml" href="../src/cdl-mark.svg"></head>
 <body><div class="tool-shell editor-shell"><header class="tool-topbar"><a class="brand" href="../">dæwæb</a><nav aria-label="Tools"><a href="../bridge/">Bridge</a><a href="../mixer/?media=1">Mixer</a><a href="../audio-editor/">Audio editor</a></nav></header>
 <main class="tool-rack"><div class="tool-heading"><div><div class="rack-engraving">REC–01 / LOCAL PCM CAPTURE</div><h1>Recorder</h1><p>Record a local mono/stereo take, audition and download PCM16 WAV. Maximum 60 seconds per take. No live input monitoring or upload.</p></div></div>
 <section class="panel editor-panel"><h2>Input and capture</h2><label class="field">Input device<select id="rec-input"><option value="">System default</option></select></label>
