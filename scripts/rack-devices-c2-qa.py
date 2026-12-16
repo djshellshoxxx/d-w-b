@@ -369,7 +369,7 @@ def scenario_host(p, uid, label, report):
     mount = p.page.evaluate('(sel) => { const m = document.querySelector(sel + " .c2-host__mount"); return { hidden: m.hidden, editors: m.querySelectorAll(".c2-editor").length, doubles: m.querySelectorAll("[data-test-double]").length, w: m.clientWidth, h: m.clientHeight }; }', sel)
     report.check('host', f'{label}: Open shows exactly one live editor in the screen', ok and not mount['hidden'] and mount['editors'] == 1 and mount['doubles'] == 1 and mount['w'] > 100 and mount['h'] > 60, str(mount))
     p.clear()
-    open_key.click()
+    open_key.click(force=True)  # aria-disabled while the editor is open; a forced click must still do nothing
     p.page.wait_for_timeout(150)
     mount = p.page.evaluate('(sel) => document.querySelector(sel + " .c2-host__mount").querySelectorAll(".c2-editor").length', sel)
     report.check('host', f'{label}: a second Open does not create a second editor', mount == 1, f'{mount} editors')
@@ -481,6 +481,8 @@ def scenario_empty(browser, origin, size, uid, label, report):
 
 
 def scenario_patch_state(p, report, label):
+    """Real cables through the rack history (patchbay jacks are mono, so only outputs can be cabled in the
+    current descriptors), then a synthetic state through the documented `dwbState` hook for the input side."""
     uid = 'patch'
     p.unit(uid).scroll_into_view_if_needed()
 
@@ -490,17 +492,27 @@ def scenario_patch_state(p, report, label):
     base = lit()
     ok1 = p.page.evaluate("""() => {
       const r = window.__rack;
-      r.dispatch({ type: 'connect', from: { device: 'delay', port: 'out' }, to: { device: 'patch', port: 'in-02' } });
-      r.dispatch({ type: 'connect', from: { device: 'patch', port: 'out-02' }, to: { device: 'wclap', port: 'in' } });
-      r.dispatch({ type: 'connect', from: { device: 'eq', port: 'out' }, to: { device: 'patch', port: 'in-05' } });
+      r.dispatch({ type: 'connect', from: { device: 'patch', port: 'out-02' }, to: { device: 'wclap', port: 'in' }, dualMono: true });
+      r.dispatch({ type: 'connect', from: { device: 'patch', port: 'out-05' }, to: { device: 'eq', port: 'in' }, dualMono: true });
       return true;
     }""")
     states = lit().split(',')
-    report.check('state', f'{label}: through, one-side and normalled points follow the cables', ok1 and states[1] == 'through' and states[4] == 'in' and states[0] == 'normalled', f'{base[:40]} -> {states[:6]}')
+    report.check('state', f'{label}: output-side cables light their points (one side)', ok1 and states[1] == 'out' and states[4] == 'out' and states[0] == 'normalled', f'{base[:40]} -> {states[:6]}')
     count = p.page.evaluate('(sel) => document.querySelector(sel + " .dwb-seg .dwb-sr")?.textContent', p.sel(uid))
-    report.check('state', f'{label}: the patched counter shows 3', (count or '').strip().endswith('3'), str(count))
+    report.check('state', f'{label}: the patched counter shows 2', (count or '').strip().endswith('2'), str(count))
     aria = p.page.evaluate('(sel) => document.querySelectorAll(sel + " .c2-pt")[1].getAttribute("aria-label")', p.sel(uid))
     report.check('state', f'{label}: each point has a text description', 'Point 2' in (aria or ''), str(aria))
+    p.page.evaluate("""(sel) => {
+      const el = document.querySelector(sel);
+      const cables = [
+        { id: 'x1', from: { device: 'delay', port: 'out' }, to: { device: 'patch', port: 'in-03' } },
+        { id: 'x2', from: { device: 'patch', port: 'out-03' }, to: { device: 'wam', port: 'in' } },
+        { id: 'x3', from: { device: 'eq', port: 'out' }, to: { device: 'patch', port: 'in-06' } } ];
+      el.querySelector('.dwb-panel').dwb.state({ cables });
+    }""", p.sel(uid))
+    states = lit().split(',')
+    report.check('state', f'{label}: synthetic state drives through / input-only points', states[2] == 'through' and states[5] == 'in' and states[1] == 'normalled', ','.join(states[:7]))
+    p.page.evaluate("() => window.__rack.update()")
     p.page.evaluate("() => window.__rack.history.apply({ type: 'bypass', id: 'patch', value: true }) && window.__rack.update()")
     states = lit().split(',')
     report.check('state', f'{label}: bypass lifts the wires (all normalled)', set(states) <= {'normalled'}, ','.join(states[:6]))
@@ -546,7 +558,7 @@ COMP_MATH_JS = """async () => {
     let lo = null, hi = null;
     for (const lv of [-6, -3, -1]) {
       const out = await run(thr, ratio, lv);
-      rows.push({ thr, ratio, inDb: lv, nativeOut: out, mine: comp.transferDb({ threshold: thr, ratio }, lv) });
+      rows.push({ thr, ratio, inDb: lv, nativeOut: out, mine: comp.outputDb({ threshold: thr, ratio }, lv) });
     }
   }
   return rows;
@@ -557,19 +569,9 @@ def scenario_maths(page, report):
     r = page.page.evaluate(EQ_MATH_JS)
     report.check('maths', 'EQ-3 curve equals Chromium getFrequencyResponse (9 gain sets x 128 frequencies, 20 Hz - 20 kHz)', r['worst'] < 0.05, f"worst {r['worst']:.4f} dB at {r['at']}")
     rows = page.page.evaluate(COMP_MATH_JS)
-    # the native node adds automatic make-up gain, so compare the shape: the output difference between two input levels above the threshold
-    by = {}
-    for row in rows:
-        by.setdefault((row['thr'], row['ratio']), []).append(row)
-    notes = []
-    ok = True
-    for key, items in by.items():
-        native_slope = (items[-1]['nativeOut'] - items[0]['nativeOut']) / (items[-1]['inDb'] - items[0]['inDb'])
-        mine_slope = (items[-1]['mine'] - items[0]['mine']) / (items[-1]['inDb'] - items[0]['inDb'])
-        offsets = [round(i['nativeOut'] - i['mine'], 1) for i in items]
-        notes.append(f'thr {key[0]} ratio {key[1]}: slope native {native_slope:.2f} vs drawn {mine_slope:.2f}, make-up offset {offsets}')
-        ok = ok and abs(native_slope - mine_slope) < 0.12
-    report.check('maths', 'CP-1 transfer curve slope above threshold equals the native DynamicsCompressorNode (make-up gain is not drawn)', ok, ' | '.join(notes))
+    worst = max(abs(row['nativeOut'] - row['mine']) for row in rows)
+    detail = '; '.join(f"thr {r['thr']} ratio {r['ratio']} in {r['inDb']}: native {r['nativeOut']:.2f} drawn {r['mine']:.2f}" for r in rows[:9:3])
+    report.check('maths', 'CP-1 output curve (static law + automatic make-up) equals the native DynamicsCompressorNode (3 settings x 3 levels)', worst < 0.5, f'worst {worst:.2f} dB; {detail}')
 
 
 def scenario_motion(browser, origin, size, uid, label, report):

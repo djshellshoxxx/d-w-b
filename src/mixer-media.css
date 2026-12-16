@@ -1,28 +1,252 @@
-.media-controls { border: 0; margin: 0; padding: 16px; min-width: 0; display: grid; gap: 14px; }
-.media-controls input[type=file] { max-width: 100%; }
-.media-actions, .media-stop { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.media-stop { padding: 0 16px 16px; }
-.media-tracks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 195px), 1fr)); gap: 8px; }
-.media-strip h3 { overflow-wrap: anywhere; }
-.media-strip .field, .media-strip output { color: #283724; }
-.media-strip .field input { width: 100%; }
-.media-check { display: inline-flex; gap: 4px; align-items: center; margin: 8px 10px 12px 0; }
-.media-strip button { display: block; }
+/* dæwæb MIXER console skin: the built-in mixer (src/tools.js strips) and the imported-media mixer (src/mixer-media.js).
+   Owner WS-F2. Pure CSS: system fonts, inline gradients, no images, no third-party assets. MIT licence.
 
-/* The media panel is brushed light metal, unlike the dark transport panels. */
-.media-shell .media-controls { grid-template-columns: minmax(0, 1fr); }
-.media-shell .media-controls > label.field { color: #283724; font-size: 13px; }
-.media-shell .media-controls input[type=file] { width: 100%; min-width: 0; }
-.media-shell .channel-strip .field { color: #283724; font-size: 12px; }
-.media-shell .media-check { min-height: 44px; font-size: 13px; cursor: pointer; }
-.media-shell .media-actions .button, .media-shell .media-stop .button,
-.media-shell .media-strip .button { min-height: 44px; max-width: 100%; white-space: normal; }
-.media-shell .media-stop { color: #283724; font-size: 13px; }
-.media-shell .media-controls input[type=range] { min-height: 44px; }
-.media-shell .tool-topbar nav { flex-wrap: wrap; }
-@media (max-width: 500px) {
-  .media-shell .tool-topbar { flex-wrap: wrap; padding-block: 12px; }
-  .media-shell .tool-topbar nav a { display: inline-flex; align-items: center; min-height: 44px; font-size: 12px; }
-  .media-shell .media-controls { padding: 12px; }
-  .media-shell .media-actions .button { flex: 1 1 100%; }
+   Load order: styles.css, tools.css, THIS FILE, tool-theme.css, rack/embed.css. Every rule below is prefixed with
+   #tool-app (the app root of both mixer modes) so it out-weighs the shared theme's class rules whatever the load order.
+   The theme tokens (--dwb-tool-*) are used for screws, grain, LCD and font; the console finish is local (--mx-*, --ch).
+
+   Strips are dark graphite plates with a colour code band (--ch). Real controls stay in the DOM:
+     fader  input[type=range] (vertical via writing-mode), scale + LED ladder drawn with gradients
+     pan    input[type=range] laid invisibly over an aria-hidden knob graphic (dial = .knob-wrap, src/knob-drag.js)
+     keys   mute / solo: <button aria-pressed> (built-in) or <label><input type=checkbox> (media) styled as latched
+            rubber keys with a lamp; the lamp brightness AND the key depth show the state, never colour alone.
+   Narrow screens: strips are a horizontal scroll-snap row, the master strip stays pinned. */
+
+#tool-app {
+  --mx-throw: clamp(176px, 30vh, 380px);
+  --mx-ink: #ece9e0; --mx-dim: #c6cad1; --mx-legend: #d6d9de;
+  --mx-led-g: #3dff7a; --mx-led-a: #ffc02e; --mx-led-r: #ff4d3d;
+  --mx-slot: 8px;
+  --mx-cap-bg:
+    linear-gradient(180deg, transparent calc(50% - 1.5px), #fff calc(50% - 1.5px) calc(50% + 1.5px), transparent calc(50% + 1.5px)),
+    repeating-linear-gradient(180deg, rgba(255, 255, 255, .1) 0 2px, rgba(0, 0, 0, .32) 2px 4px),
+    linear-gradient(90deg, #111214, #3d4047 16%, #5d6169 50%, #34373d 84%, #101113);
+  --mx-cap-shadow: 0 5px 7px rgba(0, 0, 0, .7), inset 0 1px 0 rgba(255, 255, 255, .32), inset 0 -2px 0 rgba(0, 0, 0, .4);
+  --mx-slot-bg: linear-gradient(90deg, #000, #1b1d21 45%, #050607);
+  --mx-slot-shadow: inset 1px 1px 3px #000, 0 0 0 2px #0b0c0e, 0 0 0 3px rgba(255, 255, 255, .13);
 }
+@media (min-width: 1920px) { #tool-app { --mx-throw: clamp(240px, 36vh, 520px); } }
+
+/* ---------------------------------------------------------------- strip plate (both mixers, both layouts) */
+#tool-app .channel-strip {
+  --ch: #ff8a3d;
+  --dwb-tool-ink: var(--mx-ink); --dwb-tool-ink-dim: var(--mx-dim); --dwb-tool-legend: var(--mx-legend); --dwb-tool-focus: #7cc4ff;
+  container-type: inline-size;
+  position: relative; min-width: 0; color: var(--mx-ink); text-shadow: none;
+  border: 1px solid #000; border-radius: 3px;
+  background:
+    var(--dwb-tool-screw-a) 6px calc(100% - 6px) / 9px 9px no-repeat,
+    var(--dwb-tool-screw-b) calc(100% - 6px) calc(100% - 6px) / 9px 9px no-repeat,
+    linear-gradient(180deg, var(--ch) 0 5px, transparent 5px),
+    linear-gradient(180deg, rgba(255, 255, 255, .12) 0, rgba(255, 255, 255, 0) 12%, rgba(0, 0, 0, 0) 78%, rgba(0, 0, 0, .3) 100%),
+    var(--dwb-tool-grain) 0 0 / 180px 180px,
+    linear-gradient(180deg, #3f4248, #212327);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .2), inset 0 0 0 1px rgba(255, 255, 255, .04), 0 3px 8px rgba(0, 0, 0, .7);
+}
+#tool-app .channel-strip :is(p, .rack-engraving, .field, h2, h3, span, label) { color: inherit; text-shadow: none; }
+#tool-app .channel-strip.master-strip, #tool-app [data-channel="master"] { --ch: #ffc255; }
+#tool-app [data-channel="keys"] { --ch: #2ec4b6; }
+#tool-app [data-channel="drums"] { --ch: #ff8a3d; }
+#tool-app .media-strip:nth-child(8n + 1) { --ch: #2ec4b6; }
+#tool-app .media-strip:nth-child(8n + 2) { --ch: #ff8a3d; }
+#tool-app .media-strip:nth-child(8n + 3) { --ch: #b58cff; }
+#tool-app .media-strip:nth-child(8n + 4) { --ch: #ffd23f; }
+#tool-app .media-strip:nth-child(8n + 5) { --ch: #ff6fa5; }
+#tool-app .media-strip:nth-child(8n + 6) { --ch: #5aa9ff; }
+#tool-app .media-strip:nth-child(8n + 7) { --ch: #9be564; }
+#tool-app .media-strip:nth-child(8n + 8) { --ch: #ff6b5b; }
+
+#tool-app .channel-kicker { display: flex; align-items: center; justify-content: center; gap: 6px; margin: 0; font: 800 10px/1.2 var(--dwb-tool-font); letter-spacing: .16em; text-transform: uppercase; color: var(--mx-legend); }
+#tool-app .channel-kicker::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 2px; background: var(--ch); box-shadow: 0 0 0 1px #000; }
+#tool-app .channel-strip h3 { margin: 6px 0 2px; font: 800 clamp(16px, 8cqi, 24px)/1.1 var(--dwb-tool-font); letter-spacing: .01em; color: var(--mx-ink); text-shadow: 0 1px 0 #000; overflow-wrap: anywhere; }
+#tool-app .channel-strip .channel-description { margin: 0; min-height: 0; font: 500 11px/1.4 var(--dwb-tool-font); color: var(--mx-dim); }
+#tool-app .channel-master-note { margin: 0; font: 500 11px/1.4 var(--dwb-tool-font); color: var(--mx-dim); text-align: center; }
+
+/* LCD windows */
+#tool-app .gain-display { margin-top: 8px; padding: 5px 6px; text-align: center; border: 1px solid #000; border-radius: 3px; background: linear-gradient(180deg, #050402, var(--dwb-tool-lcd-bg)); box-shadow: inset 0 3px 7px rgba(0, 0, 0, .9), 0 1px 0 rgba(255, 255, 255, .14); }
+#tool-app .gain-display .display-label { margin: 0 0 2px; font: 800 9px/1.2 var(--dwb-tool-font); letter-spacing: .14em; color: var(--dwb-tool-lcd-dim); }
+#tool-app .channel-gain-value { display: block; margin: 0; padding: 0; font: 700 clamp(15px, 7cqi, 22px)/1.15 var(--dwb-tool-mono); color: var(--dwb-tool-lcd-ink); text-shadow: 0 0 8px rgba(255, 176, 46, .45); white-space: nowrap; background: none; box-shadow: none; }
+#tool-app .channel-meter-readout { margin: 0; padding: 5px 6px; text-align: center; border: 1px solid #000; border-radius: 3px; background: linear-gradient(180deg, #050402, var(--dwb-tool-lcd-bg)); box-shadow: inset 0 2px 5px rgba(0, 0, 0, .85), 0 1px 0 rgba(255, 255, 255, .14); }
+#tool-app .meter-state { min-height: 0; font: 600 11px/1.3 var(--dwb-tool-mono); color: var(--dwb-tool-lcd-ink); text-shadow: none; overflow-wrap: anywhere; }
+#tool-app .channel-strip output:not(.channel-gain-value) { display: inline-block; min-width: 3.4em; padding: 3px 7px; text-align: center; font: 700 13px/1.25 var(--dwb-tool-mono); color: var(--dwb-tool-lcd-ink); background: linear-gradient(180deg, #050402, var(--dwb-tool-lcd-bg)); border: 1px solid #000; border-radius: 3px; box-shadow: inset 0 2px 5px rgba(0, 0, 0, .85), 0 1px 0 rgba(255, 255, 255, .14); text-shadow: 0 0 6px rgba(255, 176, 46, .4); }
+
+/* ---------------------------------------------------------------- fader (vertical): slot, ticks, cap */
+#tool-app :is(.mixer-workspace:not(.horizontal) input.channel-gain, .media-console input.mx-fader) {
+  --cap-w: clamp(34px, 30cqi, 66px); --cap-h: clamp(26px, 9cqi, 38px);
+  --tick-box: calc(100% - var(--cap-h) + 1px);
+  -webkit-appearance: none; appearance: none; writing-mode: vertical-lr; direction: rtl;
+  flex: none; display: block; width: calc(var(--cap-w) + 12px); height: var(--mx-throw); min-height: 0; margin: 0; padding: 0; border: 0; border-radius: 3px;
+  background:
+    repeating-linear-gradient(to top, #aab0b8 0 1px, transparent 1px calc((100% - 1px) / 2)) 0 50% / 10px var(--tick-box) no-repeat,
+    repeating-linear-gradient(to top, #aab0b8 0 1px, transparent 1px calc((100% - 1px) / 2)) 100% 50% / 10px var(--tick-box) no-repeat,
+    repeating-linear-gradient(to top, #7d838c 0 1px, transparent 1px calc((100% - 1px) / 10)) 0 50% / 6px var(--tick-box) no-repeat,
+    repeating-linear-gradient(to top, #7d838c 0 1px, transparent 1px calc((100% - 1px) / 10)) 100% 50% / 6px var(--tick-box) no-repeat;
+  box-shadow: none; cursor: ns-resize; touch-action: none; accent-color: var(--ch);
+}
+#tool-app :is(.mixer-workspace:not(.horizontal) input.channel-gain, .media-console input.mx-fader)::-webkit-slider-runnable-track { width: var(--mx-slot); height: 100%; border: 0; border-radius: 4px; background: var(--mx-slot-bg); box-shadow: var(--mx-slot-shadow); }
+#tool-app :is(.mixer-workspace:not(.horizontal) input.channel-gain, .media-console input.mx-fader)::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none; width: var(--cap-w); height: var(--cap-h); margin: 0 0 0 calc((var(--mx-slot) - var(--cap-w)) / 2);
+  border: 1px solid #000; border-top: 3px solid var(--ch); border-radius: 3px; background: var(--mx-cap-bg); box-shadow: var(--mx-cap-shadow);
+}
+#tool-app :is(.mixer-workspace:not(.horizontal) input.channel-gain, .media-console input.mx-fader)::-moz-range-track { width: var(--mx-slot); height: 100%; border: 0; border-radius: 4px; background: var(--mx-slot-bg); box-shadow: var(--mx-slot-shadow); }
+#tool-app :is(.mixer-workspace:not(.horizontal) input.channel-gain, .media-console input.mx-fader)::-moz-range-thumb { width: var(--cap-w); height: var(--cap-h); border: 1px solid #000; border-top: 3px solid var(--ch); border-radius: 3px; background: var(--mx-cap-bg); box-shadow: var(--mx-cap-shadow); }
+#tool-app :is(.mixer-workspace:not(.horizontal) input.channel-gain, .media-console input.mx-fader):focus-visible { outline: 3px solid var(--dwb-tool-focus); outline-offset: 2px; box-shadow: 0 0 0 5px rgba(0, 0, 0, .55); }
+#tool-app :is(.mixer-workspace:not(.horizontal) input.channel-gain, .media-console input.mx-fader):focus-visible::-webkit-slider-thumb { outline: 2px solid var(--dwb-tool-focus); outline-offset: 2px; }
+#tool-app :is(.mixer-workspace:not(.horizontal) input.channel-gain, .media-console input.mx-fader):disabled { opacity: .5; cursor: not-allowed; }
+
+/* ---------------------------------------------------------------- LED ladder (built-in mixer, real peak data) */
+#tool-app .mixer-workspace:not(.horizontal) .fader-area {
+  display: flex; align-items: stretch; justify-content: center; gap: clamp(6px, 3cqi, 18px); height: auto; margin: 2px 0; padding: 10px 4px;
+  border: 1px solid #000; border-radius: 3px; background: linear-gradient(180deg, #0b0c0e, #17181b); box-shadow: inset 0 3px 8px rgba(0, 0, 0, .85), 0 1px 0 rgba(255, 255, 255, .12);
+}
+#tool-app .mixer-workspace:not(.horizontal) .meter-display { display: flex; align-items: stretch; gap: clamp(3px, 2cqi, 6px); padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
+#tool-app .mixer-workspace:not(.horizontal) .channel-meter {
+  --mx-seg: calc(var(--mx-throw) / 40);
+  position: relative; flex: none; width: clamp(12px, 6cqi, 22px); height: var(--mx-throw); overflow: hidden; border: 0; border-radius: 2px;
+  background: linear-gradient(to top, #0f4020 0 62.5%, #4f3c08 62.5% 87.5%, #50160f 87.5%);
+  box-shadow: inset 0 0 0 1px #000, inset 0 2px 4px rgba(0, 0, 0, .8);
+}
+#tool-app .mixer-workspace:not(.horizontal) .channel-meter::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: repeating-linear-gradient(to top, transparent 0 calc(var(--mx-seg) - 2px), #060807 calc(var(--mx-seg) - 2px) var(--mx-seg)); }
+#tool-app .mixer-workspace:not(.horizontal) .channel-meter-fill { background: linear-gradient(to top, var(--mx-led-g) 0 62.5%, var(--mx-led-a) 62.5% 87.5%, var(--mx-led-r) 87.5%) 0 100% / 100% var(--mx-throw) no-repeat; }
+#tool-app .mixer-workspace:not(.horizontal) .channel-meter-fill.clipping { background: var(--mx-led-r); box-shadow: 0 0 10px var(--mx-led-r); }
+#tool-app .mixer-workspace:not(.horizontal) .meter-ticks { height: var(--mx-throw); font: 600 clamp(9px, 4cqi, 11px)/1 var(--dwb-tool-mono); color: #c5cdc8; text-align: left; }
+
+/* ---------------------------------------------------------------- pan knob (built-in .channel-pan and media .media-pan) */
+#tool-app :is(.mixer-workspace:not(.horizontal) .channel-pan, .media-pan) { --mx-knob: clamp(56px, 34cqi, 96px); display: flex; flex-direction: column; align-items: center; gap: 5px; margin: 2px 0; text-align: center; }
+#tool-app :is(.channel-pan, .media-pan) > span:first-child { display: block; font: 800 10px/1.25 var(--dwb-tool-font); letter-spacing: .16em; text-transform: uppercase; color: var(--mx-legend); }
+#tool-app :is(.mixer-workspace:not(.horizontal) .channel-pan, .media-pan) .knob-wrap { position: relative; flex: none; width: var(--mx-knob); height: var(--mx-knob); border-radius: 50%; }
+#tool-app :is(.mixer-workspace:not(.horizontal) .channel-pan, .media-pan) .knob-wrap input { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; margin: 0; opacity: 0; cursor: ns-resize; touch-action: none; border-radius: 50%; }
+#tool-app :is(.mixer-workspace:not(.horizontal) .channel-pan, .media-pan) .knob-wrap:has(input:focus-visible) { outline: 3px solid var(--dwb-tool-focus); outline-offset: 2px; box-shadow: 0 0 0 5px rgba(0, 0, 0, .55); }
+#tool-app :is(.mixer-workspace:not(.horizontal) .channel-pan, .media-pan) .knob-wrap input:focus-visible { outline: 0; box-shadow: none; }
+#tool-app .knob { position: absolute; inset: 15%; border-radius: 50%; pointer-events: none; forced-color-adjust: none; }
+#tool-app .knob > i { position: absolute; display: block; border-radius: 50%; }
+#tool-app .knob-ring {
+  inset: -21%; background: conic-gradient(from -135deg, #2b2e34 0 var(--knob-lo, 0deg), var(--ch) var(--knob-lo, 0deg) var(--knob-hi, 0deg), #2b2e34 var(--knob-hi, 0deg) 270deg, transparent 270deg 360deg);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - max(4px, 7%)), #000 calc(100% - max(4px, 7%))), repeating-conic-gradient(from -135deg, #000 0 8.5deg, transparent 8.5deg 13.5deg); -webkit-mask-composite: source-in;
+  mask: radial-gradient(farthest-side, transparent calc(100% - max(4px, 7%)), #000 calc(100% - max(4px, 7%))), repeating-conic-gradient(from -135deg, #000 0 8.5deg, transparent 8.5deg 13.5deg); mask-composite: intersect;
+}
+#tool-app .knob-skirt { inset: -5%; background: linear-gradient(180deg, #2a2c31, #0b0c0d); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .28), 0 3px 6px rgba(0, 0, 0, .6); }
+#tool-app .knob-cap { inset: 5%; background: radial-gradient(circle at 30% 24%, rgba(255, 255, 255, .5) 0, rgba(255, 255, 255, 0) 38%), var(--ch); box-shadow: inset 0 -2px 3px rgba(0, 0, 0, .5), inset 0 1px 1px rgba(255, 255, 255, .4), 0 2px 4px rgba(0, 0, 0, .5); }
+#tool-app .knob-cap::after { content: ""; position: absolute; inset: 8%; border-radius: 50%; background: repeating-conic-gradient(rgba(255, 255, 255, .1) 0 2.5deg, rgba(0, 0, 0, .14) 2.5deg 5deg); -webkit-mask: radial-gradient(circle, transparent 62%, #000 64%, #000 96%, transparent 100%); mask: radial-gradient(circle, transparent 62%, #000 64%, #000 96%, transparent 100%); }
+#tool-app .knob-ptr { inset: 5%; transform: rotate(var(--knob-angle, 0deg)); }
+#tool-app .knob-ptr::before { content: ""; position: absolute; left: 50%; top: 7%; width: 3px; height: 34%; transform: translateX(-50%); border-radius: 2px; background: #0b0c0d; box-shadow: 0 0 0 .5px rgba(255, 255, 255, .4); }
+#tool-app .pan-ends { position: absolute; left: 4%; right: 4%; bottom: -2px; display: flex; justify-content: space-between; pointer-events: none; font: 800 10px/1 var(--dwb-tool-font); color: var(--mx-dim); }
+#tool-app .pan-ends i { font-style: normal; }
+
+/* ---------------------------------------------------------------- mute / solo keys */
+#tool-app { --lamp-off: #2c2f34; }
+#tool-app .channel-buttons { display: flex; gap: 6px; margin: 2px 0 0; }
+#tool-app .channel-buttons .button, #tool-app .media-check {
+  --lamp-on: var(--mx-led-r); --lamp-glow: rgba(255, 77, 61, .55); --lamp-ink: #ffd9d4;
+  position: relative; flex: 1 1 0; min-width: 44px; min-height: 52px; margin: 0; padding: 18px 4px 6px; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 0;
+  font: 800 12px/1 var(--dwb-tool-font); letter-spacing: .08em; text-transform: uppercase; color: #f3f0e8; text-shadow: 0 -1px 0 rgba(0, 0, 0, .6); cursor: pointer;
+  background: linear-gradient(180deg, #50535a, #2b2d32); border: 0; border-radius: 4px;
+  box-shadow: 0 3px 0 #08090a, 0 5px 7px rgba(0, 0, 0, .55), inset 0 1px 0 rgba(255, 255, 255, .28);
+}
+#tool-app .channel-buttons .button[id$="-solo"], #tool-app .media-check[data-field="solo"] { --lamp-on: var(--mx-led-a); --lamp-glow: rgba(255, 192, 46, .55); --lamp-ink: #ffe7b0; }
+#tool-app .channel-buttons .button::before, #tool-app .media-check::before {
+  content: ""; position: absolute; top: 7px; left: 50%; width: 18px; height: 6px; margin: 0 0 0 -9px; border-radius: 2px; flex: none;
+  background: var(--lamp-off); box-shadow: inset 0 1px 2px #000, 0 0 0 1px #000;
+}
+#tool-app .channel-buttons .button:hover:not(:disabled), #tool-app .media-check:hover { background: linear-gradient(180deg, #5d6068, #33353b); color: #fff; }
+#tool-app .channel-buttons .button[aria-pressed="true"], #tool-app .media-check:has(input:checked) {
+  transform: translateY(2px); color: var(--lamp-ink); background: linear-gradient(180deg, #1b1c20, #2a2c31);
+  box-shadow: inset 0 2px 5px rgba(0, 0, 0, .8), 0 1px 0 rgba(255, 255, 255, .14);
+}
+#tool-app .channel-buttons .button[aria-pressed="true"]::before, #tool-app .media-check:has(input:checked)::before {
+  background: var(--lamp-on); box-shadow: 0 0 6px var(--lamp-on), 0 0 14px var(--lamp-glow), 0 0 0 1px #000;
+}
+#tool-app .channel-buttons .button:focus-visible, #tool-app .media-check:has(input:focus-visible) { outline: 3px solid var(--dwb-tool-focus); outline-offset: 2px; box-shadow: 0 0 0 5px rgba(0, 0, 0, .55); }
+#tool-app .media-check input { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; margin: 0; padding: 0; opacity: 0; cursor: pointer; border: 0; border-radius: 4px; -webkit-appearance: none; appearance: none; }
+#tool-app .media-check input::before { content: none; }
+#tool-app .media-check input:focus-visible { outline: 0; box-shadow: none; }
+#tool-app .media-keys { display: flex; gap: 6px; }
+
+/* ---------------------------------------------------------------- built-in mixer: workspace + vertical console */
+#tool-app .mixer-workspace .mixer-footer { color: var(--dwb-tool-ink-dim); }
+#tool-app .mixer-workspace:not(.horizontal) .mixer-channels {
+  display: flex; align-items: stretch; gap: 6px; min-height: 0; padding: var(--dwb-tool-gap); overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x proximity; scroll-padding-inline: var(--dwb-tool-gap);
+  background: repeating-linear-gradient(90deg, rgba(255, 255, 255, .02) 0 2px, rgba(0, 0, 0, 0) 2px 9px), linear-gradient(180deg, #070809, #0f1012); box-shadow: inset 0 3px 8px rgba(0, 0, 0, .85);
+}
+#tool-app .mixer-workspace:not(.horizontal) .channel-strip {
+  flex: 1 1 0; min-width: 128px; max-width: clamp(460px, 30vw, 640px); scroll-snap-align: start; touch-action: pan-x pan-y;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: repeat(4, auto) 1fr; align-content: start; row-gap: 8px; column-gap: 0; padding: 14px 8px 24px;
+}
+#tool-app .mixer-workspace:not(.horizontal) .channel-strip > * { grid-column: 1 / -1; min-width: 0; margin: 0; }
+#tool-app .mixer-workspace:not(.horizontal) .channel-strip > .channel-heading { text-align: center; }
+#tool-app .mixer-workspace:not(.horizontal) .master-strip { position: sticky; left: var(--dwb-tool-gap); z-index: 3; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .2), 6px 0 14px rgba(0, 0, 0, .55), 0 3px 8px rgba(0, 0, 0, .7); }
+@container (min-width: 300px) {
+  #tool-app .mixer-workspace:not(.horizontal) .channel-strip > .channel-heading { grid-row: 1; }
+  #tool-app .mixer-workspace:not(.horizontal) .channel-strip > .fader-area { grid-column: 1; grid-row: 2 / 7; }
+  #tool-app .mixer-workspace:not(.horizontal) .channel-strip > :is(.channel-pan, .channel-master-note, .channel-buttons, .channel-meter-readout) { grid-column: 2; width: clamp(112px, 40cqi, 210px); margin-left: clamp(8px, 3cqi, 18px); }
+  #tool-app .mixer-workspace:not(.horizontal) .channel-strip > .channel-meter-readout { grid-row: 6; align-self: end; }
+  #tool-app .mixer-workspace:not(.horizontal) .channel-strip > .channel-master-note { grid-row: 2; align-self: start; padding-top: 6px; }
+}
+/* horizontal layout keeps its own grid (tools.css): the knob graphic gives way to the plain slider */
+#tool-app .mixer-workspace.horizontal .channel-pan .knob, #tool-app .mixer-workspace.horizontal .channel-pan .pan-ends { display: none; }
+#tool-app .mixer-workspace.horizontal .channel-pan .knob-wrap { display: block; }
+#tool-app .mixer-workspace.horizontal .channel-buttons .button { min-height: 44px; padding: 6px 8px; }
+#tool-app .mixer-workspace.horizontal .channel-buttons .button::before { top: 50%; left: 8px; margin-top: -3px; margin-left: 0; }
+#tool-app .mixer-workspace.horizontal .channel-buttons .button { padding-left: 32px; flex-direction: row; }
+
+/* ---------------------------------------------------------------- imported-media mixer */
+#tool-app .media-shell .panel { --media-gap: 12px; }
+#tool-app .media-controls { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--media-gap, 12px); min-width: 0; margin: 0; padding: 12px 0 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
+#tool-app .media-deck { display: grid; align-content: start; gap: 12px; min-width: 0; padding: 14px; border: 1px solid rgba(255, 255, 255, .13); border-radius: 3px; background: rgba(0, 0, 0, .26); box-shadow: inset 0 2px 6px rgba(0, 0, 0, .55), 0 1px 0 rgba(255, 255, 255, .08); }
+#tool-app .media-deck > label.field { color: var(--dwb-tool-legend); font-size: 11px; }
+#tool-app .media-deck input[type=file] { width: 100%; min-width: 0; }
+#tool-app .media-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+#tool-app .media-actions .button { min-height: 44px; max-width: 100%; white-space: normal; }
+#tool-app .media-actions #media-play { grid-column: 1 / -1; }
+#tool-app .media-stop { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 0 var(--dwb-tool-pad-x) var(--dwb-tool-pad-y); color: var(--dwb-tool-ink); font-size: 13px; }
+#tool-app .media-stop .button { min-height: 44px; }
+
+#tool-app .media-console { display: flex; align-items: stretch; gap: 8px; min-width: 0; padding: 8px; border: 1px solid #000; border-radius: 3px; background: repeating-linear-gradient(90deg, rgba(255, 255, 255, .02) 0 2px, rgba(0, 0, 0, 0) 2px 9px), linear-gradient(180deg, #070809, #0f1012); box-shadow: inset 0 3px 8px rgba(0, 0, 0, .85), 0 1px 0 rgba(255, 255, 255, .1); }
+#tool-app .media-bay { position: relative; display: grid; flex: 1 1 0; min-width: 0; }
+#tool-app .media-tracks { grid-area: 1 / 1; display: flex; align-items: stretch; gap: 8px; min-width: 0; padding: 2px 2px 8px; overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x mandatory; scroll-padding-inline: 2px; }
+#tool-app .media-empty { grid-area: 1 / 1; place-self: center; max-width: 30ch; margin: 0; padding: 16px; text-align: center; font: 600 13px/1.5 var(--dwb-tool-font); color: var(--mx-dim); border: 1px dashed rgba(255, 255, 255, .28); border-radius: 4px; background: rgba(0, 0, 0, .3); }
+#tool-app .media-strip { flex: 1 1 148px; min-width: 128px; max-width: 280px; scroll-snap-align: start; display: flex; flex-direction: column; gap: 8px; padding: 14px 8px 24px; text-align: center; }
+#tool-app .media-strip > * { min-width: 0; margin: 0; }
+#tool-app .media-strip h3 { font-size: clamp(13px, 7cqi, 17px); }
+#tool-app .media-master-strip { flex: none; display: flex; flex-direction: column; gap: 8px; width: clamp(112px, 11vw, 168px); padding: 14px 8px 24px; text-align: center; }
+#tool-app .media-scope { position: relative; height: 44px; border: 1px solid #000; border-radius: 3px; background: linear-gradient(180deg, #050b07, var(--dwb-tool-screen-bg)); box-shadow: inset 0 2px 5px rgba(0, 0, 0, .85), 0 1px 0 rgba(255, 255, 255, .12); overflow: hidden; }
+#tool-app .media-scope canvas { display: block; width: 100%; height: 100%; opacity: .9; }
+
+#tool-app .media-fader { --mx-throw: clamp(160px, 26vh, 340px); display: grid; grid-template-columns: auto auto; grid-template-areas: "name name" "lcd lcd" "rig scale"; justify-content: center; justify-items: center; align-items: start; gap: 6px 4px; margin: 0; padding: 8px 4px; border: 1px solid #000; border-radius: 3px; background: linear-gradient(180deg, #0b0c0e, #17181b); box-shadow: inset 0 3px 8px rgba(0, 0, 0, .85), 0 1px 0 rgba(255, 255, 255, .12); }
+#tool-app .media-fader > .media-field-label { grid-area: name; }
+#tool-app .media-fader > output { grid-area: lcd; }
+#tool-app .media-fader > input { grid-area: rig; }
+#tool-app .media-fader > .media-scale { grid-area: scale; display: flex; flex-direction: column; justify-content: space-between; align-self: stretch; height: var(--mx-throw); padding: calc(clamp(26px, 9cqi, 38px) / 2 - 5px) 0; font: 600 10px/1 var(--dwb-tool-mono); color: var(--mx-dim); text-align: left; }
+#tool-app .media-scale i { font-style: normal; }
+#tool-app .media-field-label { display: block; font: 800 10px/1.25 var(--dwb-tool-font); letter-spacing: .16em; text-transform: uppercase; color: var(--mx-legend); text-align: center; }
+#tool-app .media-field-label small { display: block; margin-top: 2px; font: 600 9px/1.3 var(--dwb-tool-font); letter-spacing: .04em; text-transform: none; color: var(--mx-dim); }
+#tool-app .media-pan { padding: 8px 4px 6px; border: 1px solid #000; border-radius: 3px; background: linear-gradient(180deg, #0b0c0e, #17181b); box-shadow: inset 0 3px 8px rgba(0, 0, 0, .85), 0 1px 0 rgba(255, 255, 255, .12); }
+#tool-app .media-pan .knob-wrap { margin: 6px 0 4px; }
+#tool-app .media-strip .button { width: 100%; min-height: 44px; padding: 6px 8px; font-size: 11px; white-space: normal; }
+
+@media (min-width: 1000px) {
+  #tool-app .media-controls { grid-template-columns: minmax(250px, 300px) minmax(0, 1fr); align-items: stretch; }
+  #tool-app .media-console { min-height: calc(var(--mx-throw) + 360px); }
+}
+@media (max-width: 560px) {
+  #tool-app .media-shell .panel { --dwb-tool-pad-x: 10px; }
+  #tool-app .media-shell .tool-panel-head { padding-inline: 12px; }
+  #tool-app .media-deck { padding: 12px; }
+  #tool-app .media-console { padding: 6px; gap: 6px; }
+  #tool-app .media-master-strip { width: 112px; }
+}
+
+/* ---------------------------------------------------------------- user and device modes */
+@media (pointer: coarse) {
+  #tool-app .channel-buttons .button, #tool-app .media-check { min-height: 52px; }
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  #tool-app .channel-strip { background: #000; color: #fff; border: 1px solid #fff; box-shadow: none; }
+  #tool-app .channel-strip h3, #tool-app .channel-kicker, #tool-app .media-field-label { color: #fff; text-shadow: none; }
+  #tool-app .channel-buttons .button, #tool-app .media-check { background: #000; color: #fff; border: 1px solid #fff; box-shadow: none; }
+  #tool-app .channel-buttons .button[aria-pressed="true"], #tool-app .media-check:has(input:checked) { background: #fff; color: #000; }
+  #tool-app .fader-area, #tool-app .media-fader, #tool-app .media-pan, #tool-app .media-console, #tool-app .mixer-channels { background: #000; border: 1px solid #fff; box-shadow: none; }
+  #tool-app :is(.mixer-workspace:not(.horizontal) input.channel-gain, .media-console input.mx-fader)::-webkit-slider-thumb { background: #fff; border-color: #fff; }
+  #tool-app .media-check:has(input:focus-visible), #tool-app .channel-buttons .button:focus-visible, #tool-app .knob-wrap:has(input:focus-visible) { outline: 3px solid #fff; box-shadow: 0 0 0 6px #000; }
+}
+@media (prefers-reduced-transparency: reduce) { #tool-app .channel-strip { background-blend-mode: normal; } }

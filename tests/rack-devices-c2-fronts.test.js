@@ -90,6 +90,17 @@ test('compressor: static curve is the hard-knee law of the audio engine', () => 
   assert.equal(comp.transferDb({ threshold: -24, ratio: 1 }, 0), 0, 'ratio 1:1 is a straight line');
 });
 
+test('compressor: automatic make-up gain follows the Web Audio rule (0.6 x the reduction at full scale)', () => {
+  near(comp.makeupDb({ threshold: -24, ratio: 4 }), 10.8, 1e-9);
+  near(comp.makeupDb({ threshold: -30, ratio: 8 }), 15.75, 1e-9);
+  near(comp.makeupDb({ threshold: -12, ratio: 2 }), 3.6, 1e-9);
+  assert.equal(comp.makeupDb({ threshold: 0, ratio: 12 }), 0);
+  assert.equal(comp.makeupDb({ threshold: -24, ratio: 1 }), 0);
+  near(comp.outputDb({ threshold: -24, ratio: 4 }, -12), -21 + 10.8, 1e-9);
+  assert.ok(comp.outputDb({ threshold: -48, ratio: 12 }, 0) < 0, 'full-scale input never plots above full scale');
+  assert.match(comp.describeCompressor({ threshold: -24, ratio: 4, attack: 10, release: 100 }), /make-up gain \+10\.8 dB/);
+});
+
 test('compressor: peak to dB and the reduction readout never invent numbers', () => {
   near(comp.peakToDb(0.5), -6.0206, 1e-3);
   assert.equal(comp.peakToDb(null), null);
@@ -114,7 +125,7 @@ test('compressor: scene draws the input marker only from a real reading', () => 
   const some = JSON.stringify(comp.compressorScene({ threshold: -24, ratio: 4 }, { inputDb: -12 }));
   assert.notEqual(none, some);
   assert.ok(!/NaN|undefined/.test(some));
-  assert.match(comp.describeCompressor({ threshold: -24, ratio: 4, attack: 10, release: 100 }), /threshold -24 dB, ratio 4 to 1, attack 10 milliseconds, release 100 milliseconds, hard knee/);
+  assert.match(comp.describeCompressor({ threshold: -24, ratio: 4, attack: 10, release: 100 }), /threshold -24 dB, ratio 4 to 1, attack 10 milliseconds, release 100 milliseconds, hard knee, automatic make-up gain \+10\.8 dB/);
 });
 
 // ------------------------------------------------------------------ delay

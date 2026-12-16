@@ -108,7 +108,7 @@ const C2_CSS = `
 .c2-status > span[data-on="1"] i { opacity: 1; }
 .c2-title { display: block; margin-bottom: calc(1.6 * var(--mm)); font: 800 max(8px, calc(2.3 * var(--mm)))/1 var(--font); letter-spacing: .16em; text-transform: uppercase; color: var(--legend, var(--ink)); opacity: .85; border-bottom: 1px solid currentColor; padding-bottom: calc(.8 * var(--mm)); }
 .c2-lcdbox { position: relative; flex: none; display: block; border-radius: calc(1 * var(--mm)); }
-.c2-pts { display: flex; align-items: flex-start; justify-content: center; gap: calc(4.2 * var(--mm)); }
+.c2-pts { display: flex; align-items: flex-start; justify-content: center; gap: min(calc(4.2 * var(--mm)), 6px); }
 .c2-pt { display: flex; flex-direction: column; align-items: center; gap: calc(.9 * var(--mm)); width: calc(6.4 * var(--mm)); min-width: 16px; }
 .c2-pt i { font: normal 800 max(8px, calc(2.4 * var(--mm)))/1 var(--font); color: var(--legend, var(--ink)); opacity: .92; font-variant-numeric: tabular-nums; }
 .c2-pt[data-state="unknown"] i { opacity: .6; }
@@ -490,6 +490,7 @@ export function knobGroup(kind, device, title, defs, o = {}) {
 export function fillSpacer(el, id, content) {
   const spacer = el.dwb.byId.get(id).el;
   spacer.replaceChildren(content);
+  spacer.removeAttribute('aria-hidden'); // the kit hides empty spacers; one carrying controls must stay in the a11y tree
   spacer.style.setProperty('width', 'auto');
   spacer.style.setProperty('height', 'auto');
 }

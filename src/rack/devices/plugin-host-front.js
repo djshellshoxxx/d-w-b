@@ -265,7 +265,7 @@ export function buildHostFront(ctx, cfg) {
   const bannerText = h('span');
   const banner = h('div', { class: 'c2-host__banner', role: 'status', hidden: '' }, bannerText, resume);
   banner.hidden = true;
-  const title = h('h3', { class: 'c2-host__title' }), sub = h('p', { class: 'c2-host__sub' }), body = h('p', { class: 'c2-host__body' }), meta = h('p', { class: 'c2-host__meta' });
+  const title = h('p', { class: 'c2-host__title' }), sub = h('p', { class: 'c2-host__sub' }), body = h('p', { class: 'c2-host__body' }), meta = h('p', { class: 'c2-host__meta' });
   const retryBtn = h('button', { type: 'button', text: 'Retry' }), removeBtn = h('button', { type: 'button', text: 'Remove plugin' });
   const acts = h('div', { class: 'c2-host__acts' }, retryBtn, removeBtn);
   const msg = h('div', { class: 'c2-host__msg', role: 'group', 'aria-label': `${cfg.badge} host status` }, title, sub, body, meta, acts);

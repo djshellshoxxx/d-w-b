@@ -1,6 +1,6 @@
 # Plugin host research: WebCLAP (WCLAP) + WAM 2 in dæwæb
 
-Status: research + working reference host, **not wired into the rack yet** (adapter shim `src/rack/audio/adapters/plugin.js` calls `services.loadPlugin`; nothing implements it yet). Pairs with `PLUGIN_STRATEGY.md` (adapter boundaries, qualification gates) and `PLUGIN_CRT_SPEC.md` (editor lifecycle). Written 2026-12-16. Every claim is either (V) executed/verified in this repo, (S) read from a pinned source, or marked **UNVERIFIED**.
+Status: **wired** (WS-E2, 2026-12-16). `src/plugins/index.js` exports `loadPlugin` / `createPluginLoader` / `listPlugins` / `getPluginInfo`; `createPluginLoader({confirm})` is what the rack adapter shim `src/rack/audio/adapters/plugin.js` receives as `services.loadPlugin`. The contract, trust policy, limits and failure model are in `src/plugins/host-contract.md`; licences in the root `THIRD-PARTY-NOTICES.md`. Sections 1-12 below are the research record and are kept as written, with the corrections marked **(WS-E2)**. Pairs with `PLUGIN_STRATEGY.md` (adapter boundaries, qualification gates) and `PLUGIN_CRT_SPEC.md` (editor lifecycle). Written 2026-12-16. Every claim is either (V) executed/verified in this repo, (S) read from a pinned source, or marked **UNVERIFIED**.
 
 Style: short on purpose. Exact names, versions, hashes kept.
 
@@ -10,13 +10,14 @@ Style: short on purpose. Exact names, versions, hashes kept.
 2. **Do not enable isolation by default.** Needed only for WCLAPs that start threads (wasi-threads) or for passing shared memory between threads. None of the vendored plugins needs it. Fallback plan (verified): section 10.
 3. **Write our own WCLAP host (done: ~380 lines JS, zero deps).** The reference hosts (`browser-test-host`, `wclap-host-js`) have **no LICENSE file** (all rights reserved by default) and depend on a ~3 MB C++ `host.wasm` + CBOR. Use them as design reference only (section 6).
 4. **WAM 2: use the real `@webaudiomodules/sdk` 0.0.12 bundle (vendored).** Works off-the-shelf in realtime; GUI lifecycle verified. Caveat: some WAMs (Burns Synth-101) only produce sound in a realtime `AudioContext`, not `OfflineAudioContext` (V, section 11).
+6. **(WS-E2) Result of wiring it.** `scripts/plugin-qa.py` drives the real rack (`RackRuntime` + the real shim + `createDefaultRack()`) with every catalogue plugin: Chromium 278/278 on a plain page, 278/278 under the `/d-w-b/` prefix and 278/278 with COOP/COEP (834 total); Firefox 144 headless 260 passed, 0 failed, 8 skipped (see section 13). Node tests: 63 new `tests/plugin-*.test.js` (all pass); `npm test` 664/664. COI stays OFF and is not needed. Redistribution of the Burns plugins and the WAM SDK rests on package metadata only: see section 13.
 5. **License traps:** SDK has an MPL-2.0 RingBuffer file; Burns plugins are "MIT" only per npm `package.json` (no LICENSE file in repo); Signalsmith C++ examples are BSL-1.0. All kept with notices (section 7).
 
 ## 1. Method / environment
 
 - Node 22, clang 18.1.3 + wasm-ld 18 (`--target=wasm32`), Playwright Chromium 158.0.8127.88 headless. `raw.githubusercontent.com`, `registry.npmjs.org`, `cdn.jsdelivr.net`, `data.jsdelivr.com` reachable; `github.com` HTML and `api.github.com` are 403 (use raw/jsdelivr/MCP).
 - Vendored binaries were re-downloaded from the pinned commit/version and hash-compared after the fact (V).
-- Not tested: Firefox, Safari/iOS, Android, real speakers/latency (headless has no audio device; offline renders and an analyser node were used).
+- Not tested: Safari/iOS, Android, real speakers/latency (headless has no audio device; offline renders and an analyser node were used). **(WS-E2)** Firefox 144 headless was tested for the production host (section 13); WebKit could not start here (host libraries missing).
 
 ## 2. WCLAP ABI summary
 
@@ -120,7 +121,7 @@ const node = wam.audioNode;                                                     
 | automation / notes | `node.scheduleEvents(...events)` with `time` on the AudioContext clock: `{type:'wam-automation', data:{id,value,normalized}, time}`, `{type:'wam-midi', data:{bytes:[0x90,key,vel]}, time}` (also wam-sysex/wam-mpe/wam-osc/wam-transport/wam-info per api). `node.clearEvents()`. **UNVERIFIED** that `time` in the past plays immediately for every plugin |
 | MIDI/event routing | `node.connectEvents(otherWamNodeId)` for wam->wam (UNVERIFIED in rack); we schedule events ourselves |
 | state | `await node.getState()` -> JSON-serializable; `await node.setState(state)` (or pass to `createInstance`). Store as UTF-8 JSON bytes for the `saveState()->Uint8Array` contract |
-| latency | `await node.getCompensationDelay()` (seconds; SDK comment "Compensation delay hint in seconds"; `WamProcessor` default `_compensationDelay = 0`) -> `latencySamples = round(x*sampleRate)`. Observed values for the Burns plugins: not recorded (harness reads it into `compensationDelay`, QA output line is truncated), so UNVERIFIED |
+| latency | `await node.getCompensationDelay()` (seconds; SDK comment "Compensation delay hint in seconds"; `WamProcessor` default `_compensationDelay = 0`) -> `latencySamples = round(x*sampleRate)`. **(WS-E2) Measured: both Burns plugins return 128**, which would be 128 s, so the host ignores any hint over 1 s (warning on `status.warnings`, `latencySamples` 0) |
 | GUI | `const el = await wam.createGui()` -> append to a container; `wam.destroyGui(el)`. **Not** the same as `node.destroy()`. Verified create -> destroy -> create again (new DOM each time, shadow DOM, 211 / 59 nodes, 18 / 6 canvases) and param still settable while the editor is closed |
 | dispose | `node.destroy()` (+ `disconnect()`); GUI first |
 | SAB | SDK uses SAB ring buffers when `SharedArrayBuffer` exists, else `postMessage`. Both paths work (V: tested w/o SAB; with COI `sab:"function"` also passes) |
@@ -128,7 +129,7 @@ const node = wam.audioNode;                                                     
 Findings:
 - Burns plugin bundles are **webpack dev-mode (`eval`) builds**: if dæwæb ever adds a CSP, `script-src` needs `'unsafe-eval'` for these (repo has no CSP today, V). Prefer plugins with production builds when choosing more.
 - Their GUIs build inside a shadow DOM and size themselves (1264 x 220 / 235 in our test box); the rack must clip/scale this container, not rewrite it.
-- **Offline-render limit:** Burns Synth-101 notes are scheduled from the main thread against the live context clock; an `OfflineAudioContext` render (even with `suspend()/resume()` scheduling) is silent. Delay effect renders offline fine (tail rms 0.0134 after a burst). Realtime AudioContext: Synth-101 rms 0.19, note-off silent; Delay rms 0.66. So bounce/export of WAM instruments needs per-plugin qualification (or a realtime-capture bounce). WCLAP renders offline correctly (it is sample-accurate by construction).
+- **Offline-render limit (Chromium):** Burns Synth-101 notes are scheduled from the main thread against the live context clock; an `OfflineAudioContext` render (even with `suspend()/resume()` scheduling) is silent. **(WS-E2)** Firefox 144 renders it offline (held-note rms 0.09, silent after release); the registry flag `offlineRender:false` describes Chromium. Delay effect renders offline fine (tail rms 0.0134 after a burst). Realtime AudioContext: Synth-101 rms 0.19, note-off silent; Delay rms 0.66. So bounce/export of WAM instruments needs per-plugin qualification (or a realtime-capture bounce). WCLAP renders offline correctly (it is sample-accurate by construction).
 - Community catalog (S): `https://www.webaudiomodules.com/community/plugins.json` (58 entries, HTTP 200 at research time). `wam-examples` repo: root MIT LICENSE but per-plugin package.json `UNLICENSED`/private -> not safe to vendor; too large for jsdelivr listing. `wam-community` npm 0.4.9 is 195 MB, no license field. Only Burns plugins vendored. More candidates need an individual license check (UNVERIFIED).
 
 ## 5. Recommended dæwæb architecture
@@ -136,13 +137,15 @@ Findings:
 Files (all dependency-free ES modules, no bundler; static paths work under `/d-w-b/`):
 
 ```
-src/plugins/host-contract.md          (to write: PluginInstance contract, mirrors RACK_ARCHITECTURE.md section 5)
+src/plugins/host-contract.md          DONE  PluginInstance contract, trust policy, failure model, timing rules
 src/plugins/wclap/wclap-core.mjs      DONE  pure host: parse imports, WASI stubs, WclapModule, WclapPlugin (Node/Worker/Worklet safe)
 src/plugins/wclap/wclap-processor.js  DONE  AudioWorkletProcessor 'wclap-processor'
 src/plugins/wclap/wclap-node.mjs      DONE  main thread: fetchWasm/fetchBundle, inspectWclap, WclapNode, bundleToSrcdoc
-src/plugins/wclap/adapter.mjs         TODO  WclapNode -> PluginInstance (below)
-src/plugins/wam/adapter.mjs           TODO  WAM -> PluginInstance (below)
-src/plugins/catalog.json              TODO  [{kind:'wclap'|'wam', url, pluginId, sha256, license, name}] verified at load
+src/plugins/wclap/wclap-host.js       DONE  (WS-E2) WclapNode -> PluginInstance
+src/plugins/wam/wam-host.js           DONE  (WS-E2) WAM -> PluginInstance
+src/plugins/registry.json (+registry.js) DONE (WS-E2) catalogue, replaces the planned catalog.json: id, adapter, kind, url, sha256, license, status
+src/plugins/index.js                  DONE  (WS-E2) loadPlugin / createPluginLoader / listPlugins / getPluginInfo
+src/plugins/{limits,hash,tar,wasm-scan,trust,instance,placeholder,panel}.js  DONE  (WS-E2)
 ```
 
 `PluginInstance` mapping (contract from RACK_ARCHITECTURE.md section 5):
@@ -165,10 +168,10 @@ Rules:
 - Editor open/close never changes audio state (PLUGIN_CRT_SPEC): iframe/GUI is torn down and rebuilt freely; plugin param/state lives in the node.
 - One `AudioContext` for the rack; `initializeWamHost(ctx)` once per context and cache `[groupId,groupKey]`. Add `wclap-processor.js` once per context (`added` WeakSet in `wclap-node.mjs`).
 - One wasm instance + memory per plugin instance (isolation + simple dispose). Cost = 1 memory (initial pages, e.g. Signalsmith 2 pages -> small); cap with `maximumMemoryPages` for shared memories that declare 32768 (2 GB virtual) so mobile browsers do not refuse (UNVERIFIED on mobile; option exists in core and mirrors `wclap-host-js` commit `75792ade…` "Honor plug-in-declared memory limits").
-- Verify `sha256` from `catalog.json` before `WebAssembly.compile` (untrusted binary, sandboxed by wasm, but protects against CDN/asset swaps). Placeholder on failure keeps saved state (adapter shim already does that).
+- Verify `sha256` from `registry.json` before `WebAssembly.compile` (untrusted binary, sandboxed by wasm, but protects against CDN/asset swaps). Placeholder on failure keeps saved state (adapter shim already does that).
 - Missing plugin => placeholder (already in `adapters/plugin.js`). Failed load must never throw out of `loadPlugin`.
-- Treat everything from a plugin as hostile: events sanitized on the way in (core); out-events/webview messages size-capped (TODO: cap `bytes.length`, e.g. 1 MiB per message and rate-limit); webview iframe sandbox without `allow-same-origin`.
-- Latency: WCLAP adds 0 extra buffering of its own (processes in the same render quantum, V: event time = frame offset). Message path main->worklet is async, so **always schedule with a lead time** (e.g. `ctx.currentTime + 0.02..0.05`) and with absolute ctx-clock timestamps; past timestamps land at frame 0 of the next block. Measured offline realtime factors (V, headless, Chromium 158): own gain 180x, own synth 220x, Clack gain 278x, Clack polysynth 263x, Signalsmith chorus 57x, reverb 38x (1 s of 48 kHz audio rendered offline in headless Chromium; a sanity ratio, not a CPU budget).
+- Treat everything from a plugin as hostile: events sanitized on the way in (core); out-events/webview messages size-capped (**WS-E2 done**: 1 MiB per message, 400 messages per second, 64 plugin events per block); webview iframe sandbox without `allow-same-origin`.
+- Latency: WCLAP adds 0 extra buffering of its own (processes in the same render quantum, V: event time = frame offset). Message path main->worklet is async, so **always schedule with a lead time** (e.g. `ctx.currentTime + 0.02..0.05`) and with absolute ctx-clock timestamps; past timestamps land at frame 0 of the next block. **(WS-E2)** The processor now splits `process()` at queued event frames, so timestamped events land on the exact sample even in plugins that apply all events at call start (measured offset 0 samples at quantum 128/256/1024/4096). On an `OfflineAudioContext` messages posted before `startRendering()` can arrive late; use `suspend(0)` + `await instance.sync()` (host-contract.md, Timing). Measured offline realtime factors (V, headless, Chromium 158): own gain 180x, own synth 220x, Clack gain 278x, Clack polysynth 263x, Signalsmith chorus 57x, reverb 38x (1 s of 48 kHz audio rendered offline in headless Chromium; a sanity ratio, not a CPU budget).
 - Dispose order: `closeWebview` -> `dispose` RPC (stop_processing, destroy, deinit, release memory) -> `disconnect`. After `dispose`, `process()` returns `false` once.
 
 ## 6. Borrowable code table
@@ -249,7 +252,7 @@ Facts (V, headless Chromium 158):
 - So the WCLAP host never posts memory; the worklet owns it (section 3). No isolation needed for: own plugins, Clack, Signalsmith Basics, Signalsmith C++ examples, Burns WAMs.
 - Isolation IS required if a plugin (a) uses wasi-threads, (b) imports shared memory and expects the host to share it with its own workers, (c) a WAM uses SAB for lower overhead (optional; SDK falls back to `postMessage`). None vendored. Mark such catalog entries `needsIsolation: true`, and load only when `crossOriginIsolated`, else show the plugin as unavailable with the reason.
 
-Decision: **default OFF**. If a future plugin needs it, use `coi-serviceworker`:
+Decision: **default OFF** (**WS-E2: confirmed**; no `src/plugins/coi/` exists. The full production QA passes identically with COOP/COEP on: 278/278). If a future plugin needs it, use `coi-serviceworker`:
 1. Copy `coi-serviceworker.js` (v0.1.7, sha256 `e97bbac6017322d48aa54a5bc7ce473c725a4b7376ff245002e0ba71c3dcdd7e`, MIT, from the commit in section 6) to the site root `/d-w-b/coi-serviceworker.js` (same directory as `index.html`; the service worker scope is the script's directory, i.e. `/d-w-b/`, matching Pages).
 2. First tag in `<head>`: `<script src="coi-serviceworker.js"></script>` (not `type=module`; it needs `document.currentScript`). Optional `window.coi = { coepCredentialless: () => true, quiet: true }` before it.
 3. Behavior (V locally, prefix `/d-w-b/`, no headers): SW registers (~one tick), logs "Reloading page to make use of updated COOP/COEP Service Worker", reloads once, and the page is `crossOriginIsolated:true` 167 ms after first navigation; SAB defined; shared-memory `postMessage` works; the SW adds `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: credentialless` (default) or `require-corp` (degrade), `Cross-Origin-Resource-Policy: cross-origin` (require-corp case). Check with `coi-sw-check.mjs`.
@@ -269,13 +272,13 @@ Decision: **default OFF**. If a future plugin needs it, use `coi-serviceworker`:
 | 5 | Burns bundles use `eval` | blocks a strict CSP |
 | 6 | Our WASI stubs have no filesystem (`fd_prestat_get` -> EBADF (8), `fd_read` -> ENOSYS (52), `fd_seek` -> ESPIPE (70)) | plugins that read bundle files via WASI FS fail. Tested plugins do not. Borrow `WebCLAP/wasi.wasm` (MIT) if needed. UNVERIFIED which real plugins need it |
 | 7 | Shared memory max 32768 pages (2 GB virtual) | desktop Chromium fine (V); mobile/Safari **UNVERIFIED**; use `maximumMemoryPages` cap |
-| 8 | Safari/iOS (AudioWorklet module imports, `DecompressionStream`, shared memory without isolation, `credentialless`) | **UNVERIFIED**; Firefox also untested |
+| 8 | Safari/iOS (AudioWorklet module imports, `DecompressionStream`, shared memory without isolation, `credentialless`) | **UNVERIFIED**; WebKit would not start here (missing libgtk-4 and others). **(WS-E2)** Firefox 144 headless: all 14 plugins load and render (section 13) |
 | 9 | wasm64 / wasi-threads WCLAPs | unsupported by host; need isolation + thread spawn code (`wasi_thread_spawn` import) not written |
 | 10 | `clap.gui` calls (`create/show/hide/set_size`) are not issued; only `setWebviewOpen` | UNVERIFIED need; add a call if a plugin requires it |
-| 11 | Plugin trap kills only that instance (message `error`); no auto-restart, no watchdog for infinite loops inside `process` (would stall the whole audio thread) | accepted for now; consider CPU-time guard by measuring `currentTime` vs blocks (UNVERIFIED) |
-| 12 | Message flood from plugin (`out-events`, `webview-message`) not rate-limited | TODO caps (section 5) |
+| 11 | Plugin trap kills only that instance (message `error`); no auto-restart, no watchdog for infinite loops inside `process` (would stall the whole audio thread) | **(WS-E2)** a trap now marks the instance `failed` and the node passes audio through (effects) or is silent (instruments); a user module's init code runs in a throwaway Worker with a timeout. An infinite loop inside `process()` stays unpreventable (accepted, documented) |
+| 12 | Message flood from plugin (`out-events`, `webview-message`) not rate-limited | **(WS-E2) done**: 64 events per block, 1 MiB and 400 messages per second per webview, queue cap 4096 |
 | 13 | Multiple instances: each has its own wasm memory (Signalsmith: 2 pages initial, grows). Worst-case memory = instances x max | monitor; cap pages |
-| 14 | Block sizes > 512 frames | UNVERIFIED (chunk in `process()` if `renderSizeHint` > 512) |
+| 14 | Block sizes > 512 frames | **(WS-E2) verified** in Chromium with `renderSizeHint` 256/1024/4096: gain exact, automation offset 0 samples (the processor chunks to `max_frames` 1024). Firefox ignores `renderSizeHint` |
 | 15 | Realtime glitch behavior under load, real output devices, Bluetooth latency | **UNVERIFIED** (headless, no device) |
 | 16 | Webview UIs with relative `fetch`/workers inside the bundle | `srcdoc` inlining won't work; fall back to the page-proxy service worker pattern (S, not built) |
 | 17 | WAM `connectEvents` wam->wam routing, multi-WAM groups, hostGroupKey sharing across contexts | UNVERIFIED |
@@ -285,7 +288,7 @@ Decision: **default OFF**. If a future plugin needs it, use `coi-serviceworker`:
 
 ## 12. UNVERIFIED claims (collected)
 
-- Safari/iOS/Firefox/Android behavior of everything above.
+- Safari/iOS/Android behavior of everything above (**WS-E2**: Firefox 144 headless is now covered, section 13).
 - Realtime glitch-free performance on a real audio device; CPU budget per instance.
 - `coi-serviceworker` `credentialless` on Safari; third-party embeds under COEP.
 - That all WAM time-stamped events in the past play immediately for every plugin; `connectEvents` routing.
@@ -294,4 +297,39 @@ Decision: **default OFF**. If a future plugin needs it, use `coi-serviceworker`:
 - wasm64 and wasi-threads WCLAPs (host unsupported, no sample available).
 - Why `as-clap` aborts in the AssemblyScript runtime.
 - License intent of the unlicensed repos (browser-test-host, wclap-host-js, WAM sdk repo, burns-audio-wam).
-- Block sizes above 512 frames; surround/sidechain buses.
+- Surround/sidechain buses. (Block sizes above 512 frames: verified, WS-E2.)
+
+## 13. Production host: results and decisions (WS-E2)
+
+Code: `src/plugins/` (see section 5 table). Contract: `src/plugins/host-contract.md`. Licences: `THIRD-PARTY-NOTICES.md` (root) and `src/plugins/THIRD-PARTY-NOTICES.md` (shipped copy; the Pages workflow packages `src/` only).
+
+Verified (all numbers from `scripts/plugin-qa.py`, `tests/plugin-*.test.js`, `npm test`):
+
+| check | result |
+|---|---|
+| node tests `tests/plugin-*.test.js` | 63/63 (processor 11, registry 11, hash+trust 11, tar+wasm 11, host 16, fuzz 3) |
+| `npm test` (whole repo, includes other workstreams' tests) | 664/664 |
+| research probe `wclap-probe.mjs`, `browser-qa.mjs`, `browser-qa.mjs --coi` | 126/126, 59/59, 59/59 (unchanged) |
+| `plugin-qa.py` Chromium plain / `/d-w-b/` prefix / COI | 278/278 each, 834 total, 0 skipped |
+| `plugin-qa.py` Firefox 144 headless, plain | 260 passed, 0 failed, 8 skipped (no audio sink: realtime-clock checks; no `renderSizeHint`; no `--expose-gc`) |
+| WebKit | not run: `playwright install webkit` downloads, then the launch fails on missing host libraries (libgtk-4.so.1, libgraphene-1.0.so.0, libwoff2dec, libevent-2.1, libgstgl-1.0, libavif.so.16, libenchant-2, libsecret-1, libwayland-server, libmanette-0.2, libGLESv2). Not a proxy problem |
+| exact gain | daewaeb -5.9999 dB for -6 dB; Clack volume 0.5 = -6.0206 dB; Burns delay wet=0 = 0.00 dB (also Firefox: -6.00 / -6.02) |
+| timestamped automation | Clack gain, daewaeb Invert, Burns lowpass change at the stamped sample (offset 0 samples; at quantum 128/256/1024/4096) |
+| latency | Signalsmith limiter 882 samples, crunch 32, all others 0; Burns hint (128) ignored |
+| lifecycle | 20x load/dispose per plugin: 0 retained nodes, heap growth under 0.05 MiB (realtime context) |
+| failure model | flipped byte, truncation, corrupt header, hung fetch, unknown id, unsupported entry, bad state: always a placeholder, rack keeps passing audio, saved blob returned unchanged, retry works, 800 ms timeout gives a placeholder after 801 ms |
+
+Findings that changed the code:
+1. Offline contexts deliver main-thread messages late: added `instance.sync()` and the `suspend(0)` recipe. Firefox has no `OfflineAudioContext.suspend()`; there the QA posts before `startRendering()` (best effort) and still measured offset 0.
+2. The WAM SDK ParamMgr ramps toward a lone future automation event: a one-sample-earlier anchor event makes it a step (`{ramp:true}` keeps the ramp).
+3. `getCompensationDelay()` = 128 from the Burns plugins: ignored over 1 s.
+4. `allNotesOff` released channel 0 only: now every channel with a held note.
+5. A race in the WAM create path destroyed the node early (15 s load, 0 params): fixed (loads in 30-65 ms).
+
+Decisions and open items:
+- **COI: off, not needed** (section 10 stands). `needsIsolation` is honoured by `loadPlugin` for future entries.
+- **Burns plugins and WAM SDK licences (decision needed from the repository owner).** `boourns/burns-audio-wam` and `webaudiomodules/sdk` have no LICENSE file; MIT is stated only in package metadata. They ship `status:'ok'`, `licenseEvidence:'package-metadata'`, flagged UNVERIFIED in the notices. To withdraw them from the catalogue set `status:'dev-only'` in `registry.json` (hidden from `listPlugins`, load needs `allowDevOnly:true`). Without the SDK no WAM loads.
+- WASI-SDK runtime code inside the Signalsmith binaries, Rust std in the Clack binaries and two minified helper scripts in the Signalsmith editor have no notices upstream (UNVERIFIED, listed in the notices).
+- Rack state v1 `plugin` has strict keys: a user-supplied url/file plugin cannot be persisted, and `RACK_LIMITS.maxPluginState` (128 K base64) is lower than the host's 1 MiB state cap.
+- Shim changes requested of the rack owner: `await instance.refreshState?.()` before `saveState()`, surface `status.state==='placeholder'` + `retry()`, keep the original blob after a failed `loadState`, timed automation via `adapter.instance.setParam(id, v, t)`.
+- Known limits: infinite loop in plugin `process()`; exported memory without a declared maximum is monitored, not capped; verify-then-`import(url)` gap for bundled WAMs; Burns bundles need `unsafe-eval` under a future CSP.

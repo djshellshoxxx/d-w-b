@@ -54,6 +54,12 @@ async ({ base, mode, browserName, only, quick }) => {
   const rackState = await import(base + 'src/rack/core/rack-state.js');
   const { RackRuntime, createDefaultRegistry, FALLBACK_DEPS } = audio;
   const SR = 44100;
+  // Browser capabilities. Firefox has no OfflineAudioContext.suspend(); a headless browser without an audio device never starts a realtime
+  // AudioContext. Scenarios degrade to best-effort delivery (no suspend) or skip (no clock) and say so; nothing is faked.
+  const hasSuspend = typeof OfflineAudioContext.prototype.suspend === 'function';
+  const resumeRt = async ctx => { await Promise.race([ctx.resume(), sleep(2500)]); return ctx.state === 'running'; };
+  const realtimeOk = await (async () => { try { const c = new AudioContext(); const ok = await resumeRt(c); c.close().catch(() => {}); return ok; } catch { return false; } })();
+  results.push({ scenario: 'S0 browser capabilities', name: `${browserName}: OfflineAudioContext.suspend=${hasSuspend}, realtime AudioContext runs=${realtimeOk}, AudioWorklet=${typeof AudioWorkletNode}, crossOriginIsolated=${globalThis.crossOriginIsolated}`, value: { hasSuspend, realtimeOk }, pass: true });
   const MON = 1 + (0.8 - 0.7) / 0.3; // monitor level 0.8 on the 0.7 = unity taper
   const db = x => 20 * Math.log10(x);
   const want = name => !only || name.toLowerCase().includes(only.toLowerCase());
@@ -112,10 +118,16 @@ async ({ base, mode, browserName, only, quick }) => {
     for (const d of devices) if (d.kind.startsWith('plugin-')) await r.runtime.getAdapter(d.id).whenSettled();
     const adapter = devices.some(d => d.id === 'plug') ? r.runtime.getAdapter('plug') : null;
     const barrier = async () => { await adapter?.instance?.sync?.(); };
-    const suspended = [r.context.suspend(0).then(async () => {
-      try { if (before) await before(r); for (const m of midi) r.runtime.sendMidi('seq', m); await barrier(); } finally { r.context.resume(); }
-    })];
-    for (const [time, fn] of at) suspended.push(r.context.suspend(time).then(async () => { try { await fn(r); await barrier(); } finally { r.context.resume(); } }));
+    const suspended = [];
+    if (hasSuspend) {
+      suspended.push(r.context.suspend(0).then(async () => {
+        try { if (before) await before(r); for (const m of midi) r.runtime.sendMidi('seq', m); await barrier(); } finally { r.context.resume(); }
+      }));
+      for (const [time, fn] of at) suspended.push(r.context.suspend(time).then(async () => { try { await fn(r); await barrier(); } finally { r.context.resume(); } }));
+    } else {
+      // no suspend(): post before startRendering (best effort; delivery relative to block 0 is up to the browser). `at` hooks cannot run.
+      if (before) await before(r); for (const m of midi) r.runtime.sendMidi('seq', m); await Promise.race([barrier(), sleep(500)]);
+    }
     const buffer = await r.context.startRendering();
     await Promise.all(suspended);
     r.runtime.flush();
@@ -184,6 +196,7 @@ async ({ base, mode, browserName, only, quick }) => {
   // ---- S2b: the WAM instrument, on a running clock ------------------------------------------------
   await run('S2', !quick, async () => {
     const S = 'S2b WAM synth101 (realtime clock)';
+    if (!realtimeOk) { skip(S, 'no running realtime AudioContext in this browser/environment (no audio sink); the WAM instrument check needs a running clock'); return; }
     const rt = rig(1, { realtime: true });
     try {
       await rt.context.resume();
@@ -358,7 +371,7 @@ async ({ base, mode, browserName, only, quick }) => {
     const S = 'S7 GUI create/destroy/re-create';
     const host = document.createElement('div'); document.body.appendChild(host);
     for (const [id, param, value] of [['uk.co.signalsmith.basics.chorus', '1223226259', 0.8], ['app.daewaeb.gain', '0', -12], ['com.sequencerParty.simpleDelay', 'wet', 0.66], ['uk.co.signalsmith.basics.limiter', '224108168', 0.25]]) {
-      const ctx = new AudioContext({ sampleRate: SR }); await ctx.resume();
+      const ctx = new AudioContext({ sampleRate: SR }); await resumeRt(ctx);
       const inst = await LOADER(await descOf(id), { context: ctx });
       const node = inst.node; inst.setParam(param, value);
       const src = ctx.createOscillator(); src.connect(node); node.connect(ctx.destination); src.start();
@@ -382,7 +395,8 @@ async ({ base, mode, browserName, only, quick }) => {
       const h2 = await inst.createGui(el2, { width: 640, height: 360 });
       await sleep(300);
       check(S, `${id}: re-create works (${h2?.kind}) and state was not reset`, h2 && el2.childElementCount > 0 && inst.getParam(param) === valueBefore && inst.node === node, [valueBefore, inst.getParam(param)]);
-      if (blocks0 !== null) { await sleep(150); const blocks1 = await blocks(), d = await inst.diag(); check(S, `${id}: the same processor kept rendering through the editor cycle (blocks ${blocks0} -> ${blocks1}, errors ${d.errors}, failed ${d.failed})`, blocks1 > blocks0 && d.errors === 0 && !d.failed, d); }
+      if (blocks0 !== null && !ctx.state.startsWith('running')) skip(S, `${id}: processor-keeps-rendering check needs a running clock (context is ${ctx.state}, no audio sink)`);
+      else if (blocks0 !== null) { await sleep(150); const blocks1 = await blocks(), d = await inst.diag(); check(S, `${id}: the same processor kept rendering through the editor cycle (blocks ${blocks0} -> ${blocks1}, errors ${d.errors}, failed ${d.failed})`, blocks1 > blocks0 && d.errors === 0 && !d.failed, d); }
       inst.destroyGui(); inst.destroyGui(); // idempotent
       const c1 = host.appendChild(document.createElement('div')), c2 = host.appendChild(document.createElement('div'));
       const [again1, again2] = await Promise.all([inst.createGui(c1), inst.createGui(c2)]);
@@ -401,7 +415,7 @@ async ({ base, mode, browserName, only, quick }) => {
     if (typeof globalThis.gc !== 'function') skip(S, 'run with --js-flags=--expose-gc for heap/GC checks');
     for (const id of ['org.rust-audio.clack.gain', 'uk.co.signalsmith.basics.chorus', 'com.sequencerParty.simpleDelay']) {
       // An OfflineAudioContext that never renders keeps its worklet nodes alive by design, so the GC check uses a running realtime context.
-      const ctx = new AudioContext({ sampleRate: SR }); await ctx.resume();
+      const ctx = new AudioContext({ sampleRate: SR }); await resumeRt(ctx);
       const warm = await LOADER(await descOf(id), { context: ctx }); await warm.dispose(); await gc();
       const heap0 = performance.memory?.usedJSHeapSize ?? 0, stats0 = P.getHostStats();
       const refs = [];
@@ -570,7 +584,9 @@ async ({ base, mode, browserName, only, quick }) => {
     // big render quanta (Web Audio 1.1 renderSizeHint), if this browser has them: gain exactness and sample-exact automation must survive
     for (const quantum of quick ? [] : [256, 1024, 4096]) {
       try {
-        const Ar = await render(0.9, [SRC(), MONITOR], direct, { quantum }); const a = rms(Ar.buffer, 0.3, 0.8); finish(Ar);
+        const Ar = await render(0.9, [SRC(), MONITOR], direct, { quantum }); const a = rms(Ar.buffer, 0.3, 0.8);
+        if (Ar.context.renderQuantumSize !== quantum) { skip(S, `render quantum ${quantum}: this browser ignores renderSizeHint (context.renderQuantumSize=${Ar.context.renderQuantumSize}), so it renders at 128`); finish(Ar); continue; }
+        finish(Ar);
         const r = await render(0.9, [SRC(), await plugDevice('org.rust-audio.clack.gain'), MONITOR], viaPlug, { quantum, before: async x => { x.runtime.getAdapter('plug').setParam('1', 0.5); } });
         near(S, `render quantum ${quantum} (context.renderQuantumSize=${r.context.renderQuantumSize}): clack gain 0.5 level vs unplugged (dB), ready=${ready(r)}`, db(rms(r.buffer, 0.3, 0.8) / a), db(0.5), 0.05, 'dB');
         finish(r);

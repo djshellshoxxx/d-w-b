@@ -31,6 +31,62 @@ export function inputNorm(input) {
 }
 
 /**
+ * Build the decorative (aria-hidden) knob graphic: LED arc, skirt, cap and pointer. The real range input is placed over it.
+ * @returns {HTMLSpanElement}
+ */
+export function createKnob() {
+  const knob = document.createElement('span');
+  knob.className = 'knob';
+  knob.setAttribute('aria-hidden', 'true');
+  for (const part of ['ring', 'skirt', 'cap', 'ptr']) knob.append(Object.assign(document.createElement('i'), { className: `knob-${part}` }));
+  return knob;
+}
+
+/**
+ * Point a decorative knob at the value of its range input (sets --knob-angle/-pos/-lo/-hi). Bipolar inputs
+ * (min < 0 < max, e.g. pan) light the arc outward from the centre detent.
+ * @param {HTMLElement} knob
+ * @param {HTMLInputElement} input
+ */
+export function syncKnob(knob, input) {
+  const pos = inputNorm(input);
+  const bipolar = Number(input.min) < 0 && Number(input.max) > 0;
+  const from = bipolar ? Math.min(pos, 0.5) : 0;
+  const to = bipolar ? Math.max(pos, 0.5) : pos;
+  knob.style.setProperty('--knob-angle', `${-135 + pos * 270}deg`);
+  knob.style.setProperty('--knob-pos', String(pos));
+  knob.style.setProperty('--knob-lo', `${from * 270}deg`);
+  knob.style.setProperty('--knob-hi', `${to * 270}deg`);
+}
+
+/**
+ * Wrap a range input in a knob dial: decorative knob graphic (and optional L / R end legends) with the real input laid
+ * over it. The input is moved into the dial; the graphic follows its value on `input` and `change`.
+ * @param {HTMLInputElement} input
+ * @param {{ends?: boolean}} [options] ends: add aria-hidden "L" and "R" legends (pan)
+ * @returns {{dial: HTMLSpanElement, sync: () => void}}
+ */
+export function createDial(input, { ends = false } = {}) {
+  const dial = document.createElement('span');
+  dial.className = 'knob-wrap';
+  const knob = createKnob();
+  dial.append(knob);
+  if (ends) {
+    const legend = document.createElement('span');
+    legend.className = 'pan-ends';
+    legend.setAttribute('aria-hidden', 'true');
+    legend.append(Object.assign(document.createElement('i'), { textContent: 'L' }), Object.assign(document.createElement('i'), { textContent: 'R' }));
+    dial.append(legend);
+  }
+  dial.append(input);
+  const sync = () => syncKnob(knob, input);
+  sync();
+  input.addEventListener('input', sync);
+  input.addEventListener('change', sync);
+  return { dial, sync };
+}
+
+/**
  * Delegate knob gestures for every `selector` input below `root` (works across re-renders of the children).
  * @param {HTMLElement} root stable container
  * @param {string} selector CSS selector of the overlay range inputs

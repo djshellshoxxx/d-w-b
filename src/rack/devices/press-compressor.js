@@ -171,10 +171,7 @@ export function front(ctx) {
 
   const scr = el.dwb.byId.get('curve');
   screenApi = mountScreen(scr, { tint: 'green', scene: compressorScene(params), preserve: 'none' });
-  screenApi.labels([
-    { x: 0.04, y: 0.04, text: 'OUT', anchor: 'start', vAnchor: 'top' },
-    { x: 0.96, y: 0.97, text: 'IN DB', anchor: 'end', vAnchor: 'bottom' }
-  ]);
+  screenApi.labels([{ x: 0.96, y: 0.97, text: 'IN DB', anchor: 'end', vAnchor: 'bottom' }]);
   hotspot = addHotspot(scr, describeCompressor(params), () => built.fire('open', { tool: 'effects' }));
 
   const gr = ladder({ segments: GR_SEGMENTS, horizontal: true, scale: 'linear', label: 'Gain reduction' });
@@ -182,8 +179,9 @@ export function front(ctx) {
   const grRow = h('div', { class: 'c2-meter', style: { '--lw': 22 } }, h('span', { class: 'c2-meter__name', 'aria-hidden': 'true', text: 'GR' }), gr.el, grVal);
   const outRow = meterRow('Out', { width: 22 });
   const note = h('span', { class: 'c2-note', 'aria-hidden': 'true', text: 'SC REAR: NOT KEYED', title: 'The sidechain jack is on the rear panel. It is metered only and does not key this compressor.' });
+  const makeup = h('span', { class: 'c2-note', 'aria-hidden': 'true', title: 'Automatic make-up gain of the Web Audio compressor: 0.6 times the reduction at full scale.' });
   const noteSr = h('span', { class: 'c2-sr', text: 'The sidechain input is on the rear panel. It is metered only and does not key this compressor.' });
-  fillSpacer(el, 'meters', h('div', { class: 'c2-stack' }, grRow, outRow.el, note, noteSr));
+  fillSpacer(el, 'meters', h('div', { class: 'c2-stack' }, grRow, outRow.el, makeup, note, noteSr));
 
   let lastGr = '';
   function paint(live) {
@@ -194,6 +192,8 @@ export function front(ctx) {
     if (text !== lastGr) { lastGr = text; grVal.textContent = text; }
     outRow.set(t?.peakOut ?? m?.peak);
     screenApi.draw(compressorScene(params, { inputDb: peakToDb(t?.peakIn) }));
+    const mk = `MAKE-UP ${signed(makeupDb(params), 1)} DB`;
+    if (makeup.textContent !== mk) makeup.textContent = mk;
     const label = describeCompressor(params);
     hotspot.setAttribute('aria-label', label);
     hotspot.title = label;
