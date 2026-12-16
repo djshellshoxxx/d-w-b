@@ -100,6 +100,8 @@ export class CableLayer {
     // keep draw order = state order so later cables cross earlier ones consistently
     let prev = null;
     for (const cable of state.cables) { const rec = this.#recs.get(cable.id); if (prev ? prev.nextSibling !== rec.g : this.#gCables.firstChild !== rec.g) this.#gCables.insertBefore(rec.g, prev ? prev.nextSibling : this.#gCables.firstChild); prev = rec.g; }
+    // roving tab stop: exactly one cable is reachable with Tab, arrows move between the others
+    if (!state.cables.some(c => this.#recs.get(c.id)?.g.tabIndex === 0) && state.cables.length) this.#recs.get(state.cables[0].id).g.tabIndex = 0;
     this.schedule();
   }
 

@@ -476,6 +476,8 @@ def scenario_patch(browser, origin, report):
         page.keyboard.press('Delete')
         s.settle(250)
         report.check('patch', 'keyboard: Delete on a connected jack removes its cable', len(s.state()['cables']) == n0, f'{len(s.state()["cables"])} vs {n0}')
+        stops = s.js("() => document.querySelectorAll('.dwb-cable:not([data-ghost])[tabindex=\"0\"]').length")
+        report.check('patch', 'keyboard: exactly one cable is a Tab stop (roving), arrows move between cables', stops == 1, f'{stops} tab stops')
         # cable select + Delete: pick the first cable in the DOM
         first = page.locator('.dwb-cable:not([data-ghost]) .hit').first
         cid = s.js("() => document.querySelector('.dwb-cable:not([data-ghost])').dataset.id")

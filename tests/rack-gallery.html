@@ -33,11 +33,11 @@ export const EQ_SPEC = {
   units: 2, name: 'Contour', model: 'EQ-3', theme: { finish: 'black', accent: '#36d1c4' },
   sections: [
     { caption: 'Shelves', items: [
-      { type: 'knob', param: 'low', label: 'Low', min: -15, max: 15, step: 0.5, initial: 0, unit: ' dB', cap: 'silver', size: 14 },
-      { type: 'knob', param: 'high', label: 'High', min: -15, max: 15, step: 0.5, initial: 0, unit: ' dB', cap: 'silver', size: 14 } ] },
-    { caption: 'Mid', items: [{ type: 'knob', param: 'mid', label: 'Gain', min: -15, max: 15, step: 0.5, initial: 3, unit: ' dB', cap: 'silver', size: 18 }] },
+      { type: 'knob', param: 'low', label: 'Low', min: -12, max: 12, step: 0.5, initial: 2, unit: ' dB', cap: 'silver', size: 14 },
+      { type: 'knob', param: 'high', label: 'High', min: -12, max: 12, step: 0.5, initial: 1.5, unit: ' dB', cap: 'silver', size: 14 } ] },
+    { caption: 'Mid', items: [{ type: 'knob', param: 'mid', label: 'Gain', min: -12, max: 12, step: 0.5, initial: -3, unit: ' dB', cap: 'silver', size: 18 }] },
     { caption: 'Response', grow: 1, items: [{ type: 'screen', id: 'curve', w: 120, h: 48, kind: 'lcd', tint: 'dark', label: 'EQ response' }] },
-    { caption: 'Level', items: [{ type: 'ladder', segments: 10, label: 'In', bind: 'meter.peak' }, { type: 'button', param: 'bypass', label: 'In', mode: 'toggle', led: 'green', on: true }] }
+    { caption: 'Level', items: [{ type: 'ladder', segments: 10, label: 'In', bind: 'meter.peak' }, { type: 'power' }] }
   ]
 };
 export const SEQ_SPEC = {
@@ -59,14 +59,31 @@ export const SEQ_SPEC = {
 const FINISH = { clock: 'black', sequencer: 'black', instrument: 'champagne', mixer: 'black', effect: 'steel', source: 'black', sink: 'steel', host: 'black', utility: 'white', power: 'black' };
 const ACCENT = { clock: '#ffb000', sequencer: '#6fe3ff', instrument: '#e8590c', mixer: '#f1f1ee', effect: '#36d1c4', source: '#86f7a0', sink: '#ff3b30', host: '#ff8a3d', utility: '#16171a', power: '#e8e4da' };
 function drawRoll(canvas) {
-  const c = canvas.getContext('2d'); const w = canvas.width = 580, hgt = canvas.height = 300;
+  const c = canvas.getContext('2d'); const w = canvas.width = 580, hgt = canvas.height = 300, kb = 54;
   c.fillStyle = '#031416'; c.fillRect(0, 0, w, hgt);
   c.strokeStyle = 'rgba(111,227,255,.18)'; c.lineWidth = 1;
-  for (let x = 0; x <= w; x += 36) { c.beginPath(); c.moveTo(x, 0); c.lineTo(x, hgt); c.stroke(); }
-  for (let y = 0; y <= hgt; y += 20) { c.beginPath(); c.moveTo(0, y); c.lineTo(w, y); c.stroke(); }
+  for (let x = kb; x <= w; x += 36) { c.beginPath(); c.moveTo(x, 0); c.lineTo(x, hgt); c.stroke(); }
+  for (let y = 0; y <= hgt; y += 20) { c.beginPath(); c.moveTo(kb, y); c.lineTo(w, y); c.stroke(); }
+  // piano keyboard strip: 15 rows, black keys on the usual pattern
+  const black = new Set([1, 3, 6, 8, 10]);
+  for (let r = 0; r < 15; r++) {
+    const pitch = (14 - r) % 12;
+    c.fillStyle = black.has(pitch) ? '#101820' : '#e9f4f4'; c.fillRect(0, r * 20, black.has(pitch) ? kb * 0.62 : kb, 19);
+    if (!black.has(pitch)) { c.fillStyle = '#9fb8b8'; c.fillRect(0, r * 20 + 19, kb, 1); }
+  }
   c.fillStyle = '#6fe3ff';
-  [[1,5,3],[3,7,2],[5,4,3],[8,9,4],[11,6,2],[13,8,3],[2,12,2],[6,11,3],[10,13,2]].forEach(([x,y,l]) => c.fillRect(x*36+2, y*20+2, l*36-4, 16));
-  c.fillStyle = '#fff'; c.fillRect(250, 0, 2, hgt);
+  [[1,5,3],[3,7,2],[5,4,3],[8,9,4],[11,6,2],[13,8,3],[2,12,2],[6,11,3],[10,13,2]].forEach(([x,y,l]) => c.fillRect(kb + x*34+2, y*20+2, l*34-4, 16));
+  c.fillStyle = '#fff'; c.fillRect(kb + 7 * 34, 0, 2, hgt);
+}
+function drawCurve(canvas) {
+  const c = canvas.getContext('2d'); const w = canvas.width = 480, hgt = canvas.height = 192;
+  c.fillStyle = '#04100f'; c.fillRect(0, 0, w, hgt);
+  c.strokeStyle = 'rgba(54,209,196,.2)'; c.lineWidth = 1;
+  for (let x = 0; x <= w; x += 48) { c.beginPath(); c.moveTo(x, 0); c.lineTo(x, hgt); c.stroke(); }
+  for (let y = 0; y <= hgt; y += 32) { c.beginPath(); c.moveTo(0, y); c.lineTo(w, y); c.stroke(); }
+  c.strokeStyle = '#36d1c4'; c.lineWidth = 3; c.beginPath();
+  for (let x = 0; x <= w; x++) { const f = x / w; const y = hgt / 2 - 44 * Math.exp(-((f - 0.12) ** 2) / 0.01) + 30 * Math.exp(-((f - 0.5) ** 2) / 0.02) - 26 * Math.exp(-((f - 0.88) ** 2) / 0.012); x ? c.lineTo(x, y) : c.moveTo(x, y); }
+  c.stroke();
 }
 function genericSpec(device, d) {
   const u = d.units, role = d.role;
@@ -137,6 +154,7 @@ function panelsDemo() {
   const mm = Number(q.get('mm') ?? 1.5);
   const demo = document.createElement('div'); demo.className = 'demo'; root.append(demo);
   const eq = panel(EQ_SPEC); const seq = panel(SEQ_SPEC);
+  const curve = document.createElement('canvas'); curve.style.cssText = 'width:100%;height:100%;display:block'; drawCurve(curve); eq.dwb.byId.get('curve').mount(curve);
   const cv = document.createElement('canvas'); cv.style.cssText = 'width:100%;height:100%;display:block'; drawRoll(cv); seq.dwb.byId.get('roll').mount(cv);
   const d = getKind('press-compressor'); const st = createDefaultRack();
   const rear = rearPanel(d, st.devices.find(x => x.id === 'comp'), indexCables(st), { state: st, number: 3 });
