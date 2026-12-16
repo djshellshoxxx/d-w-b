@@ -18,11 +18,20 @@ const settle = async () => { for (let i = 0; i < 6; i++) { await new Promise(res
 const device = (state = '') => ({ id: 'p', params: {}, plugin: { adapter: 'wclap', pluginId: 'x', version: '1', assetSha256: '', state } });
 const deferred = () => { let resolve; let reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 
-/** Make every shim refresh timeout (3 s) fire almost at once so a hung refreshState cannot slow the suite. */
+/** The shim's 3 s refresh time limits become manual timers fired by fireTimeouts(): deterministic, and a hung refreshState cannot slow the suite. */
+const manualTimeouts = [];
+const fireTimeouts = () => { for (const job of manualTimeouts.splice(0)) { if (!job.cancelled) job.cb(); } };
 async function withFastTimeouts(fn) {
-  const real = globalThis.setTimeout;
-  globalThis.setTimeout = (cb, ms, ...args) => real(cb, ms === 3000 ? 2 : ms, ...args);
-  try { return await fn(); } finally { globalThis.setTimeout = real; }
+  const realSet = globalThis.setTimeout;
+  const realClear = globalThis.clearTimeout;
+  globalThis.setTimeout = (cb, ms, ...args) => {
+    if (ms !== 3000) return realSet(cb, ms, ...args);
+    const job = { cb: () => cb(...args), cancelled: false };
+    manualTimeouts.push(job);
+    return job;
+  };
+  globalThis.clearTimeout = handle => { if (handle && typeof handle === 'object' && 'cancelled' in handle) handle.cancelled = true; else realClear(handle); };
+  try { return await fn(); } finally { globalThis.setTimeout = realSet; globalThis.clearTimeout = realClear; manualTimeouts.length = 0; }
 }
 
 /** Collect unhandled rejections for the duration of `fn` (each fuzz run asserts there are none). */
@@ -51,10 +60,10 @@ function createWorld(context, rng, { hostile = true } = {}) {
     const handles = new Set();
     let generation = 0;
     const mode = {
-      loadState: pickOr(['true', 'true', 'false', 'throw', 'slow'], 'true'),
-      refresh: pickOr(['ok', 'ok', 'reject', 'hang', 'slow'], 'ok'),
+      loadState: pickOr(['true', 'true', 'false', 'throw', 'slow'], rng.pick(['true', 'slow'])),
+      refresh: pickOr(['ok', 'ok', 'reject', 'hang', 'slow'], rng.pick(['ok', 'slow'])),
       save: pickOr(['bytes', 'bytes', 'bytes', 'bytes', 'empty', 'throw', 'string', rng.bool(0.15) ? 'huge' : 'bytes'], 'bytes'),
-      gui: pickOr(['ok', 'ok', 'null', 'throw', 'slow'], 'ok'),
+      gui: pickOr(['ok', 'ok', 'null', 'throw', 'slow'], rng.pick(['ok', 'slow'])),
       setParam: pickOr(['true', 'false', 'throw'], 'true'),
       dispose: pickOr(['ok', 'ok', 'throw', 'reject'], 'ok'),
     };
@@ -139,7 +148,7 @@ function createWorld(context, rng, { hostile = true } = {}) {
   function produce(why) {
     world.loads++;
     const roll = rng.int(100);
-    if (!hostile) return Promise.resolve(roll < 70 ? tracked(realInstance()) : tracked(placeholder()));
+    if (!hostile) return maybeSlow(() => (roll < 70 ? tracked(realInstance()) : tracked(placeholder())));
     if (roll < 36) return maybeSlow(() => tracked(realInstance()));
     if (roll < 40) return maybeSlow(() => world.current?.() ?? null);
     if (roll < 62) return maybeSlow(() => tracked(placeholder()));
@@ -158,6 +167,7 @@ function createWorld(context, rng, { hostile = true } = {}) {
     return produce('load');
   };
   world.releaseAll = async () => {
+    fireTimeouts();
     for (let round = 0; round < 8 && world.gates.length; round++) {
       const gates = world.gates.splice(0);
       for (const g of gates) g.resolve();
@@ -165,6 +175,15 @@ function createWorld(context, rng, { hostile = true } = {}) {
     }
   };
   return world;
+}
+
+/** Release gates (including ones created while we wait) until `promise` settles; fails instead of hanging. */
+async function drive(world, promise, label, describe = () => '') {
+  let finished = false;
+  const guarded = promise.then(value => { finished = true; return value; }, error => { finished = true; throw error; });
+  for (let round = 0; round < 60 && !finished; round++) { await world.releaseAll(); await settle(); }
+  assert.ok(finished, `${label}: still pending after every gate was released ${describe()}`);
+  return guarded;
 }
 
 /** Everything that must hold when the adapter is idle and not disposed. */
@@ -215,14 +234,15 @@ async function runOnce(seed, { hostile = true, steps = 60, original = b64(1, 2, 
   world.current = () => adapter.instance;
   const label = `seed ${seed}`;
   const pendingCalls = [];
+  const track = (name, promise) => { const entry = { name, done: false }; pendingCalls.push(promise.then(v => { entry.done = true; return v; })); pendingCalls.names = (pendingCalls.names ?? []).concat(entry); };
   const container = { ownerDocument: null };
   let disposed = false;
   const ops = [
-    () => pendingCalls.push(adapter.retry()),
-    () => pendingCalls.push(adapter.retry()),
-    () => pendingCalls.push(adapter.refreshState()),
-    () => pendingCalls.push(adapter.adoptLiveState()),
-    () => pendingCalls.push(adapter.createGui(container, { width: 4, height: 4 }).catch(() => null)),
+    () => track('retry', adapter.retry()),
+    () => track('retry', adapter.retry()),
+    () => track('refreshState', adapter.refreshState()),
+    () => track('adoptLiveState', adapter.adoptLiveState()),
+    () => track('createGui', adapter.createGui(container, { width: 4, height: 4 }).catch(() => null)),
     () => adapter.destroyGui(),
     () => { adapter.saveState(); },
     () => { adapter.setParam(rng.pick(['cutoff', 'res', '__proto__', 'x'.repeat(80)]), rng.pick([0, 0.5, 1, NaN, Infinity, 'x']), rng.pick([undefined, 0, 1.5, -2, NaN])); },
@@ -231,6 +251,7 @@ async function runOnce(seed, { hostile = true, steps = 60, original = b64(1, 2, 
     () => { const inst = adapter.instance; if (inst?.kind === 'real') { inst.status = { state: rng.pick(['ready', 'failed']), reason: 'r', code: 'failed', warnings: ['w'] }; inst.emit('status', inst.status); } },
     () => { for (const g of world.gates.splice(0, rng.int(3) + 1)) g.resolve(); },
     () => { void adapter.whenSettled(); },
+    () => fireTimeouts(),
   ];
   for (let i = 0; i < steps && !disposed; i++) {
     if (rng.bool(0.04) && i > 3) { adapter.dispose(); disposed = true; if (rng.bool(0.3)) adapter.dispose(); continue; }
@@ -239,12 +260,9 @@ async function runOnce(seed, { hostile = true, steps = 60, original = b64(1, 2, 
     if (rng.bool(0.1)) await new Promise(resolve => setImmediate(resolve));
     assert.ok(Object.isFrozen(adapter.status), `${label}: status must be frozen`);
   }
-  await world.releaseAll();
-  await Promise.all(pendingCalls).catch(() => assert.fail(`${label}: an adapter promise rejected`));
-  await adapter.whenSettled();
-  await world.releaseAll();
+  await drive(world, Promise.all(pendingCalls), label, () => `${JSON.stringify((pendingCalls.names ?? []).filter(n => !n.done))} status=${adapter.status.state} retrying=${adapter.status.retrying} instance=${adapter.instance?.kind ?? adapter.instance?.kind2 ?? adapter.instance?.constructor?.name}`).catch(error => assert.fail(`${label}: an adapter promise rejected or hung: ${error?.message ?? error}`));
+  await drive(world, adapter.whenSettled(), label);
   if (!disposed) {
-    await adapter.whenSettled();
     assertIdleInvariants(adapter, world, label);
     // Quiescent and not disposed: at most one instance may still be undisposed and it must be the adopted one.
     const stillLive = world.all.filter(i => i.node && typeof i.node.connect === 'function' && (i.disposeCount ?? 0) === 0 && wired(adapter.inputs.in, i.node));

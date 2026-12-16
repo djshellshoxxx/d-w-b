@@ -476,6 +476,8 @@ export async function bootRack(options = {}) {
     get closeup() { return { open: Boolean(closeup?.isOpen), src: closeup?.iframe?.getAttribute('src') ?? null }; },
     get studioOpen() { return Boolean(studio?.isOpen); },
     stats: () => session.stats(),
+    /** Test seam: a project command as another tool page would send it (goes through the controller). */
+    editProject: (command, key = '') => session.edit(command, key),
     actions: Object.freeze({
       names: () => actions.names(),
       collected: () => collectActionNames(),

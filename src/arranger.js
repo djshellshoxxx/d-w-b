@@ -66,6 +66,28 @@ async function restore(){
   }catch(error){recoveryStatus('Local recovery unavailable: '+error.message+' Open or save portable backups manually.');}
   finally{busy=false;render();}
 }
+// Visual only: the bar-ruler labels and the vertical graticule behind every lane follow the visible window.
+// Nothing here touches the arrangement, history or audio; it only reads the viewport that geometry() already computed.
+const TICK_STEPS=[.001,.002,.005,.01,.02,.05,.1,.25,.5,1,2,5,10,15,30,60];
+function paintTimeline(view,rate){
+  const scale=document.querySelector('#arr-ruler .arr-ruler-scale'),lanes=$('arr-lanes');
+  if(!scale||!view)return;
+  const span=view.span/rate,start=view.start/rate,room=Math.max(3,Math.floor((scale.clientWidth||320)/70));
+  const step=TICK_STEPS.find(t=>span/t<=room)??60;
+  const ticks=[];
+  for(let t=Math.ceil(start/step-1e-9)*step;t<=start+span+1e-9&&ticks.length<80;t+=step)ticks.push(t);
+  const pct=t=>(t-start)/span*100;
+  scale.replaceChildren(...ticks.filter(t=>pct(t)<88).map(t=>{
+    const mark=document.createElement('span');mark.style.left=pct(t)+'%';mark.textContent=String(+t.toFixed(3))+'s';return mark;
+  }));
+  const line=t=>'transparent calc('+pct(t)+'% - .5px),var(--arr-line,rgba(255,176,46,.2)) calc('+pct(t)+'% - .5px) calc('+pct(t)+'% + .5px),transparent calc('+pct(t)+'% + .5px)';
+  if(ticks.length)lanes.style.setProperty('--arr-grid','linear-gradient(90deg,'+ticks.map(line).join(',')+')');
+  else lanes.style.removeProperty('--arr-grid');
+}
+{
+  const scale=document.querySelector('#arr-ruler .arr-ruler-scale');
+  if(scale&&globalThis.ResizeObserver)new ResizeObserver(()=>paintTimeline(currentView,mix.tracks[0]?.audio.sampleRate||8000)).observe(scale);
+}
 function geometry(){
   cancelDrag();
   const rate=mix.tracks[0]?.audio.sampleRate;
@@ -76,6 +98,7 @@ function geometry(){
   pan.max=String(view.maxOffsetSeconds);pan.disabled=mode==='fit'||view.maxOffsetSeconds===0;
   pan.value=String(view.start/(rate||8000));
   $('arr-view-status').textContent='Visible timeline: '+(view.start/(rate||8000)).toFixed(3)+'–'+(view.end/(rate||8000)).toFixed(3)+' s';
+  paintTimeline(view,rate||8000);
   for(const [i,t] of mix.tracks.entries()){
     const clip=$('arr-clip-'+i);
     if(clip){const [from,to]=clipBounds(t);clip.style.left=((starts[i]-view.start)/view.span*100)+'%';clip.style.width=((to-from)/view.span*100)+'%';}
@@ -211,8 +234,8 @@ function render(){
     const row=document.createElement('section');row.className='arr-lane';
     const title=document.createElement('h3');title.textContent=t.name;
     const track=document.createElement('div');track.className='arr-track';track.setAttribute('aria-hidden','true');
-    const clip=document.createElement('div');clip.className='arr-clip';clip.id='arr-clip-'+i;clip.append(waveform(t));track.append(clip);
-    const group=document.createElement('div');group.className='editor-row';
+    const clip=document.createElement('div');clip.className='arr-clip';clip.id='arr-clip-'+i;clip.dataset.name=t.name;clip.append(waveform(t));track.append(clip);
+    const group=document.createElement('div');group.className='editor-row arr-edit';
     const label=document.createElement('label');label.className='field';label.textContent='Start frame';
     const input=document.createElement('input');input.type='number';input.min='0';input.step='1';
     const [from,to]=clipBounds(t);
