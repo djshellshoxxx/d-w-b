@@ -42,7 +42,7 @@ const HOST_CSS = `
 .c2-host__mount { position: absolute; inset: 0; overflow: auto; background: #000; }
 .c2-editor { position: relative; width: 100%; height: 100%; min-height: 100%; }
 .c2-host:fullscreen { width: 100vw; height: 100vh; }
-.c2-side { display: flex; flex-direction: column; gap: calc(2 * var(--mm)); min-width: 0; width: calc(90 * var(--mm)); max-width: 100%; }
+.c2-side { display: flex; flex-direction: column; gap: calc(2 * var(--mm)); min-width: 0; width: calc(96 * var(--mm)); max-width: 100%; }
 .c2-box { position: relative; display: flex; flex-direction: column; gap: calc(1.2 * var(--mm)); padding: calc(1.4 * var(--mm)) calc(1.8 * var(--mm)) calc(1.8 * var(--mm)); border: 1px solid rgba(var(--ink-rgb), .3); border-radius: calc(1 * var(--mm)); background: rgba(0,0,0,.18); }
 .c2-box > .c2-title { margin: 0; }
 .c2-row { display: flex; align-items: stretch; gap: calc(1.2 * var(--mm)); min-width: 0; }
@@ -53,7 +53,7 @@ const HOST_CSS = `
 .c2-url[aria-invalid="true"] { border-color: #ff6a5c; box-shadow: 0 0 0 1px #ff6a5c; }
 .c2-select:disabled { opacity: .55; }
 .c2-key { box-sizing: border-box; flex: 1 1 0; min-width: 0; min-height: max(24px, calc(6.4 * var(--mm))); padding: 0 calc(1.4 * var(--mm)); font: 800 max(9px, calc(2.3 * var(--mm)))/1 var(--font); letter-spacing: .06em; text-transform: uppercase; color: #eef1f4; background: linear-gradient(#656a72, #3b3f45); border: 1px solid #14161a; border-radius: calc(1 * var(--mm)); box-shadow: inset 0 1px 0 rgba(255,255,255,.28), 0 1px 0 rgba(0,0,0,.55); cursor: pointer; white-space: nowrap; overflow: hidden; }
-.c2-key--fit { flex: 0 0 auto; padding: 0 calc(2 * var(--mm)); }
+.c2-key--fit { flex: 0 0 auto; padding: 0 calc(1.4 * var(--mm)); }
 .c2-key:hover { background: linear-gradient(#70757d, #42464d); }
 .c2-key:active { transform: translateY(1px); box-shadow: inset 0 1px 3px rgba(0,0,0,.65); }
 .c2-key[aria-disabled="true"] { opacity: .42; cursor: not-allowed; transform: none; }
@@ -211,8 +211,8 @@ export function hostSpec(device, cfg) {
     units: 5, name: device.name ?? kdef?.name ?? cfg.badge, model: cfg.model, theme: { finish: 'black', accent: cfg.accent, legend: cfg.legend },
     sections: [
       { align: 'center', items: [{ type: 'spacer', id: 'status', w: 34, h: 70 }, { type: 'jack', param: 'midi-in', portType: 'midi', dir: 'in', label: 'MIDI in' }] },
-      { grow: 6, items: [{ type: 'screen', id: 'host', w: 220, h: 190, kind: 'crt', tint: 'dark', label: `${cfg.badge} plugin screen` }] },
-      { items: [{ type: 'spacer', id: 'side', w: 90, h: 100 }] }
+      { grow: 6, items: [{ type: 'screen', id: 'host', w: 206, h: 190, kind: 'crt', tint: 'dark', label: `${cfg.badge} plugin screen` }] },
+      { items: [{ type: 'spacer', id: 'side', w: 96, h: 100 }] }
     ]
   };
 }

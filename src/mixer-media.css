@@ -174,7 +174,7 @@
 }
 #tool-app .mixer-workspace:not(.horizontal) .channel-strip > * { grid-column: 1 / -1; min-width: 0; margin: 0; }
 #tool-app .mixer-workspace:not(.horizontal) .channel-strip > .channel-heading { text-align: center; }
-#tool-app .mixer-workspace:not(.horizontal) .master-strip { position: sticky; left: var(--dwb-tool-gap); z-index: 3; scroll-snap-align: none; }
+#tool-app .mixer-workspace:not(.horizontal) .master-strip { position: sticky; left: 0; z-index: 3; scroll-snap-align: none; }
 /* Phones and narrow windows: strips scroll sideways with snap, the master strip stays pinned at the left edge. */
 @media (max-width: 760px) {
   #tool-app .mixer-workspace:not(.horizontal) .mixer-channels { scroll-snap-type: x mandatory; scroll-padding-inline-start: calc(128px + 6px + var(--dwb-tool-gap)); }
