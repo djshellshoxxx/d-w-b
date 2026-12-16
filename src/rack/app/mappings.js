@@ -1,0 +1,165 @@
+// Rack parameter <-> project mapping (pure, no DOM, no audio). Some rack parameters are not rack data at all: the
+// project owns them, so the Bridge controller stays the single source of truth shared with the tool pages.
+//
+//   bridge.tempo                    <-> project.transport.bpm
+//   bridge.level, mixer.master      <-> project.master.gain
+//   mixer.gainN / panN / muteN / soloN (N = 1, 2 ...)  <-> project.tracks[N - 1] gain / pan / mute / solo
+//   synth.waveform / attack / release / cutoff <-> project.instrument
+//
+// Every other parameter (EQ bands, drums level, plugin trim ...) is plain rack state and goes through rack history.
+// `overlayProject` shows the project values on top of a rack state (the rack history never records them: no
+// double undo, no echo), `paramCommand` turns a rack knob move into a project command. MIT licence.
+
+/** Instrument waveform names in the order of the synth `waveform` option index. */
+export const WAVEFORMS = Object.freeze(['sine', 'triangle', 'sawtooth', 'square']);
+
+const TRACK_FIELD = /^(gain|pan|mute|solo)([1-9][0-9]?)$/;
+const INSTRUMENT = Object.freeze(['waveform', 'attack', 'release', 'cutoff']);
+
+const onOff = value => (value ? 1 : 0);
+const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+const isNum = value => typeof value === 'number' && Number.isFinite(value);
+
+/**
+ * Where a rack parameter lives. Returns null for plain rack parameters.
+ * @param {string} kind device kind
+ * @param {string} param parameter id
+ * @returns {{scope:'transport'|'master'|'track'|'instrument', index?:number, field?:string}|null}
+ */
+export function mappingOf(kind, param) {
+  if (typeof kind !== 'string' || typeof param !== 'string') return null;
+  if (kind === 'bridge') {
+    if (param === 'tempo') return { scope: 'transport', field: 'bpm' };
+    if (param === 'level') return { scope: 'master', field: 'gain' };
+    return null;
+  }
+  if (kind === 'mixer') {
+    if (param === 'master') return { scope: 'master', field: 'gain' };
+    const m = TRACK_FIELD.exec(param);
+    if (m) {
+      const index = Number(m[2]) - 1;
+      if (index >= 0 && index < 8) return { scope: 'track', index, field: m[1] };
+    }
+    return null;
+  }
+  if (kind === 'synth' && INSTRUMENT.includes(param)) return { scope: 'instrument', field: param };
+  return null;
+}
+
+/**
+ * True when the project owns this parameter.
+ * @param {string} kind
+ * @param {string} param
+ * @returns {boolean}
+ */
+export const isProjectParam = (kind, param) => mappingOf(kind, param) !== null;
+
+/**
+ * The project's value for a mapped rack parameter, converted to the rack's number format.
+ * @param {object|null} project validated project
+ * @param {string} kind
+ * @param {string} param
+ * @returns {number|undefined} undefined when unmapped or when the project has no such track
+ */
+export function projectValue(project, kind, param) {
+  const map = mappingOf(kind, param);
+  if (!map || !project) return undefined;
+  if (map.scope === 'transport') return isNum(project.transport?.[map.field]) ? project.transport[map.field] : undefined;
+  if (map.scope === 'master') return isNum(project.master?.gain) ? project.master.gain : undefined;
+  if (map.scope === 'instrument') {
+    const value = project.instrument?.[map.field];
+    if (map.field === 'waveform') { const i = WAVEFORMS.indexOf(value); return i < 0 ? undefined : i; }
+    return isNum(value) ? value : undefined;
+  }
+  const track = project.tracks?.[map.index];
+  if (!track) return undefined;
+  const value = track[map.field];
+  if (map.field === 'mute' || map.field === 'solo') return typeof value === 'boolean' ? onOff(value) : undefined;
+  return isNum(value) ? value : undefined;
+}
+
+/**
+ * The project command a rack parameter change means. Pure; the controller validates and applies it.
+ * @param {object|null} project validated project (track ids come from it)
+ * @param {string} kind
+ * @param {string} param
+ * @param {number} value rack value
+ * @returns {object|null} `{type, ...}` project command, or null when the parameter is not project-owned
+ *   (or the project has no matching track)
+ */
+export function paramCommand(project, kind, param, value) {
+  const map = mappingOf(kind, param);
+  if (!map || !project || !isNum(value)) return null;
+  if (map.scope === 'transport') return { type: 'transport.set', values: { bpm: clamp(Math.round(value), 1, 999) } };
+  if (map.scope === 'master') return { type: 'master.set', values: { gain: clamp(value, 0, 1) } };
+  if (map.scope === 'instrument') {
+    if (map.field === 'waveform') return { type: 'instrument.set', values: { waveform: WAVEFORMS[clamp(Math.round(value), 0, WAVEFORMS.length - 1)] } };
+    return { type: 'instrument.set', values: { [map.field]: value } };
+  }
+  const track = project.tracks?.[map.index];
+  if (!track) return null;
+  const values = map.field === 'mute' || map.field === 'solo' ? { [map.field]: value >= 0.5 } : { [map.field]: map.field === 'gain' ? clamp(value, 0, 1) : clamp(value, -1, 1) };
+  return { type: 'track.set', id: track.id, values };
+}
+
+/**
+ * Key that groups the edits of one knob gesture, so the project history records one step per gesture.
+ * @param {string} deviceId
+ * @param {string} param
+ * @returns {string}
+ */
+export const coalesceKey = (deviceId, param) => `rack:${deviceId}:${param}`;
+
+/**
+ * The mapped values of one device, from the project (only those that differ from the device's own values).
+ * @param {{kind:string, params:object}} device
+ * @param {object} project
+ * @returns {Record<string, number>}
+ */
+export function deviceOverlay(device, project) {
+  const out = {};
+  for (const key of Object.keys(device.params)) {
+    const value = projectValue(project, device.kind, key);
+    if (value !== undefined && !Object.is(device.params[key], value)) out[key] = value;
+  }
+  return out;
+}
+
+/**
+ * The rack state as shown and played: project-owned parameters read from the project. Structure is shared (an
+ * unchanged device keeps its object identity, so the chassis' keyed diff touches only what changed) and the
+ * result is frozen. The rack history and the saved rack never contain these overrides.
+ * @param {object} state rack state
+ * @param {object|null} project validated project
+ * @returns {object} `state` itself when nothing differs
+ */
+export function overlayProject(state, project) {
+  if (!state || !project) return state;
+  let changed = false;
+  const devices = state.devices.map(device => {
+    const patch = deviceOverlay(device, project);
+    if (!Object.keys(patch).length) return device;
+    changed = true;
+    return Object.freeze({ ...device, params: Object.freeze({ ...device.params, ...patch }) });
+  });
+  if (!changed) return state;
+  return Object.freeze({ ...state, devices: Object.freeze(devices) });
+}
+
+/**
+ * Same as {@link overlayProject} but remembers the last result for one (state, project) pair, so a polling
+ * caller gets a stable identity until either input changes.
+ * @returns {(state:object, project:object|null)=>object}
+ */
+export function createOverlayCache() {
+  let lastState = null;
+  let lastProject = null;
+  let lastResult = null;
+  return (state, project) => {
+    if (state === lastState && project === lastProject && lastResult) return lastResult;
+    lastState = state;
+    lastProject = project;
+    lastResult = overlayProject(state, project);
+    return lastResult;
+  };
+}

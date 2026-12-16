@@ -25,7 +25,14 @@
   --mx-slot-bg: linear-gradient(90deg, #000, #1b1d21 45%, #050607);
   --mx-slot-shadow: inset 1px 1px 3px #000, 0 0 0 2px #0b0c0e, 0 0 0 3px rgba(255, 255, 255, .13);
 }
-@media (min-width: 1920px) { #tool-app { --mx-throw: clamp(240px, 36vh, 520px); } }
+@media (min-width: 1920px) {
+  #tool-app { --mx-throw: clamp(240px, 36vh, 520px); }
+  #tool-app .channel-strip { --mx-cap-w: clamp(40px, 22cqi, 92px); --mx-cap-h: clamp(30px, 8cqi, 52px); }
+  #tool-app .channel-buttons .button, #tool-app .media-check { min-height: 64px; font-size: 14px; padding-top: 22px; }
+  #tool-app .channel-buttons .button::before, #tool-app .media-check::before { width: 24px; height: 8px; margin-left: -12px; top: 9px; }
+  #tool-app .channel-strip .channel-description, #tool-app .channel-master-note { font-size: 13px; }
+  #tool-app .meter-state { font-size: 13px; }
+}
 
 /* ---------------------------------------------------------------- strip plate (both mixers, both layouts) */
 #tool-app .channel-strip {
@@ -68,11 +75,11 @@
 #tool-app .channel-gain-value { display: block; margin: 0; padding: 0; font: 700 clamp(15px, 7cqi, 22px)/1.15 var(--dwb-tool-mono); color: var(--dwb-tool-lcd-ink); text-shadow: 0 0 8px rgba(255, 176, 46, .45); white-space: nowrap; background: none; box-shadow: none; }
 #tool-app .channel-meter-readout { margin: 0; padding: 5px 6px; text-align: center; border: 1px solid #000; border-radius: 3px; background: linear-gradient(180deg, #050402, var(--dwb-tool-lcd-bg)); box-shadow: inset 0 2px 5px rgba(0, 0, 0, .85), 0 1px 0 rgba(255, 255, 255, .14); }
 #tool-app .meter-state { min-height: 0; font: 600 11px/1.3 var(--dwb-tool-mono); color: var(--dwb-tool-lcd-ink); text-shadow: none; overflow-wrap: anywhere; }
-#tool-app .channel-strip output:not(.channel-gain-value) { display: inline-block; min-width: 3.4em; padding: 3px 7px; text-align: center; font: 700 13px/1.25 var(--dwb-tool-mono); color: var(--dwb-tool-lcd-ink); background: linear-gradient(180deg, #050402, var(--dwb-tool-lcd-bg)); border: 1px solid #000; border-radius: 3px; box-shadow: inset 0 2px 5px rgba(0, 0, 0, .85), 0 1px 0 rgba(255, 255, 255, .14); text-shadow: 0 0 6px rgba(255, 176, 46, .4); }
+#tool-app .channel-strip output:not(.channel-gain-value) { display: inline-block; margin-top: 4px; min-width: 3.4em; padding: 3px 7px; text-align: center; font: 700 13px/1.25 var(--dwb-tool-mono); color: var(--dwb-tool-lcd-ink); background: linear-gradient(180deg, #050402, var(--dwb-tool-lcd-bg)); border: 1px solid #000; border-radius: 3px; box-shadow: inset 0 2px 5px rgba(0, 0, 0, .85), 0 1px 0 rgba(255, 255, 255, .14); text-shadow: 0 0 6px rgba(255, 176, 46, .4); }
 
 /* ---------------------------------------------------------------- fader (vertical): slot, ticks, cap */
 #tool-app :is(.mixer-workspace:not(.horizontal) input.channel-gain, .media-console input.mx-fader) {
-  --cap-w: clamp(34px, 30cqi, 66px); --cap-h: clamp(26px, 9cqi, 38px);
+  --cap-w: var(--mx-cap-w, clamp(34px, 30cqi, 66px)); --cap-h: var(--mx-cap-h, clamp(26px, 9cqi, 38px));
   --tick-box: calc(100% - var(--cap-h) + 1px);
   -webkit-appearance: none; appearance: none; writing-mode: vertical-lr; direction: rtl;
   flex: none; display: block; width: calc(var(--cap-w) + 12px); height: var(--mx-throw); min-height: 0; margin: 0; padding: 0; border: 0; border-radius: 3px;
@@ -112,7 +119,7 @@
 #tool-app .mixer-workspace:not(.horizontal) .meter-ticks { height: var(--mx-throw); font: 600 clamp(9px, 4cqi, 11px)/1 var(--dwb-tool-mono); color: #c5cdc8; text-align: left; }
 
 /* ---------------------------------------------------------------- pan knob (built-in .channel-pan and media .media-pan) */
-#tool-app :is(.mixer-workspace:not(.horizontal) .channel-pan, .media-pan) { --mx-knob: clamp(56px, 34cqi, 96px); display: flex; flex-direction: column; align-items: center; gap: 5px; margin: 2px 0; text-align: center; }
+#tool-app :is(.mixer-workspace:not(.horizontal) .channel-pan, .media-pan) { --mx-knob: clamp(56px, 42cqi, 96px); display: flex; flex-direction: column; align-items: center; gap: 5px; margin: 2px 0; text-align: center; }
 #tool-app :is(.channel-pan, .media-pan) > span:first-child { display: block; font: 800 10px/1.25 var(--dwb-tool-font); letter-spacing: .16em; text-transform: uppercase; color: var(--mx-legend); }
 #tool-app :is(.mixer-workspace:not(.horizontal) .channel-pan, .media-pan) .knob-wrap { position: relative; flex: none; width: var(--mx-knob); height: var(--mx-knob); border-radius: 50%; }
 #tool-app :is(.mixer-workspace:not(.horizontal) .channel-pan, .media-pan) .knob-wrap input { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; margin: 0; opacity: 0; cursor: ns-resize; touch-action: none; border-radius: 50%; }
@@ -169,7 +176,7 @@
   background: repeating-linear-gradient(90deg, rgba(255, 255, 255, .02) 0 2px, rgba(0, 0, 0, 0) 2px 9px), linear-gradient(180deg, #070809, #0f1012); box-shadow: inset 0 3px 8px rgba(0, 0, 0, .85);
 }
 #tool-app .mixer-workspace:not(.horizontal) .channel-strip {
-  flex: 1 1 0; min-width: 128px; max-width: clamp(460px, 30vw, 640px); scroll-snap-align: start; touch-action: pan-x pan-y;
+  flex: 1 1 0; min-width: 128px; max-width: clamp(460px, 34vw, 780px); scroll-snap-align: start; touch-action: pan-x pan-y;
   display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: repeat(4, auto) 1fr; align-content: start; row-gap: 8px; column-gap: 0; padding: 14px 8px 24px;
 }
 #tool-app .mixer-workspace:not(.horizontal) .channel-strip > * { grid-column: 1 / -1; min-width: 0; margin: 0; }
@@ -185,6 +192,9 @@
   #tool-app .tool-body { grid-template-columns: minmax(0, 1fr); }
   #tool-app .tool-sidebar { grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); align-items: stretch; }
 }
+@container (max-width: 220px) {
+  #tool-app .channel-strip .channel-description { min-height: 2.8em; }
+}
 @container (max-width: 160px) {
   #tool-app .channel-kicker { gap: 4px; font-size: 9px; letter-spacing: .08em; }
 }
@@ -192,6 +202,7 @@
   #tool-app .mixer-workspace:not(.horizontal) .channel-strip > .channel-heading { grid-row: 1; }
   #tool-app .mixer-workspace:not(.horizontal) .channel-strip > .fader-area { grid-column: 1; grid-row: 2 / 7; }
   #tool-app .mixer-workspace:not(.horizontal) .channel-strip > :is(.channel-pan, .channel-master-note, .channel-buttons, .channel-meter-readout) { grid-column: 2; width: clamp(112px, 40cqi, 210px); margin-left: clamp(8px, 3cqi, 18px); }
+  #tool-app .mixer-workspace:not(.horizontal) .channel-pan { --mx-knob: clamp(64px, 22cqi, 120px); }
   #tool-app .mixer-workspace:not(.horizontal) .channel-strip > .channel-meter-readout { grid-row: 6; align-self: end; }
   #tool-app .mixer-workspace:not(.horizontal) .channel-strip > .channel-master-note { grid-row: 2; align-self: start; padding-top: 6px; }
 }
@@ -205,7 +216,7 @@
 /* ---------------------------------------------------------------- imported-media mixer */
 #tool-app .media-shell .panel { --media-gap: 12px; }
 #tool-app .media-controls { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--media-gap, 12px); min-width: 0; margin: 0; padding: 12px 0 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
-#tool-app .media-deck { display: grid; align-content: start; gap: 12px; min-width: 0; padding: 14px; border: 1px solid rgba(255, 255, 255, .13); border-radius: 3px; background: rgba(0, 0, 0, .26); box-shadow: inset 0 2px 6px rgba(0, 0, 0, .55), 0 1px 0 rgba(255, 255, 255, .08); }
+#tool-app .media-deck { display: grid; align-content: start; align-self: start; gap: 12px; min-width: 0; padding: 14px; border: 1px solid rgba(255, 255, 255, .13); border-radius: 3px; background: rgba(0, 0, 0, .26); box-shadow: inset 0 2px 6px rgba(0, 0, 0, .55), 0 1px 0 rgba(255, 255, 255, .08); }
 #tool-app .media-deck > label.field { color: var(--dwb-tool-legend); font-size: 11px; }
 #tool-app .media-deck input[type=file] { width: 100%; min-width: 0; }
 #tool-app .media-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
@@ -218,28 +229,37 @@
 #tool-app .media-bay { position: relative; display: grid; flex: 1 1 0; min-width: 0; }
 #tool-app .media-tracks { grid-area: 1 / 1; display: flex; align-items: stretch; gap: 8px; min-width: 0; padding: 2px 2px 8px; overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x mandatory; scroll-padding-inline: 2px; }
 #tool-app .media-empty { grid-area: 1 / 1; place-self: center; max-width: 30ch; margin: 0; padding: 16px; text-align: center; font: 600 13px/1.5 var(--dwb-tool-font); color: var(--mx-dim); border: 1px dashed rgba(255, 255, 255, .28); border-radius: 4px; background: rgba(0, 0, 0, .3); }
-#tool-app .media-strip { flex: 1 1 148px; min-width: 128px; max-width: 280px; scroll-snap-align: start; display: flex; flex-direction: column; gap: 8px; padding: 14px 8px 24px; text-align: center; }
-#tool-app .media-strip > * { min-width: 0; margin: 0; }
-#tool-app .media-strip h3 { font-size: clamp(13px, 7cqi, 17px); }
+#tool-app .media-strip { flex: 1 1 148px; min-width: 128px; max-width: clamp(280px, 40vw, 640px); scroll-snap-align: start; display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: repeat(7, auto) 1fr; align-content: start; row-gap: 8px; column-gap: 0; padding: 14px 8px 24px; text-align: center; }
+#tool-app .media-strip > * { grid-column: 1 / -1; min-width: 0; margin: 0; }
+#tool-app .media-master-strip > * { margin: 0; }
+@container (min-width: 360px) {
+  #tool-app .media-strip > .media-fader { grid-column: 1; grid-row: 5 / 9; }
+  #tool-app .media-strip > :is(.media-pan, .media-keys, .button) { grid-column: 2; width: clamp(150px, 42cqi, 260px); margin-left: clamp(8px, 3cqi, 18px); }
+  #tool-app .media-strip > .media-pan { grid-row: 5; --mx-knob: clamp(64px, 20cqi, 120px); }
+  #tool-app .media-strip > .media-keys { grid-row: 6; }
+  #tool-app .media-strip > .button { grid-row: 8; align-self: end; }
+}
 #tool-app .media-master-strip { flex: none; display: flex; flex-direction: column; gap: 8px; width: clamp(112px, 11vw, 168px); padding: 14px 8px 24px; text-align: center; }
+/* the master fader lines up with the track faders (head + 44px scope slot above it) */
+#tool-app .media-master-strip .media-fader { margin-top: 52px; }
 #tool-app .media-scope { position: relative; height: 44px; border: 1px solid #000; border-radius: 3px; background: linear-gradient(180deg, #050b07, var(--dwb-tool-screen-bg)); box-shadow: inset 0 2px 5px rgba(0, 0, 0, .85), 0 1px 0 rgba(255, 255, 255, .12); overflow: hidden; }
 #tool-app .media-scope canvas { display: block; width: 100%; height: 100%; opacity: .9; }
 
-#tool-app .media-fader { --mx-throw: clamp(160px, 26vh, 340px); display: grid; grid-template-columns: auto auto; grid-template-areas: "name name" "lcd lcd" "rig scale"; justify-content: center; justify-items: center; align-items: start; gap: 6px 4px; margin: 0; padding: 8px 4px; border: 1px solid #000; border-radius: 3px; background: linear-gradient(180deg, #0b0c0e, #17181b); box-shadow: inset 0 3px 8px rgba(0, 0, 0, .85), 0 1px 0 rgba(255, 255, 255, .12); }
+#tool-app .media-fader { --mx-throw: clamp(150px, 28vh, 420px); display: grid; grid-template-columns: auto auto; grid-template-areas: "name name" "lcd lcd" "rig scale"; justify-content: center; justify-items: center; align-items: start; align-content: start; gap: 6px 4px; margin: 0; padding: 8px 4px; border: 1px solid #000; border-radius: 3px; background: linear-gradient(180deg, #0b0c0e, #17181b); box-shadow: inset 0 3px 8px rgba(0, 0, 0, .85), 0 1px 0 rgba(255, 255, 255, .12); }
 #tool-app .media-fader > .media-field-label { grid-area: name; }
 #tool-app .media-fader > output { grid-area: lcd; }
 #tool-app .media-fader > input { grid-area: rig; }
-#tool-app .media-fader > .media-scale { grid-area: scale; display: flex; flex-direction: column; justify-content: space-between; align-self: stretch; height: var(--mx-throw); padding: calc(clamp(26px, 9cqi, 38px) / 2 - 5px) 0; font: 600 10px/1 var(--dwb-tool-mono); color: var(--mx-dim); text-align: left; }
-#tool-app .media-scale i { font-style: normal; }
+#tool-app .media-fader > .media-scale { grid-area: scale; display: flex; flex-direction: column; justify-content: space-between; align-self: stretch; height: var(--mx-throw); padding: calc(var(--mx-cap-h, clamp(26px, 9cqi, 38px)) / 2 - 5px) 0; font: 600 10px/1 var(--dwb-tool-mono); color: var(--mx-dim); text-align: left; }
+#tool-app .media-scale, #tool-app .media-scale i { font-style: normal; white-space: nowrap; overflow-wrap: normal; word-break: normal; }
 #tool-app .media-field-label { display: block; font: 800 10px/1.25 var(--dwb-tool-font); letter-spacing: .16em; text-transform: uppercase; color: var(--mx-legend); text-align: center; }
 #tool-app .media-field-label small { display: block; margin-top: 2px; font: 600 9px/1.3 var(--dwb-tool-font); letter-spacing: .04em; text-transform: none; color: var(--mx-dim); }
 #tool-app .media-pan { padding: 8px 4px 6px; border: 1px solid #000; border-radius: 3px; background: linear-gradient(180deg, #0b0c0e, #17181b); box-shadow: inset 0 3px 8px rgba(0, 0, 0, .85), 0 1px 0 rgba(255, 255, 255, .12); }
 #tool-app .media-pan .knob-wrap { margin: 6px 0 4px; }
-#tool-app .media-strip .button { width: 100%; min-height: 44px; padding: 6px 8px; font-size: 11px; white-space: normal; }
+#tool-app :is(.media-pan, .media-fader) > output { align-self: center; justify-self: center; }
+#tool-app .media-strip > .button { min-height: 44px; padding: 6px 8px; font-size: 11px; white-space: normal; }
 
 @media (min-width: 1000px) {
   #tool-app .media-controls { grid-template-columns: minmax(250px, 300px) minmax(0, 1fr); align-items: stretch; }
-  #tool-app .media-console { min-height: calc(var(--mx-throw) + 360px); }
 }
 @media (max-width: 560px) {
   #tool-app .media-shell .panel { --dwb-tool-pad-x: 10px; }

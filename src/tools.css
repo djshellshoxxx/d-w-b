@@ -217,7 +217,7 @@ body[data-tool="export"] .tool-shell .panel.export-station { flex: 1 1 auto; dis
 .export-types code { font: 700 13px/1.3 var(--dwb-tool-mono); color: var(--dwb-tool-lcd-ink); text-shadow: 0 0 6px rgba(255, 176, 46, .3); overflow-wrap: anywhere; }
 /* output plate: channel routing diagram (follows .export-module[data-mode]) */
 .export-routing { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: space-between; gap: 8px; min-height: 150px; padding: 12px 14px; border: 1px solid #000; border-radius: 3px; background: linear-gradient(180deg, #050402, var(--dwb-tool-lcd-bg)); box-shadow: inset 0 3px 8px rgba(0, 0, 0, .9), 0 1px 0 rgba(255, 255, 255, .14); }
-.export-diagram { display: block; width: 100%; max-height: 260px; flex: 1 1 auto; min-height: 0; overflow: visible; }
+.export-diagram { display: block; width: 100%; max-height: clamp(260px, 42vh, 640px); margin-block: auto; flex: 1 1 auto; min-height: 0; overflow: visible; }
 .export-diagram .wire { fill: none; stroke: var(--dwb-tool-lcd-ink); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; filter: drop-shadow(0 0 3px rgba(255, 176, 46, .55)); }
 .export-diagram circle { fill: var(--dwb-tool-lcd-ink); stroke: #000; stroke-width: 1; }
 .export-diagram text { font: 800 15px var(--dwb-tool-mono); fill: #1b1203; }
@@ -230,7 +230,7 @@ body[data-tool="export"] .tool-shell .panel.export-station { flex: 1 1 auto; dis
 .export-route-out { align-self: flex-end; font: 800 clamp(15px, 1.5vw, 22px)/1.1 var(--dwb-tool-mono); letter-spacing: .04em; color: var(--dwb-tool-lcd-ink); text-shadow: 0 0 8px rgba(255, 176, 46, .4); }
 /* render plate: the big LCD + LED ladder + keys */
 .export-lcd { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: space-between; gap: 12px; min-height: 140px; padding: 14px 16px; border: 1px solid #000; border-radius: 3px; background: linear-gradient(180deg, #050402, var(--dwb-tool-lcd-bg)); box-shadow: inset 0 3px 8px rgba(0, 0, 0, .9), inset 0 0 0 1px rgba(255, 176, 46, .08), 0 1px 0 rgba(255, 255, 255, .16); }
-.export-lcd-state { font: 800 clamp(28px, 3.4vw, 64px)/1 var(--dwb-tool-mono); letter-spacing: .08em; color: var(--dwb-tool-lcd-ink); text-shadow: 0 0 12px rgba(255, 176, 46, .5); overflow-wrap: anywhere; }
+.export-lcd-state { font: 800 clamp(28px, 3.4vw, 96px)/1 var(--dwb-tool-mono); letter-spacing: .08em; color: var(--dwb-tool-lcd-ink); text-shadow: 0 0 12px rgba(255, 176, 46, .5); overflow-wrap: anywhere; }
 #export-rack[data-state="failed"] .export-lcd-state { color: #ffc4a3; text-shadow: 0 0 12px rgba(255, 90, 77, .55); }
 .export-lcd dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 14px; margin: 0; }
 .export-lcd dl > div { display: contents; }
@@ -272,10 +272,10 @@ body[data-tool="instruments"] .tool-shell .panel.instrument-unit { display: flex
 .wave-scope .grid { fill: none; stroke: rgba(255, 176, 46, .22); stroke-width: 1; vector-effect: non-scaling-stroke; }
 .wave-scope polyline { display: none; fill: none; stroke: var(--dwb-tool-lcd-ink); stroke-width: 2.6; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; filter: drop-shadow(0 0 3px rgba(255, 176, 46, .6)); }
 .wave-scope[data-wave="sine"] polyline[data-w="sine"], .wave-scope[data-wave="triangle"] polyline[data-w="triangle"], .wave-scope[data-wave="sawtooth"] polyline[data-w="sawtooth"], .wave-scope[data-wave="square"] polyline[data-w="square"] { display: inline; }
-.synth-knobs { flex: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; align-items: start; }
+.synth-knobs { flex: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; align-items: stretch; }
 body[data-tool="instruments"] .tool-shell .synth-knob { align-items: center; text-align: center; gap: 6px; }
-.synth-knob input[type=number] { text-align: center; padding: 6px 4px; font-size: 15px; }
-.hw-knob { --t: 0; --knob: clamp(68px, 7.5vw, 112px); position: relative; display: block; flex: none; order: -1; width: var(--knob); height: var(--knob); max-width: 100%; margin: 6px auto 2px; touch-action: none; cursor: ns-resize; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+.synth-knob input[type=number] { margin-top: auto; text-align: center; padding: 6px 4px; font-size: 15px; }
+.hw-knob { --t: 0; --knob: clamp(68px, min(7.5vw, 13vh), 176px); position: relative; display: block; flex: none; order: -1; width: var(--knob); height: var(--knob); max-width: 100%; margin: 6px auto 2px; touch-action: none; cursor: ns-resize; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
 .hw-knob svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
 .hw-knob .ticks { fill: none; stroke: rgba(236, 233, 224, .62); stroke-width: 2.4; stroke-dasharray: .8 9.2; stroke-dashoffset: .4; }
 .hw-knob .track { fill: none; stroke: rgba(255, 255, 255, .18); stroke-width: 4.5; stroke-linecap: round; }
@@ -422,4 +422,16 @@ body[data-tool="piano-roll"] .tool-sidebar .panel { padding: 14px var(--dwb-tool
 @media (pointer: coarse), (max-width: 560px) {
   .piano-grid { --row: 44px; --key-w: 64px; --cell-base: 44px; }
   .piano-scroll { overscroll-behavior: auto; }
+}
+
+/* large monitors: scale the export readouts so the three plates are filled, not just stretched */
+@media (min-width: 1800px) and (min-height: 1000px) {
+  .export-types li { padding-block: clamp(8px, 1.6vh, 22px); }
+  .export-types span { font-size: 13px; }
+  .export-types code { font-size: 18px; }
+  .export-lcd dt { font-size: 12px; }
+  .export-lcd dd { font-size: 20px; }
+  .export-module > p { font-size: 15px; }
+  .export-step-name { font-size: 14px; }
+  .synth-wave > .field { align-self: center; }
 }
