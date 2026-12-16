@@ -521,12 +521,12 @@ export class RackView {
       h('i', { class: 'dwb-latch', 'data-side': 'left', 'aria-hidden': 'true', style: { top: '34%' } }), h('i', { class: 'dwb-latch', 'data-side': 'right', 'aria-hidden': 'true', style: { top: '34%' } }),
       h('i', { class: 'dwb-latch', 'data-side': 'left', 'aria-hidden': 'true', style: { top: '66%' } }), h('i', { class: 'dwb-latch', 'data-side': 'right', 'aria-hidden': 'true', style: { top: '66%' } }));
     scroll.addEventListener('scroll', () => this.#cables.schedule(), { passive: true });
-    return { el, scroll, filler: null, fillerKey: '' };
+    return { el, scroll, fillers: new Map() };
   }
 
   #styleCabinet(cab, c) {
     const s = cab.el.style;
-    s.setProperty('--mm', String(c.mm));
+    s.setProperty('--mm', `${c.mm}px`);
     s.setProperty('--cheek', `${c.cheek}px`);
     s.setProperty('--ear', `${earPx(c.mm, c.layout === 'compact')}px`);
     cab.el.dataset.layout = c.layout;
@@ -536,9 +536,10 @@ export class RackView {
 
   #placeUnits(cab, c) {
     const desired = [];
+    const fillers = new Map();
     for (const slot of c.slots) {
-      if (slot.filler) { desired.push(this.#fillerFor(cab, slot, c)); continue; }
-      const rec = slot.deviceId ? this.#units.get(slot.deviceId) : null;
+      if (!slot.deviceId) { desired.push(this.#fillerFor(cab, fillers, slot, c)); continue; }
+      const rec = this.#units.get(slot.deviceId);
       if (!rec) continue;
       const compact = c.layout === 'compact';
       rec.el.style.height = compact ? 'auto' : `${slot.h}px`;
@@ -549,17 +550,19 @@ export class RackView {
     const parent = cab.scroll;
     desired.forEach((node, i) => { if (parent.children[i] !== node) parent.insertBefore(node, parent.children[i] ?? null); });
     while (parent.children.length > desired.length) parent.lastElementChild.remove();
-    if (!desired.includes(cab.filler)) cab.filler = null;
+    cab.fillers = fillers;
   }
 
-  #fillerFor(cab, slot, c) {
+  /** Blank slot or trailing filler: stacked 1U vented blank panels (reused by key between layouts). */
+  #fillerFor(cab, fresh, slot, c) {
     const n = Math.max(1, Math.round(slot.h / c.unitPx));
-    const key = `${slot.h}:${n}`;
-    if (cab.filler && cab.fillerKey === key) return cab.filler;
+    const key = `${slot.h}:${n}:${slot.cabinet ?? ''}:${slot.index ?? ''}`;
+    const old = cab.fillers?.get(key);
+    if (old) { fresh.set(key, old); return old; }
     const el = h('div', { class: 'dwb-filler', 'aria-hidden': 'true', style: { height: `${slot.h}px` } });
     const each = Math.floor(slot.h / n);
-    for (let i = 0; i < n; i++) { const b = h('div', { class: 'dwb-unit', style: { height: `${i === n - 1 ? slot.h - each * (n - 1) : each}px`, contentVisibility: 'visible' } }, blankPanel(1)); el.append(b); }
-    cab.filler = el; cab.fillerKey = key;
+    for (let i = 0; i < n; i++) el.append(h('div', { class: 'dwb-unit', style: { height: `${i === n - 1 ? slot.h - each * (n - 1) : each}px`, contentVisibility: 'visible' } }, blankPanel(1)));
+    fresh.set(key, el);
     return el;
   }
 

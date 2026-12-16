@@ -158,12 +158,12 @@ export function rearPanel(kindDescriptor, deviceState, cableIndex, o = {}) {
   // Front-panel ports are mirrored on the rear (pad captions say so) so every cable end is reachable in the rear view.
   const groups = [...groupRearPorts(descriptor, 'rear'), ...(o.mirrorFront === false ? [] : groupRearPorts(descriptor, 'front').map(g => ({ ...g, key: `f-${g.key}`, caption: `${g.caption} (front)` })))];
   const jacks = [];
-  const body = h('div', { class: 'dwb-rear__body' });
+  const body = h('div', { class: 'dwb-panel__body dwb-rear__body' });
   const tape = h('div', { class: 'dwb-tape', 'aria-hidden': 'true' }, h('span', { text: `${name} ${descriptor.model}` }));
   const left = h('div', { class: 'dwb-rear__left' }, tape);
   if (o.number) left.append(segment({ digits: 2, color: 'blue', text: String(o.number), label: 'Unit number' }).el);
   body.append(left);
-  const rows = units >= 3 ? 4 : units === 2 ? 2 : 1;
+  const rows = units >= 3 ? 8 : units === 2 ? 5 : 2;
   for (const group of groups) {
     const pad = h('div', { class: 'dwb-pad', role: 'group', 'aria-label': `${group.caption}, ${name}`, style: { '--rows': Math.min(rows, group.ports.length), '--n': group.ports.length } });
     for (const port of group.ports) {
@@ -187,11 +187,11 @@ export function rearPanel(kindDescriptor, deviceState, cableIndex, o = {}) {
     body.append(h('section', { class: 'dwb-padgroup' }, pad, caption(group.caption)));
   }
   body.append(h('div', { class: 'dwb-rear__spacer' }));
-  if (units >= 2) body.append(vents({ w: 70, h: Math.max(8, units * 44.45 - 26) }));
+  if (units >= 3) body.append(vents({ w: 70, h: Math.max(8, units * 44.45 - 26) }));
   const stick = h('div', { class: 'dwb-rear__labels', 'aria-hidden': 'true' },
     h('div', { class: 'dwb-warning', text: 'Warning: no user serviceable parts inside.' }),
     h('div', { class: 'dwb-serial', text: `SN ${deviceState.id.toUpperCase().slice(0, 8)}-${String(descriptor.model).replace(/\W/g, '')}` }));
-  body.append(stick);
+  if (units >= 3) body.append(stick);
   const iec = h('div', { class: 'dwb-iec', 'aria-hidden': 'true' }, s('svg', { viewBox: '0 0 100 70', focusable: 'false' }, s('use', { href: '#dwb-jk-iec' })), h('small', { text: 'AC 100-240V' }), screw({ size: 5, washer: false }));
   const cord = s('svg', { class: 'dwb-cord', viewBox: '0 0 60 60', 'aria-hidden': 'true', focusable: 'false' }, s('path', { d: 'M14 4C16 30 30 40 58 44', class: 'shadow' }), s('path', { d: 'M12 2C14 28 28 38 56 42', class: 'body' }), s('path', { d: 'M10 2C12 26 26 36 54 40', class: 'hi' }));
   body.append(h('div', { class: 'dwb-rear__power' }, iec, cord));

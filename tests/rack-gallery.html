@@ -81,8 +81,8 @@ function genericSpec(device, d) {
     sections.push({ caption: 'Phones', items: [{ type: 'jack', param: 'headphone', portType: 'audio', dir: 'out', label: 'Phones' }, { type: 'knob', param: 'hp-level', label: 'Level', size: 11, min: 0, max: 1, step: .01, initial: .6, value: device.params['hp-level'] }] });
     return sections;
   }
-  if (d.tool || role === 'sequencer' || u >= 4) sections.push({ caption: d.name, grow: 2, items: [{ type: 'screen', id: 'screen', w: u >= 4 ? 200 : 90, h: u >= 4 ? 110 : 44, kind: role === 'host' ? 'crt' : 'lcd', tint: role === 'host' ? 'dark' : 'cyan', label: `${d.name} screen` }] });
-  if (u >= 2 || role === 'instrument') sections.unshift({ caption: 'Display', items: [{ type: 'lcd', cols: 16, rows: 2, tint: role === 'instrument' ? 'stn' : 'blue', text: `${d.model} ${d.name.toUpperCase()}\nPRESET 001`, label: 'Display' }] });
+  if (u >= 2 && (d.tool || role === 'sequencer' || u >= 4)) sections.push({ caption: d.name, grow: 2, items: [{ type: 'screen', id: 'screen', w: u >= 4 ? 200 : 90, h: Math.min(110, u * 44.45 - 18), kind: role === 'host' ? 'crt' : 'lcd', tint: role === 'host' ? 'dark' : 'cyan', label: `${d.name} screen` }] });
+  if (u >= 2 || role === 'instrument') sections.unshift({ caption: 'Display', items: [{ type: 'lcd', cols: 16, rows: 2, tint: role === 'instrument' ? 'stn' : 'blue', text: `${d.model}\n${d.name.toUpperCase().slice(0, 16)}`, label: 'Display' }] });
   if (role === 'mixer') {
     sections.push({ caption: 'Strips', items: [1, 2, 3, 4].flatMap(n => [{ type: 'fader', param: `gain${n}`, label: `Ch ${n}`, min: 0, max: 1, step: 0.01, initial: .7, throw: 50, value: device.params[`gain${n}`] }, { type: 'ladder', segments: 12, bind: 'meter.peak' }]) });
     sections.push({ caption: 'Master', items: [{ type: 'knob', param: 'master', label: 'Master', size: 16, min: 0, max: 1, step: .01, initial: .7, value: device.params.master, cap: 'silver' }, { type: 'knob', param: 'hp-level', label: 'Phones', size: 12, min: 0, max: 1, step: .01, initial: .6, value: device.params['hp-level'] }] });

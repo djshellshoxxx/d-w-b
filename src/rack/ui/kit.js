@@ -19,7 +19,7 @@ function apply(node, attrs) {
   for (const [key, value] of Object.entries(attrs)) {
     if (value === undefined || value === null || value === false) continue;
     if (key === 'class') node.setAttribute('class', value);
-    else if (key === 'style' && typeof value === 'object') for (const [p, v] of Object.entries(value)) node.style.setProperty(p, String(v));
+    else if (key === 'style' && typeof value === 'object') for (const [p, v] of Object.entries(value)) { if (v !== undefined && v !== null && v !== false) node.style.setProperty(p, String(v)); }
     else if (key === 'text') node.textContent = String(value);
     else node.setAttribute(key, value === true ? '' : String(value));
   }

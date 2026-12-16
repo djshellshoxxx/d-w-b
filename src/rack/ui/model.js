@@ -188,7 +188,7 @@ export const ITEM_TYPES = Object.freeze(['knob', 'fader', 'button', 'led', 'lcd'
 export const SPEC_LIMITS = Object.freeze({ sections: 24, itemsPerSection: 64, items: 600, text: 64, cols: 64, rows: 12, digits: 12, segments: 32 });
 
 const FORBIDDEN = new Set(['__proto__', 'constructor', 'prototype']);
-const str = (v, max = SPEC_LIMITS.text) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, max) : '');
+const str = (v, max = SPEC_LIMITS.text, keepNewline = false) => (typeof v === 'string' ? v.replace(keepNewline ? /[\u0000-\u0009\u000b-\u001f\u007f]/g : /[\u0000-\u001f\u007f]/g, '').slice(0, max) : '');
 const num = (v, lo, hi, d) => (Number.isFinite(v) ? clamp(v, lo, hi) : d);
 const COLOR = /^#[0-9a-fA-F]{3,8}$|^[a-z]{3,20}$/;
 const color = v => (typeof v === 'string' && COLOR.test(v) ? v : undefined);
@@ -264,7 +264,7 @@ function normalizeItem(raw, where) {
       item.cols = Math.round(num(raw.cols, 1, SPEC_LIMITS.cols, 16));
       item.rows = Math.round(num(raw.rows, 1, SPEC_LIMITS.rows, 2));
       item.tint = pick(raw.tint, ['stn', 'blue', 'amber', 'vfd', 'red', 'green'], 'stn');
-      item.text = str(raw.text, item.cols * item.rows);
+      item.text = str(raw.text, item.cols * item.rows + item.rows, true);
       break;
     case 'segment':
       item.digits = Math.round(num(raw.digits, 1, SPEC_LIMITS.digits, 3));
