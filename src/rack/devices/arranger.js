@@ -20,6 +20,8 @@ export const ACTIONS = Object.freeze(['open']);
 const MIN_LANES = 4;
 const MAX_LANES = 12;
 const GUTTER = 12;
+/** Header strip above the lanes (scene units out of 100). */
+const TOP = 12;
 
 // ------------------------------------------------------------------ pure helpers
 
@@ -52,19 +54,19 @@ export function arrangementStats(t) {
 export function arrangerScene(t, o = {}) {
   const w = o.w ?? 300, hh = o.h ?? 100;
   const st = arrangementStats(t);
-  const laneH = (hh - 6) / st.lanes;
+  const laneH = (hh - TOP - 3) / st.lanes;
   const plotW = w - GUTTER;
   const x = sec => GUTTER + clamp(sec / (st.span || 1), 0, 1) * plotW;
   const grid = [];
-  for (let i = 1; i < 8; i++) grid.push([GUTTER + plotW * i / 8, 0, GUTTER + plotW * i / 8, hh]);
+  for (let i = 1; i < 8; i++) grid.push([GUTTER + plotW * i / 8, TOP, GUTTER + plotW * i / 8, hh]);
   const lanesPath = [];
-  for (let i = 0; i <= st.lanes; i++) lanesPath.push([0, 3 + i * laneH, w, 3 + i * laneH]);
+  for (let i = 0; i <= st.lanes; i++) lanesPath.push([0, TOP + i * laneH, w, TOP + i * laneH]);
   const a = [], b = [];
   if (!st.empty) {
     for (const c of t.clips) {
       if (c.track < 0 || c.track >= st.lanes) continue;
       const x1 = x(c.start), x2 = x(c.start + c.length);
-      (c.track % 2 === 0 ? a : b).push([x1, 3 + c.track * laneH + 1.2, Math.max(x2 - x1, 0.8), laneH - 2.4]);
+      (c.track % 2 === 0 ? a : b).push([x1, TOP + c.track * laneH + 1.2, Math.max(x2 - x1, 0.8), laneH - 2.4]);
     }
   }
   const play = typeof t?.playheadSec === 'number' && !st.empty ? x(t.playheadSec) : null;
@@ -73,7 +75,7 @@ export function arrangerScene(t, o = {}) {
     { key: 'lanes', cls: 'axis', d: segmentsPath(lanesPath) },
     { key: 'clipa', cls: 'clip', d: rectsPath(a) },
     { key: 'clipb', cls: 'clip2', d: rectsPath(b) },
-    { key: 'play', cls: 'play', d: play === null ? '' : segmentsPath([[play, 0, play, hh]]) }
+    { key: 'play', cls: 'play', d: play === null ? '' : segmentsPath([[play, TOP - 3, play, hh]]) }
   ], [], { empty: st.empty, label: st.empty ? 'Arrangement: empty' : `Arrangement: ${st.clips} clips on ${st.lanes} tracks, ${mmss(st.span)} long` });
 }
 
@@ -86,13 +88,13 @@ export function arrangerReadout(t) {
   const st = arrangementStats(t);
   const pos = typeof t?.playheadSec === 'number' ? mmss(t.playheadSec) : '-:--.-';
   const len = st.span > 0 ? mmss(st.span) : '-:--.-';
-  const hh = 100, laneH = (hh - 6) / st.lanes;
+  const hh = 100, laneH = (hh - TOP - 3) / st.lanes;
   return {
     lcd: `${(st.empty ? 'NO ARRANGEMENT' : `${st.lanes} TRK ${st.clips} CLIPS`).padEnd(16).slice(0, 16)}\n${(st.empty ? '' : `${pos}/${len}`).padEnd(16).slice(0, 16)}`,
     title: st.empty ? `${EM_DASH} EMPTY ARRANGEMENT` : `${st.lanes} TRACKS · ${st.clips} CLIPS`,
     detail: st.empty ? '' : `LENGTH ${len}`,
     empty: st.empty,
-    laneLabels: Array.from({ length: st.lanes }, (_, i) => ({ y: (3 + (i + 0.5) * laneH) / hh, text: String(i + 1) }))
+    laneLabels: Array.from({ length: st.lanes }, (_, i) => ({ y: (TOP + (i + 0.5) * laneH) / hh, text: String(i + 1) }))
   };
 }
 
@@ -118,8 +120,8 @@ export function arrangerSpec(device) {
     units: 4, name: device?.name ?? 'Arranger', model: 'AR-4', theme: { finish: 'black', accent: '#ffb000', legend: '#e8e4da' },
     sections: [
       { items: [{ type: 'spacer', id: 'state', w: 22, h: 40 }] },
-      { grow: 6, items: [{ type: 'screen', id: 'timeline', w: 300, h: 118, kind: 'crt', tint: 'dark', label: 'Timeline screen' }] },
-      { grow: 1, items: [{ type: 'spacer', id: 'aside', w: 74, h: 140 }] }
+      { grow: 6, items: [{ type: 'screen', id: 'timeline', w: 262, h: 118, kind: 'crt', tint: 'dark', label: 'Timeline screen' }] },
+      { grow: 1, items: [{ type: 'spacer', id: 'aside', w: 70, h: 140 }] }
     ]
   };
 }
@@ -164,7 +166,8 @@ export function front(ctx) {
     state.set(typeof t?.status === 'string' ? t.status[0].toUpperCase() + t.status.slice(1) : null);
     screenApi.draw(arrangerScene(t));
     const labels = readout.laneLabels.map(l => ({ x: 0.005, y: l.y, text: l.text, anchor: 'start', vAnchor: 'middle' }));
-    labels.push({ x: 0.5, y: 0.985, text: readout.title, anchor: 'middle', vAnchor: 'bottom', tone: readout.empty ? 'dim' : 'ink' });
+    labels.push({ x: 0.012, y: 0.015, text: readout.title, anchor: 'start', vAnchor: 'top', tone: readout.empty ? 'dim' : 'ink' });
+    if (readout.detail) labels.push({ x: 0.988, y: 0.015, text: readout.detail, anchor: 'end', vAnchor: 'top', tone: 'dim' });
     if (readout.empty) labels.push({ x: 0.5, y: 0.5, text: 'NO CLIPS', anchor: 'middle', vAnchor: 'middle', tone: 'dim' });
     screenApi.labels(labels);
     lamps.setAll(arrangementStats(t).usedTracks);
