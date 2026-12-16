@@ -78,7 +78,7 @@ export function makeWasiStubs(getMemory, { onWrite = () => {} } = {}) {
     fd_read: () => 52, fd_seek: () => 70,
     fd_write: (fd, iovs, n, nwritten) => {
       const v = dv(); let total = 0, text = '';
-      for (let i = 0; i < n; i++) { const p = v.getUint32(iovs + i * 8, true), l = v.getUint32(iovs + i * 8 + 4, true); text += textDecoder.decode(new Uint8Array(getMemory().buffer.slice(p, p + l))); total += l; }
+      for (let i = 0; i < n; i++) { const p = v.getUint32(iovs + i * 8, true), l = v.getUint32(iovs + i * 8 + 4, true); text += textDecoder.decode(new Uint8Array(getMemory().buffer, p, l).slice()); // .slice() on the VIEW copies to non-shared memory; TextDecoder rejects SharedArrayBuffer views total += l; }
       onWrite(fd, text); v.setUint32(nwritten, total, true); return 0;
     },
     proc_exit: code => { throw new Error('WCLAP called proc_exit(' + code + ')'); },
@@ -217,7 +217,7 @@ export class WclapModule {
 }
 
 export class WclapPlugin {
-  #m; listeners = {}; inEventPtrs = []; outEvents = []; src = null; sink = null; webviewOpen = false;
+  #m; trustEvents = false; listeners = {}; inEventPtrs = []; outEvents = []; src = null; sink = null; webviewOpen = false;
   constructor(m, id) {
     this.#m = m; this.id = id; this.ctx = m._register(this);
     const hp = m.malloc(48); const dv = m.dv();
@@ -311,7 +311,8 @@ export class WclapPlugin {
     const pack = bufs => { if (!bufs.length) return 0; const arr = take(24 * bufs.length); bufs.forEach((b, i) => { m.u8().copyWithin(arr + i * 24, b.ptr, b.ptr + 24); }); return arr; };
     this.inArr = pack(this.inBufs); this.outArr = pack(this.outBufs);
     this.process_ = take(40); this.eventArena = take(16384); this.eventArenaEnd = o;
-    this.steady = 0n;
+    this.steady = 0n; this.droppedEvents = 0;
+    this.paramRange = new Map(this.ext['clap.params'] ? this.params().map(q => [q.id, { min: q.min, max: q.max, stepped: q.stepped }]) : []);
     this.active = true;
   }
   startProcessing() { const m = this.#m; return !!m.call(m.fnAt(this.ptr + 24), this.ptr); }
@@ -320,14 +321,29 @@ export class WclapPlugin {
   deactivate() { const m = this.#m; if (this.active) { m.call(m.fnAt(this.ptr + 20), this.ptr); m._release(this.arena); this.active = false; } }
   destroy() { const m = this.#m; this.deactivate(); m.call(m.fnAt(this.ptr + 12), this.ptr); m._unregister(this.ctx); }
 
-  /** JS events -> clap_event_* structs inside plugin memory; returns pointers. Events must be sorted by time. */
-  #writeEvents(events) {
+  /** Host-side hardening: a plugin must never see NaN/out-of-range params, unknown ids, bad keys or unsorted/late events (CLAP assumes a well-behaved host). Returns null to drop. */
+  #sanitize(e, frames) {
+    const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v)), int = v => Number.isFinite(v) ? Math.trunc(v) : NaN;
+    const time = clamp(Number.isFinite(e.time) ? Math.trunc(e.time) : 0, 0, frames - 1);
+    switch (e.type) {
+      case 'param': { const r = this.paramRange.get(e.id); if (!r || !Number.isFinite(e.value)) return null; let v = clamp(e.value, r.min, r.max); if (r.stepped) v = Math.round(v); return { ...e, time, value: v }; }
+      case 'note_on': case 'note_off': case 'note_choke': case 'note_end': {
+        const key = int(e.key), ch = int(e.channel ?? 0); if (!(key >= -1 && key <= 127) || !(ch >= -1 && ch <= 15)) return null;
+        if (e.type === 'note_on' && key < 0) return null;
+        return { ...e, time, key, channel: ch, port: Math.trunc(e.port ?? 0), noteId: Math.trunc(e.noteId ?? -1), velocity: Number.isFinite(e.velocity) ? clamp(e.velocity, 0, 1) : 0 }; }
+      case 'midi': { if (!Array.isArray(e.bytes) || e.bytes.length !== 3 || e.bytes.some(b => !Number.isFinite(b))) return null; return { ...e, time, bytes: [e.bytes[0] & 0xff, e.bytes[1] & 0x7f, e.bytes[2] & 0x7f] }; }
+      default: return null;
+    }
+  }
+  /** JS events -> clap_event_* structs inside plugin memory; returns pointers. Sorted by time (stable); excess events are dropped and counted, never thrown. */
+  #writeEvents(events, frames) {
     const m = this.#m, dv = m.dv(); let o = this.eventArena; const ptrs = [];
+    events = events.map(e => this.trustEvents ? e : this.#sanitize(e, frames)).filter(Boolean).sort((a, b) => a.time - b.time);
     for (const e of events) {
       let size, type; const t = e.type;
       if (t === 'note_on' || t === 'note_off' || t === 'note_choke' || t === 'note_end') { size = 40; type = { note_on: 0, note_off: 1, note_choke: 2, note_end: 3 }[t]; }
       else if (t === 'param') { size = 48; type = EV.PARAM_VALUE; } else if (t === 'midi') { size = 24; type = EV.MIDI; } else throw new Error('unknown event ' + t);
-      if (o + size > this.eventArenaEnd) throw new Error('event arena full');
+      if (o + size > this.eventArenaEnd) { this.droppedEvents++; continue; }
       for (let i = 0; i < size; i++) dv.setUint8(o + i, 0);
       dv.setUint32(o, size, true); dv.setUint32(o + 4, e.time | 0, true); dv.setUint16(o + 8, 0, true); dv.setUint16(o + 10, type, true); dv.setUint32(o + 12, 1, true); // CLAP_EVENT_IS_LIVE
       if (size === 40) { dv.setInt32(o + 16, e.noteId ?? -1, true); dv.setInt16(o + 20, e.port ?? 0, true); dv.setInt16(o + 22, e.channel ?? 0, true); dv.setInt16(o + 24, e.key ?? 0, true); dv.setFloat64(o + 32, e.velocity ?? 1, true); }
@@ -347,7 +363,7 @@ export class WclapPlugin {
   process({ frames, inputs = [], outputs, events = [] }) {
     const m = this.#m; if (frames > this.maxFrames) throw new Error('frames > maxFrames');
     this.outEvents = [];
-    this.inEventPtrs = this.#writeEvents(events);
+    this.inEventPtrs = this.#writeEvents(events, frames);
     this.inBufs.forEach((b, pi) => b.ch.forEach((f, ci) => { const src = inputs[pi]?.[ci]; const dst = new Float32Array(m.memory.buffer, f, frames); if (src) dst.set(src.subarray(0, frames)); else dst.fill(0); }));
     this.outBufs.forEach(b => b.ch.forEach(f => new Float32Array(m.memory.buffer, f, frames).fill(0)));
     const dv = m.dv(), P = this.process_;

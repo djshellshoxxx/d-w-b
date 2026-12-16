@@ -45,10 +45,12 @@ static void plugin_main_thread(const clap_plugin_t *p) { (void)p; }
 enum { G_GAIN = 0, G_POL = 1, G_N = 2 };
 typedef struct { double v[G_N]; float smooth_gain; } gain_state;
 
+static double clampd(double v, double lo, double hi, double fallback) { return v != v ? fallback : v < lo ? lo : v > hi ? hi : v; } /* NaN-safe */
+static const double gain_min[G_N] = { -60., 0. }, gain_max[G_N] = { 24., 1. }, gain_def[G_N] = { 0., 0. };
 static void gain_apply_event(gain_state *s, const clap_event_header_t *h) {
   if (h->space_id != CLAP_CORE_EVENT_SPACE_ID || h->type != CLAP_EVENT_PARAM_VALUE) return;
   const clap_event_param_value_t *e = (const clap_event_param_value_t *)h;
-  if (e->param_id < G_N) s->v[e->param_id] = e->value;
+  if (e->param_id < G_N) s->v[e->param_id] = clampd(e->value, gain_min[e->param_id], gain_max[e->param_id], gain_def[e->param_id]);
 }
 static float gain_target(const gain_state *s) { return dwb_db_to_lin((float)s->v[G_GAIN]) * (s->v[G_POL] >= 0.5 ? -1.f : 1.f); }
 
@@ -138,8 +140,10 @@ enum { ENV_OFF = 0, ENV_ATTACK, ENV_SUSTAIN, ENV_RELEASE };
 typedef struct { int env_stage; int32_t note_id; int16_t port, channel, key; float vel, phase, inc, env, lp; uint32_t age; } voice;
 typedef struct { double v[S_N]; voice voices[VOICES]; uint32_t age; } synth_state;
 
+static const double synth_min[S_N] = { 0., 40., 0., 1., -48. }, synth_max[S_N] = { 2., 18000., 2000., 5000., 6. }, synth_def[S_N] = { 0., 8000., 5., 250., -6. };
 static void synth_defaults(synth_state *s) { s->v[S_WAVE] = 0; s->v[S_CUTOFF] = 8000; s->v[S_ATTACK] = 5; s->v[S_RELEASE] = 250; s->v[S_LEVEL] = -6; }
 static void note_on(synth_state *s, double sr, int32_t id, int16_t port, int16_t ch, int16_t key, double vel) {
+  if (key < 0 || key > 127) return; vel = clampd(vel, 0., 1., 0.);
   voice *v = &s->voices[0];
   for (int i = 0; i < VOICES; i++) { voice *c = &s->voices[i]; if (c->env_stage == ENV_OFF) { v = c; goto found; } }
   for (int i = 1; i < VOICES; i++) if (s->voices[i].age < v->age) v = &s->voices[i]; /* steal oldest */
@@ -160,7 +164,8 @@ static void synth_event(synth_state *s, double sr, const clap_event_header_t *h)
     case CLAP_EVENT_NOTE_ON: { const clap_event_note_t *e = (const clap_event_note_t *)h; note_on(s, sr, e->note_id, e->port_index, e->channel, e->key, e->velocity); break; }
     case CLAP_EVENT_NOTE_OFF: { const clap_event_note_t *e = (const clap_event_note_t *)h; note_off(s, e->note_id, e->channel, e->key); break; }
     case CLAP_EVENT_NOTE_CHOKE: { const clap_event_note_t *e = (const clap_event_note_t *)h; for (int i = 0; i < VOICES; i++) if ((e->key < 0 || s->voices[i].key == e->key)) s->voices[i].env_stage = ENV_OFF; break; }
-    case CLAP_EVENT_PARAM_VALUE: { const clap_event_param_value_t *e = (const clap_event_param_value_t *)h; if (e->param_id < S_N) s->v[e->param_id] = e->value; break; }
+    case CLAP_EVENT_PARAM_VALUE: { const clap_event_param_value_t *e = (const clap_event_param_value_t *)h;
+      if (e->param_id < S_N) s->v[e->param_id] = clampd(e->value, synth_min[e->param_id], synth_max[e->param_id], synth_def[e->param_id]); break; }
     case CLAP_EVENT_MIDI: {
       const clap_event_midi_t *e = (const clap_event_midi_t *)h; uint8_t st = e->data[0] & 0xF0, ch = e->data[0] & 0x0F;
       if (st == 0x90 && e->data[2]) note_on(s, sr, -1, e->port_index, ch, e->data[1], e->data[2] / 127.0);

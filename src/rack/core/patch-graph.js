@@ -36,10 +36,12 @@ export function isPlainObject(value) {
  * undefined, functions, class instances, prototype-pollution keys, deep or huge structures.
  * The copy is what validators read, so the input is never mutated nor re-read (no TOCTOU).
  * @param {unknown} value
+ * @param {{dropUndefined?:boolean}} [options] dropUndefined skips object properties whose value is
+ *   undefined (command option bags); stored state never uses it
  * @returns {unknown}
  */
-export function cloneData(value) {
-  const budget = { nodes: 0 };
+export function cloneData(value, options = {}) {
+  const budget = { nodes: 0, drop: options.dropUndefined === true };
   return cloneNode(value, budget, 0);
 }
 
@@ -72,6 +74,7 @@ function cloneNode(value, budget, depth) {
       if (FORBIDDEN_KEYS.has(key)) throw new RackError('forbidden-key', `Key "${key}" is not allowed.`);
       const desc = Object.getOwnPropertyDescriptor(value, key);
       if (!('value' in desc) || !desc.enumerable) throw new RackError('invalid-value', 'Accessor or hidden properties are not allowed.');
+      if (desc.value === undefined && budget.drop) continue;
       out[key] = cloneNode(desc.value, budget, depth + 1);
     }
     return out;

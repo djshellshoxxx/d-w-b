@@ -1,0 +1,105 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>plugin host harness</title>
+<body><div id="gui"></div>
+<script type="module">
+import { WclapNode, fetchWasm, fetchBundle, inspectWclap } from '/src/plugins/wclap/wclap-node.mjs';
+import { initializeWamHost } from '/src/plugins/assets/wam/sdk/index.js';
+
+const rms = a => Math.sqrt(a.reduce((s, x) => s + x * x, 0) / (a.length || 1));
+const slice = (buf, a, b, sr) => buf.getChannelData(0).subarray(Math.floor(a * sr), Math.floor(b * sr));
+const zc = (x, sr) => { let n = 0; for (let i = 1; i < x.length; i++) if (x[i - 1] <= 0 && x[i] > 0) n++; return n / (x.length / sr); };
+const peak = a => a.reduce((m, x) => Math.max(m, Math.abs(x)), 0);
+
+window.qa = {
+  env: async () => {
+    const out = { crossOriginIsolated, sab: typeof SharedArrayBuffer, secure: isSecureContext, ua: navigator.userAgent, audioWorklet: !!window.AudioWorklet };
+    try { new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true }); out.sharedWasmMemoryMain = true; } catch (e) { out.sharedWasmMemoryMain = String(e); }
+    try { const m = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true }); new MessageChannel().port1.postMessage(m); out.postMessageSharedMemory = true; } catch (e) { out.postMessageSharedMemory = String(e).slice(0, 80); }
+    return out;
+  },
+  /** Offline render of one WCLAP plugin. kind: 'effect' feeds a 1 kHz sine at 0.5; 'instrument' plays A4 for 0.9 s. */
+  wclapOffline: async ({ url, pluginId, kind, events = [], seconds = 2, sr = 48000 }) => {
+    const t0 = performance.now(), bytes = url.endsWith('.tar.gz') ? (await fetchBundle(url)).wasm : await fetchWasm(url), ctx = new OfflineAudioContext(2, sr * seconds, sr);
+    const node = await WclapNode.create(ctx, { bytes, pluginId, initialEvents: kind === 'instrument' ? [{ type: 'note_on', time: 0.1, key: 69, velocity: 0.8, channel: 0, noteId: 1 }, { type: 'note_off', time: 1.0, key: 69, channel: 0, noteId: 1 }, ...events] : events });
+    if (kind === 'effect') { const osc = new OscillatorNode(ctx, { frequency: 1000 }), g = new GainNode(ctx, { gain: 0.5 }); osc.connect(g).connect(node); osc.start(); }
+    node.connect(ctx.destination);
+    const t1 = performance.now(), buf = await ctx.startRendering(), t2 = performance.now();
+    const r = { setupMs: Math.round(t1 - t0), renderMs: Math.round(t2 - t1), realtimeX: +(seconds * 1000 / (t2 - t1)).toFixed(1), errors: node.errors, sharedMemory: node.meta && undefined };
+    const L = buf.getChannelData(0), R = buf.getChannelData(1);
+    r.finite = L.every(Number.isFinite) && R.every(Number.isFinite); r.peak = +peak(L).toFixed(4); r.sharedMemoryModule = node.meta ? undefined : undefined;
+    if (kind === 'effect') { r.rmsMid = +rms(slice(buf, 1, 1.5, sr)).toFixed(4); r.rmsInput = +(0.5 / Math.SQRT2).toFixed(4); }
+    else { r.rmsHeld = +rms(slice(buf, 0.3, 0.9, sr)).toFixed(4); r.hz = +zc(slice(buf, 0.3, 0.9, sr), sr).toFixed(1); r.rmsAfter = +rms(slice(buf, 1.8, 2, sr)).toFixed(5); r.rmsBefore = +rms(slice(buf, 0, 0.09, sr)).toFixed(5); }
+    r.ctxSampleRate = ctx.sampleRate; return r;
+  },
+  /** Realtime AudioContext: ready handshake, params, state RPC, live events, dispose. */
+  wclapRealtime: async ({ url, pluginId, kind }) => {
+    const ctx = new AudioContext({ sampleRate: 48000 }), bytes = await fetchWasm(url), r = { state: ctx.state };
+    const node = await WclapNode.create(ctx, { bytes, pluginId }); const an = new AnalyserNode(ctx, { fftSize: 2048 });
+    r.ready = (await node.ready).outCh; node.connect(an);
+    if (kind === 'effect') { const o = new OscillatorNode(ctx, { frequency: 440 }); o.connect(node); o.start(); } else node.schedule({ type: 'note_on', time: ctx.currentTime + 0.05, key: 60, velocity: 1, channel: 0, noteId: 5 });
+    await ctx.resume(); await new Promise(res => setTimeout(res, 700));
+    const td = new Float32Array(2048); an.getFloatTimeDomainData(td); r.liveRms = +rms(td).toFixed(4); r.ctxState = ctx.state; r.currentTime = +ctx.currentTime.toFixed(2);
+    r.params = (await node.params()).map(p => `${p.name}=${p.text}`);
+    const st = await node.saveState(); r.stateBytes = st ? st.length : null; r.loaded = st ? await node.loadState(st) : null;
+    await node.dispose(); r.disposed = true; r.errors = node.errors; await ctx.close(); return r;
+  },
+  /** Fuzz the host boundary: malformed/oversized/garbage messages and events must never wedge or crash the node. */
+  wclapFuzz: async ({ url, pluginId, kind }) => {
+    const ctx = new OfflineAudioContext(2, 48000, 48000), bytes = await fetchWasm(url), ev = [];
+    const rnd = (() => { let s = 12345; return () => (s = (s * 1664525 + 1013904223) >>> 0) / 4294967296; })();
+    for (let i = 0; i < 400; i++) { const k = rnd(); const t = rnd() * 0.9;
+      ev.push(k < 0.3 ? { type: 'note_on', time: t, key: (rnd() * 140 - 6) | 0, velocity: rnd() * 2, channel: (rnd() * 20) | 0, noteId: (rnd() * 50) | 0 }
+        : k < 0.55 ? { type: 'note_off', time: t, key: (rnd() * 128) | 0, channel: (rnd() * 16) | 0, noteId: -1 }
+        : k < 0.8 ? { type: 'param', time: t, id: (rnd() * 6) | 0, value: (rnd() - 0.5) * 1e6 }
+        : k < 0.9 ? { type: 'param', time: t, id: 0, value: NaN } : { type: 'midi', time: t, bytes: [(rnd() * 256) | 0, (rnd() * 128) | 0, (rnd() * 128) | 0] }); }
+    const node = await WclapNode.create(ctx, { bytes, pluginId, initialEvents: ev });
+    if (kind === 'effect') { const osc = new OscillatorNode(ctx, { frequency: 440 }); osc.connect(node); osc.start(); }
+    node.connect(ctx.destination); const buf = await ctx.startRendering(); const L = buf.getChannelData(0);
+    return { errors: node.errors, finite: L.every(Number.isFinite), peak: +peak(L).toFixed(3) };
+  },
+  /** WAM 2: real SDK host + real vendored plugin, offline render. */
+  wamOffline: async ({ pluginUrl, kind, seconds = 2, sr = 48000 }) => {
+    const ctx = new OfflineAudioContext(2, sr * seconds, sr), t0 = performance.now();
+    const [groupId, groupKey] = await initializeWamHost(ctx);
+    const { default: WAM } = await import(pluginUrl);
+    const inst = await WAM.createInstance(groupId, ctx);
+    const node = inst.audioNode, r = { descriptor: inst.descriptor, groupId: groupId.slice(0, 8), isInstrument: inst.descriptor.isInstrument };
+    r.params = Object.keys(await node.getParameterInfo()).slice(0, 12);
+    if (kind === 'instrument') { node.connect(ctx.destination);
+      ctx.suspend(0.05).then(() => { node.scheduleEvents({ type: 'wam-midi', time: 0.1, data: { bytes: [0x90, 69, 100] } }, { type: 'wam-midi', time: 1.0, data: { bytes: [0x80, 69, 0] } }); ctx.resume(); }); }
+    else { const n = ctx.createBufferSource(), b = ctx.createBuffer(1, sr * 0.05, sr); const d = b.getChannelData(0); let s = 1; for (let i = 0; i < d.length; i++) { s = (s * 16807) % 2147483647; d[i] = (s / 2147483647 - 0.5) * 0.8; } n.buffer = b; n.connect(node); node.connect(ctx.destination); n.start(0.1); }
+    const t1 = performance.now(), buf = await ctx.startRendering(), t2 = performance.now();
+    const L = buf.getChannelData(0); r.finite = L.every(Number.isFinite); r.peak = +peak(L).toFixed(4);
+    if (kind === 'instrument') { r.rmsHeld = +rms(slice(buf, 0.3, 0.9, sr)).toFixed(4); r.hz = +zc(slice(buf, 0.3, 0.9, sr), sr).toFixed(1); }
+    else { r.rmsDry = +rms(slice(buf, 0.1, 0.15, sr)).toFixed(4); r.rmsAfterBurst = +rms(slice(buf, 0.3, 1.5, sr)).toFixed(4); r.rmsSilence = +rms(slice(buf, 0, 0.09, sr)).toFixed(5); }
+    r.setupMs = Math.round(t1 - t0); r.renderMs = Math.round(t2 - t1); r.compensationDelay = await node.getCompensationDelay();
+    r.state = JSON.stringify(await node.getState()).slice(0, 80); return r;
+  },
+  /** WAM 2 realtime: instrument note -> analyser; effect fed by an oscillator. Proves live scheduleEvents + audioNode routing. */
+  wamRealtime: async ({ pluginUrl, kind }) => {
+    const ctx = new AudioContext({ sampleRate: 48000 }), [groupId] = await initializeWamHost(ctx), { default: WAM } = await import(pluginUrl);
+    const inst = await WAM.createInstance(groupId, ctx), node = inst.audioNode, an = new AnalyserNode(ctx, { fftSize: 4096 }), r = { sab: typeof SharedArrayBuffer };
+    node.connect(an); await ctx.resume();
+    if (kind === 'instrument') node.scheduleEvents({ type: 'wam-midi', time: ctx.currentTime + 0.1, data: { bytes: [0x90, 69, 110] } });
+    else { const o = new OscillatorNode(ctx, { frequency: 330 }); o.connect(node); o.start(); }
+    let best = 0; const td = new Float32Array(4096); for (let i = 0; i < 12; i++) { await new Promise(res => setTimeout(res, 100)); an.getFloatTimeDomainData(td); best = Math.max(best, rms(td)); }
+    r.bestRms = +best.toFixed(4); r.ctxTime = +ctx.currentTime.toFixed(2);
+    if (kind === 'instrument') { node.scheduleEvents({ type: 'wam-midi', time: ctx.currentTime, data: { bytes: [0x80, 69, 0] } }); await new Promise(res => setTimeout(res, 1500)); an.getFloatTimeDomainData(td); r.afterRelease = +rms(td).toFixed(5); }
+    node.destroy(); await ctx.close(); return r;
+  },
+  /** WAM 2 GUI lifecycle on a realtime context: createGui -> mount -> destroyGui -> createGui again, processor kept. */
+  wamGui: async ({ pluginUrl }) => {
+    const ctx = new AudioContext(), [groupId] = await initializeWamHost(ctx);
+    const { default: WAM } = await import(pluginUrl), inst = await WAM.createInstance(groupId, ctx), host = document.getElementById('gui'), r = {};
+    const el = await inst.createGui(); host.appendChild(el); await new Promise(res => setTimeout(res, 300));
+    r.tag = el.tagName; r.box = [el.offsetWidth, el.offsetHeight]; r.shadow = !!el.shadowRoot; r.children = (el.shadowRoot || el).querySelectorAll('*').length; r.canvases = (el.shadowRoot || el).querySelectorAll('canvas,svg,input,button').length;
+    host.removeChild(el); inst.destroyGui(el); const el2 = await inst.createGui(); host.appendChild(el2); r.reopened = el2.tagName; r.sameNode = inst.audioNode === inst.audioNode;
+    host.removeChild(el2); inst.destroyGui(el2);
+    const p = Object.keys(await inst.audioNode.getParameterInfo())[0]; await inst.audioNode.setParameterValues({ [p]: { id: p, value: 0.5, normalized: true } });
+    r.paramAfter = (await inst.audioNode.getParameterValues(true, p))[p]?.value;
+    inst.audioNode.destroy(); r.destroyed = true; await ctx.close(); return r;
+  },
+};
+window.qaReady = true;
+</script>

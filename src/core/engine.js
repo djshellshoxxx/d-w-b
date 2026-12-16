@@ -177,6 +177,22 @@ export class AudioEngine extends EventTarget {
     this._router?.onRouting?.(routing);
   }
 
+  /**
+   * Hand the engine the owner page's single AudioContext before any audio has
+   * started. The engine will never close an adopted context.
+   * @param {BaseAudioContext} context
+   */
+  adoptContext(context) {
+    if (this._closed) throw new Error('This audio engine has been closed.');
+    if (!context || typeof context.createGain !== 'function') throw new TypeError('adoptContext needs an AudioContext.');
+    if (this.context) {
+      if (this.context === context) return;
+      throw new Error('This engine already has an audio context.');
+    }
+    this._adopted = context;
+    if (this.project) this._openContext();
+  }
+
   /** Patchable handle of the current routed graph, or null when not routed. */
   get routing() {
     return this.graph?.routing ?? null;

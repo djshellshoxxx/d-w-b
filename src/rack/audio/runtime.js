@@ -1,0 +1,477 @@
+// RackRuntime: turns a rack state (devices + cables) into a live WebAudio graph.
+//
+//   const runtime = new RackRuntime({ context, engine, services });
+//   runtime.apply(state);   // diff-based; only changed devices/cables are touched
+//   runtime.dispose();
+//
+// Every cable is "from-jack -> cable gain -> to-jack"; the cable gain ramps over
+// 8 ms on patch/unpatch so nothing clicks, then the edge is torn down. Unpatched
+// outputs and bypassed/removed sources are silent; effects pass through when
+// bypassed. Meters read real AnalyserNode data only. MIDI cables carry
+// {t,status,d1,d2} messages (audio-clock time) from the engine scheduler to the
+// instruments they are patched to. MIT.
+import { createDefaultRegistry } from './adapters/index.js';
+import { FALLBACK_DEPS, loadCoreDeps } from './core-deps.js';
+import { normaliseRackState, topoOrder as fallbackTopoOrder } from './graph-utils.js';
+import { RAMP_SECONDS, dict, isForbiddenKey, ramp, readAnalyser, safeDisconnect } from './util.js';
+
+const DEFAULT_DEPS = await loadCoreDeps();
+
+/** Cable ramps finish within RAMP_SECONDS; edges and retired adapters are removed after this. */
+export const RETIRE_MS = 30;
+
+const MAX_MIDI_MESSAGES_PER_EVENT = 1;
+
+function identityOf(device) {
+  const p = device.plugin;
+  return p ? `${device.kind}|${p.adapter}|${p.pluginId}|${p.version}|${p.assetSha256}` : device.kind;
+}
+
+function ownEntry(table, key) {
+  return table && typeof key === 'string' && !isForbiddenKey(key) && Object.hasOwn(table, key) ? table[key] : null;
+}
+
+function validMidi(data) {
+  if (!Array.isArray(data) || data.length < 1 || data.length > 3) return null;
+  for (const byte of data) if (!Number.isInteger(byte) || byte < 0 || byte > 255) return null;
+  if (data[0] < 0x80) return null;
+  return { status: data[0], d1: data[1] ?? 0, d2: data[2] ?? 0 };
+}
+
+function inertAdapter() {
+  return { inputs: dict(), outputs: dict(), params: dict(), portOrder: { in: [], out: [] }, dispose() {} };
+}
+
+/** Live audio for a rack. See the file header. */
+export class RackRuntime {
+  /**
+   * @param {object} options
+   * @param {BaseAudioContext} options.context the page's single AudioContext
+   * @param {object} [options.engine] AudioEngine to take project instruments from (opt-in routing is attached)
+   * @param {object} [options.state] initial rack state, applied immediately
+   * @param {object} [options.registry] adapter registry (default: createDefaultRegistry())
+   * @param {object} [options.services] host hooks: mediaDevices, loadPlugin, setTrack, setMaster,
+   *   setInstrument, onStatus, phonesSink, midi
+   * @param {{setTimeout:Function, clearTimeout:Function}} [options.timers] injected for tests
+   * @param {object} [options.deps] rack-core helpers (default: auto-detected, with fallbacks)
+   */
+  constructor({ context, engine = null, state = null, registry = null, services = {}, timers = null, deps = null } = {}) {
+    if (!context || typeof context.createGain !== 'function') throw new TypeError('RackRuntime needs an AudioContext.');
+    this.context = context;
+    this.engine = engine;
+    this._deps = Object.freeze({ ...FALLBACK_DEPS, ...(deps ?? DEFAULT_DEPS) });
+    this._registry = registry ?? createDefaultRegistry();
+    this._host = services ?? {};
+    this._timers = timers ?? { setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms), clearTimeout: handle => globalThis.clearTimeout(handle) };
+    this._entries = new Map();
+    this._edges = new Map();
+    this._pending = new Set();
+    this._model = { devices: [], cables: [] };
+    this._midiRoutes = new Map();
+    this._routing = null;
+    this._attached = false;
+    this._soloSignature = '';
+    this._report = { unresolved: [], errors: [], ignoredParams: [], order: [] };
+    this._disposed = false;
+    this._mains = context.createGain();
+    this._mains.connect(context.destination);
+    this._onMidiEvent = event => this._deliverEngineMidi(event?.detail);
+    this._onEngineState = () => this._syncProject();
+    this._ensureEngine();
+    if (state) this.apply(state);
+  }
+
+  // ---- engine attachment -------------------------------------------------
+
+  _ensureEngine() {
+    const engine = this.engine;
+    if (!engine || this._attached || !engine.project) return;
+    if (engine.context && engine.context !== this.context) throw new Error('The engine and the rack runtime must share one AudioContext.');
+    this._attached = true;
+    engine.addEventListener('midi', this._onMidiEvent);
+    engine.addEventListener('statechange', this._onEngineState);
+    // Routing first: the engine then builds its graph already routed once the context exists.
+    this._routing = engine.attachRouting(this) ?? null;
+    if (!engine.context) engine.adoptContext(this.context);
+    this._routing = engine.routing ?? this._routing;
+    this._syncProject(true);
+  }
+
+  /** Called by the engine whenever its routed graph is (re)built; null on detach. */
+  onRouting(routing) {
+    if (this._disposed) return;
+    this._routing = routing ?? null;
+    for (const entry of this._entries.values()) {
+      try { entry.adapter.bind?.(this._routing); } catch (error) { this._note('errors', `${entry.id}: ${error?.message ?? error}`); }
+    }
+    this._reconcileCables();
+    this._syncProject(true);
+  }
+
+  _syncProject(force = false) {
+    const project = this.engine?.project;
+    if (!project) return;
+    const signature = project.tracks.map(t => (t.solo ? '1' : '0')).join('');
+    if (!force && signature === this._soloSignature) return;
+    this._soloSignature = signature;
+    for (const entry of this._entries.values()) {
+      try { entry.adapter.onProject?.(project); } catch (error) { this._note('errors', `${entry.id}: ${error?.message ?? error}`); }
+    }
+  }
+
+  // ---- public API --------------------------------------------------------
+
+  /**
+   * Make the live graph match `state`. Validation happens first; a rejected state
+   * changes nothing. Returns the report (see getReport()).
+   * @param {object} state rack state v1 (devices + cables are consumed)
+   */
+  apply(state) {
+    if (this._disposed) throw new Error('This rack runtime has been disposed.');
+    this._ensureEngine();
+    const { model, order } = this._validate(state);
+    this._report = { unresolved: [], errors: [], ignoredParams: [], order };
+    this._model = model;
+    const seen = new Set();
+    for (const device of model.devices) {
+      seen.add(device.id);
+      this._reconcileDevice(device);
+    }
+    for (const [id, entry] of [...this._entries]) {
+      if (seen.has(id)) continue;
+      this._entries.delete(id);
+      this._retireEntry(entry);
+    }
+    this._reconcileCables();
+    this._updateMains();
+    return this.getReport();
+  }
+
+  /** Re-resolve every cable against the current adapters (after an adapter rebuilds its nodes). */
+  _reconcileCables() {
+    const model = this._model;
+    this._report.unresolved = [];
+    const desired = new Map();
+    this._midiRoutes = new Map();
+    for (const cable of model.cables) {
+      const from = this._endpoint(cable.from, 'out');
+      const to = this._endpoint(cable.to, 'in');
+      if (!from || !to) { this._report.unresolved.push({ id: cable.id, reason: 'unknown device' }); continue; }
+      if (from.type === 'midi' && to.type === 'midi') {
+        const source = this._entries.get(cable.from.device);
+        if (source && !source.bypassed) {
+          if (!this._midiRoutes.has(cable.to.device)) this._midiRoutes.set(cable.to.device, new Set());
+          this._midiRoutes.get(cable.to.device).add(cable.from.device);
+        }
+        continue;
+      }
+      if (from.type !== 'audio' || to.type !== 'audio') continue;
+      if (!from.node || !to.node) { this._report.unresolved.push({ id: cable.id, reason: !from.node ? 'no such output jack' : 'no such input jack' }); continue; }
+      desired.set(cable.id, { from: from.node, to: to.node });
+    }
+    for (const [id, edge] of [...this._edges]) {
+      const want = desired.get(id);
+      if (want && want.from === edge.from && want.to === edge.to) continue;
+      this._edges.delete(id);
+      this._retireEdge(edge);
+    }
+    for (const [id, want] of desired) {
+      if (!this._edges.has(id)) this._edges.set(id, this._createEdge(want.from, want.to));
+    }
+    this._notifyMidiSources();
+  }
+
+  /** Per-device meters from real analyser data: { [deviceId]: {peak, rms, channels?} }. */
+  readMeters() {
+    const out = dict();
+    for (const [id, entry] of this._entries) {
+      const adapter = entry.adapter;
+      const reading = adapter.meter ? readAnalyser(adapter.meter) : { peak: 0, rms: 0 };
+      if (adapter.meters instanceof Map && adapter.meters.size) {
+        const channels = dict();
+        for (const [name, analyser] of adapter.meters) channels[name] = readAnalyser(analyser);
+        out[id] = { ...reading, channels };
+      } else out[id] = reading;
+    }
+    return out;
+  }
+
+  /** The live adapter instance for a device id, or null. */
+  getAdapter(deviceId) {
+    return this._entries.get(deviceId)?.adapter ?? null;
+  }
+
+  /** Ids of the live audio cables (a cable being retired is already gone from this list). */
+  getEdges() {
+    return [...this._edges.keys()];
+  }
+
+  /** Snapshot of the last apply(): unresolved cables, errors, order, pending retirements. */
+  getReport() {
+    return {
+      ...this._report,
+      devices: this._entries.size,
+      audioCables: this._edges.size,
+      midiRoutes: [...this._midiRoutes].map(([to, from]) => ({ to, from: [...from] })),
+      pendingRetirements: this._pending.size,
+      adapters: Object.fromEntries([...this._entries].map(([id, e]) => [id, e.adapterName])),
+    };
+  }
+
+  /**
+   * Ask the microphone for an input/recorder device. MUST be called from a user
+   * gesture handler. Resolves to the final status string.
+   * @param {string} deviceId
+   */
+  async armInput(deviceId) {
+    const adapter = this._entries.get(deviceId)?.adapter;
+    if (!adapter || typeof adapter.arm !== 'function') return 'unsupported';
+    return adapter.arm();
+  }
+
+  /** Plugin state blobs (base64) by device id, for persistence. */
+  snapshotPluginStates() {
+    const out = dict();
+    for (const [id, entry] of this._entries) {
+      if (typeof entry.adapter.saveState === 'function') out[id] = entry.adapter.saveState();
+    }
+    return out;
+  }
+
+  /**
+   * Inject a MIDI message from a source device (e.g. an on-screen keyboard) and
+   * deliver it along that device's MIDI cables.
+   * @param {string} sourceDeviceId
+   * @param {{status:number,d1?:number,d2?:number,t?:number}} message
+   */
+  sendMidi(sourceDeviceId, message) {
+    const parsed = validMidi([message?.status, message?.d1 ?? 0, message?.d2 ?? 0]);
+    if (!parsed) return 0;
+    return this._deliver({ ...parsed, t: Number.isFinite(message.t) ? message.t : this.context.currentTime }, sourceDeviceId);
+  }
+
+  /** Run every pending retirement now (tests, shutdown). */
+  flush() {
+    for (const job of [...this._pending]) {
+      this._timers.clearTimeout(job.handle);
+      this._pending.delete(job);
+      job.run();
+    }
+  }
+
+  /** Tear everything down. Safe to call twice. */
+  dispose() {
+    if (this._disposed) return;
+    this._disposed = true;
+    if (this._attached && this.engine) {
+      this.engine.removeEventListener('midi', this._onMidiEvent);
+      this.engine.removeEventListener('statechange', this._onEngineState);
+      try { this.engine.detachRouting(); } catch { /* Engine already closed. */ }
+    }
+    this.flush();
+    for (const edge of this._edges.values()) this._disconnectEdge(edge);
+    this._edges.clear();
+    for (const entry of this._entries.values()) this._disposeAdapter(entry);
+    this._entries.clear();
+    safeDisconnect(this._mains);
+    this._midiRoutes.clear();
+  }
+
+  // ---- internals ---------------------------------------------------------
+
+  _note(kind, message) {
+    if (this._report[kind].length < 64) this._report[kind].push(message);
+  }
+
+  _later(run, ms = RETIRE_MS) {
+    const job = { handle: null, run: () => { this._pending.delete(job); run(); } };
+    job.handle = this._timers.setTimeout(job.run, ms);
+    this._pending.add(job);
+  }
+
+  _validate(input) {
+    let raw = input;
+    if (this._deps.validateRack) {
+      const checked = this._deps.validateRack(input);
+      if (checked && typeof checked === 'object') raw = checked;
+    }
+    const model = normaliseRackState(raw);
+    let order;
+    if (this._deps.authoritative) order = this._deps.topoOrder(raw);
+    else {
+      const delay = new Set();
+      for (const device of model.devices) {
+        const descriptor = this._descriptor(device.kind);
+        if (descriptor?.delay === true || this._registry.resolve(device, descriptor).name === 'effect-delay') delay.add(device.id);
+      }
+      order = fallbackTopoOrder(model, delay);
+    }
+    return { model, order: Array.isArray(order) ? order.slice(0, 64) : [] };
+  }
+
+  _descriptor(kind) {
+    try { return this._deps.getKind(kind) ?? null; } catch { return null; }
+  }
+
+  _reconcileDevice(device) {
+    const descriptor = this._descriptor(device.kind);
+    const identity = identityOf(device);
+    let entry = this._entries.get(device.id);
+    if (entry && entry.identity !== identity) {
+      this._entries.delete(device.id);
+      this._retireEntry(entry);
+      entry = null;
+    }
+    if (!entry) {
+      entry = this._createEntry(device, descriptor, identity);
+      this._entries.set(device.id, entry);
+    }
+    this._updateEntry(entry, device);
+  }
+
+  _createEntry(device, descriptor, identity) {
+    const entry = { id: device.id, kind: device.kind, identity, descriptor, settled: false, bypassed: false, params: new Map(), adapter: null, adapterName: '', midiKey: '' };
+    // Project-owned values (track faders, master, instrument shape) are only
+    // forwarded for changes after creation, never as the initial rack defaults.
+    const guard = fn => (typeof fn === 'function' ? (...args) => (entry.settled ? fn(...args) : undefined) : undefined);
+    const midiGated = descriptor ? descriptor.ports.some(p => p.dir === 'in' && p.type === 'midi') : true;
+    const services = {
+      ...this._host,
+      engine: this.engine,
+      routing: this._routing,
+      destination: this._mains,
+      descriptor,
+      midiGated,
+      timers: this._timers,
+      getProject: () => this.engine?.project ?? null,
+      setTrack: guard(this._host.setTrack),
+      setMaster: guard(this._host.setMaster),
+      setInstrument: guard(this._host.setInstrument),
+    };
+    const { name, factory } = this._registry.resolve(device, descriptor);
+    entry.adapterName = name;
+    try {
+      entry.adapter = factory(this.context, { id: device.id, kind: device.kind, params: device.params, plugin: device.plugin, bypassed: device.bypassed }, services);
+      if (!entry.adapter || typeof entry.adapter !== 'object') throw new Error('adapter returned no object');
+    } catch (error) {
+      entry.adapter = inertAdapter();
+      entry.failed = String(error?.message ?? error).slice(0, 200);
+      this._note('errors', `${device.id}: ${entry.failed}`);
+    }
+    entry.adapter.inputs ??= dict();
+    entry.adapter.outputs ??= dict();
+    entry.adapter.params ??= dict();
+    entry.midiGated = midiGated;
+    return entry;
+  }
+
+  _updateEntry(entry, device) {
+    const adapter = entry.adapter;
+    const wasSettled = entry.settled;
+    for (const [key, value] of Object.entries(device.params)) {
+      if (entry.params.has(key) && Object.is(entry.params.get(key), value)) continue;
+      entry.params.set(key, value);
+      const setter = ownEntry(adapter.params, key);
+      try {
+        if (typeof setter === 'function') setter(value);
+        else if (typeof adapter.setParam === 'function') adapter.setParam(key, value);
+        else if (!(entry.kind === 'power' && key === 'on')) this._note('ignoredParams', `${entry.id}.${key}`);
+      } catch (error) { this._note('errors', `${entry.id}.${key}: ${error?.message ?? error}`); }
+    }
+    if (!wasSettled || entry.bypassed !== device.bypassed) {
+      entry.bypassed = device.bypassed;
+      if (typeof adapter.setBypassed === 'function' && (device.bypassed || wasSettled)) {
+        try { adapter.setBypassed(device.bypassed); } catch (error) { this._note('errors', `${entry.id}: ${error?.message ?? error}`); }
+      }
+    }
+    if (!wasSettled) {
+      entry.settled = true;
+      const project = this.engine?.project;
+      if (project) { try { adapter.onProject?.(project); } catch (error) { this._note('errors', `${entry.id}: ${error?.message ?? error}`); } }
+    }
+  }
+
+  _retireEntry(entry) {
+    this._later(() => this._disposeAdapter(entry));
+  }
+
+  _disposeAdapter(entry) {
+    try { entry.adapter.dispose?.(); } catch (error) { this._note('errors', `${entry.id}: dispose failed`); }
+  }
+
+  _portType(entry, portId) {
+    const port = entry.descriptor?.ports.find(p => p.id === portId);
+    if (port) return port.type;
+    return /midi/i.test(portId) ? 'midi' : 'audio';
+  }
+
+  _endpoint(endpoint, dir) {
+    const entry = this._entries.get(endpoint.device);
+    if (!entry) return null;
+    const type = this._portType(entry, endpoint.port);
+    if (type !== 'audio') return { type, node: null };
+    const adapter = entry.adapter;
+    const table = dir === 'out' ? adapter.outputs : adapter.inputs;
+    let node = ownEntry(table, endpoint.port);
+    if (!node && entry.descriptor && adapter.portOrder) {
+      const sameKind = entry.descriptor.ports.filter(p => p.dir === dir && p.type === 'audio');
+      const index = sameKind.findIndex(p => p.id === endpoint.port);
+      const alias = index >= 0 ? adapter.portOrder[dir]?.[index] : undefined;
+      node = ownEntry(table, alias);
+    }
+    return { type, node: node ?? null };
+  }
+
+  _createEdge(from, to) {
+    const gain = this.context.createGain();
+    gain.gain.value = 0;
+    from.connect(gain);
+    gain.connect(to);
+    ramp(gain.gain, 1, this.context.currentTime, RAMP_SECONDS);
+    return { from, to, gain };
+  }
+
+  _retireEdge(edge) {
+    ramp(edge.gain.gain, 0, this.context.currentTime, RAMP_SECONDS);
+    this._later(() => this._disconnectEdge(edge));
+  }
+
+  _disconnectEdge(edge) {
+    safeDisconnect(edge.from, edge.gain);
+    safeDisconnect(edge.gain);
+  }
+
+  _notifyMidiSources() {
+    for (const [id, entry] of this._entries) {
+      const sources = [...(this._midiRoutes.get(id) ?? [])];
+      const key = `${entry.midiGated}:${sources.join(',')}`;
+      if (key === entry.midiKey) continue;
+      entry.midiKey = key;
+      try { entry.adapter.setMidiSources?.(sources, entry.midiGated); } catch (error) { this._note('errors', `${id}: ${error?.message ?? error}`); }
+    }
+  }
+
+  _updateMains() {
+    const power = this._model.devices.filter(d => d.kind === 'power');
+    const on = power.every(d => !d.bypassed && !(d.params.on === 0 || d.params.on === false));
+    ramp(this._mains.gain, on ? 1 : 0, this.context.currentTime, RAMP_SECONDS);
+  }
+
+  _deliverEngineMidi(detail) {
+    const parsed = validMidi(detail?.data);
+    if (!parsed || this._midiRoutes.size === 0) return;
+    const t = Number.isFinite(detail.timestamp) ? detail.timestamp : this.context.currentTime;
+    this._deliver({ ...parsed, t, source: detail.source }, null);
+  }
+
+  _deliver(message, onlyFrom) {
+    let delivered = 0;
+    for (const [destination, sources] of this._midiRoutes) {
+      if (onlyFrom !== null && !sources.has(onlyFrom)) continue;
+      const entry = this._entries.get(destination);
+      if (!entry || entry.bypassed || typeof entry.adapter.midi !== 'function') continue;
+      try { entry.adapter.midi(message); delivered += MAX_MIDI_MESSAGES_PER_EVENT; } catch { /* One faulty unit must not stop the others. */ }
+    }
+    return delivered;
+  }
+}

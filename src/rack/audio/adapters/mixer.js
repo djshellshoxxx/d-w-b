@@ -41,10 +41,7 @@ export function createMixerAdapter(context, device, services = {}) {
 
   // Own master only when the engine's routed master is unavailable.
   let ownMaster = null;
-  const masterNodes = () => {
-    if (ownMaster) return { input: ownMaster.gain, output: ownMaster.analyser };
-    return null;
-  };
+  let meterOut = null;
   let routing = services.routing ?? null;
   if (!routing) {
     const gain = context.createGain();
@@ -134,16 +131,14 @@ export function createMixerAdapter(context, device, services = {}) {
       safeDisconnect(masterConnected.output, bypass.node);
       safeDisconnect(masterConnected.output, hp);
     }
-    const master = routing ? routing.master : masterNodes();
+    const master = routing ? routing.master : { input: ownMaster.gain, output: ownMaster.analyser };
     masterConnected = master;
     bus.connect(master.input);
     master.output.connect(bypass.node);
     master.output.connect(hp);
-    meterOut = isAnalyser(master.output) ? master.output : null;
-    if (!meterOut) { meterOut = createMeter(context, master.output).analyser; }
+    meterOut = isAnalyser(master.output) ? master.output : createMeter(context, master.output).analyser;
     adapter.meter = meterOut;
   };
-  let meterOut = null;
 
   const applyLocal = () => {
     const extraSolo = channels.some(c => !c.strip && c.value.solo);

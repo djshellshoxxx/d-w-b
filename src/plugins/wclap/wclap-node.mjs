@@ -4,6 +4,20 @@ import { WclapModule, inspectImports } from './wclap-core.mjs';
 const added = new WeakSet();
 export async function fetchWasm(url) { const r = await fetch(url); if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`); return new Uint8Array(await r.arrayBuffer()); }
 
+/** .wclap.tar.gz bundle -> { wasm: Uint8Array (module.wasm), files: {relativePath: Uint8Array} }. gzip via DecompressionStream, ustar parsed by hand (pax 'x'/'g' records skipped). */
+export async function fetchBundle(url) {
+  const r = await fetch(url); if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+  const buf = new Uint8Array(await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()), files = {}, dec = new TextDecoder();
+  for (let o = 0; o + 512 <= buf.length && buf[o];) {
+    const field = (a, n) => dec.decode(buf.subarray(o + a, o + a + n)).replace(/\0.*$/s, ''), size = parseInt(field(124, 12), 8), type = String.fromCharCode(buf[o + 156] || 48);
+    let name = field(0, 100); const prefix = field(345, 155); if (prefix) name = prefix + '/' + name;
+    if (type === '0') files[name.replace(/^(\.\/)+/, '')] = buf.slice(o + 512, o + 512 + size);
+    o += 512 + Math.ceil(size / 512) * 512;
+  }
+  const wasmPath = Object.keys(files).find(f => /(^|\/)module\.wasm$/.test(f)); if (!wasmPath) throw new Error('bundle has no module.wasm');
+  return { wasm: files[wasmPath], files };
+}
+
 /** Descriptors + ports + params from a throwaway main-thread instance (like browser-test-host's plugins()). */
 export async function inspectWclap(bytes) {
   const m = await WclapModule.load({ bytes }), out = [];
