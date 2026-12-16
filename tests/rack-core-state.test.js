@@ -344,10 +344,11 @@ test('connect/disconnect: errors carry the canConnect reason; replace; ids; port
   rejects(() => connect(s, { from }), 'missing-key');
   rejects(() => connect(s, { from, to: { device: 'recorder', port: 'in' }, id: 'bad id' }), 'invalid-id');
   assert.equal(connect(s, { from, to: { device: 'recorder', port: 'in' }, id: 'mine' }).state.cables.at(-1).id, 'mine');
-  const mono = addDevice(s, { kind: 'patchbay' }).state;
-  rejects(() => connect(mono, { from: { device: 'patchbay', port: 'out-01' }, to: { device: 'recorder', port: 'in' } }), 'dual-mono-required');
-  const dm = connect(mono, { from: { device: 'patchbay', port: 'out-01' }, to: { device: 'recorder', port: 'in' }, dualMono: true }).state;
-  assert.equal(dm.cables.at(-1).dualMono, true);
+  const bay = addDevice(s, { kind: 'patchbay' }).state;
+  rejects(() => connect(bay, { from: { device: 'patchbay', port: 'out-01' }, to: { device: 'recorder', port: 'in' }, dualMono: true }), 'dual-mono-invalid');
+  const through = connect(connect(bay, { from: { device: 'bridge', port: 'headphone' }, to: { device: 'patchbay', port: 'in-02' } }).state, { from: { device: 'patchbay', port: 'out-02' }, to: { device: 'recorder', port: 'in' } }).state;
+  assert.equal(through.cables.at(-1).dualMono, undefined, 'stereo to stereo: no dual-mono flag');
+  assert.equal(through.cables.at(-2).to.port, 'in-02', 'a stereo output feeds a patchbay input');
   const id = s.cables[0].id;
   const d = undoable(s, st => disconnect(st, id));
   assert.equal(d.state.cables.length, s.cables.length - 1);

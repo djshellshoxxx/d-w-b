@@ -1,9 +1,9 @@
 // Patch graph: connection rules, cycles, topological order, chains, cable validation. MIT licence.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createDefaultRack, validateRack, RackError } from '../src/rack/core/rack-state.js';
+import { createDefaultRack, validateRack, addDevice, RackError } from '../src/rack/core/rack-state.js';
 import {
-  canConnect, topoOrder, cablesInto, cablesFrom, findCycles, chainOf, portOf, normalizeCables, cloneData, strictKeys, checkId, isPlainObject, buildPortGraph
+  canConnect, topoOrder, cablesInto, cablesFrom, findCycles, chainOf, portOf, normalizeCables, cloneData, strictKeys, checkId, isPlainObject, buildPortGraph, checkPorts
 } from '../src/rack/core/patch-graph.js';
 
 const dev = (id, kind) => ({ id, kind });
@@ -34,17 +34,52 @@ test('canConnect enforces direction, type, existence and self-patch', () => {
 });
 
 test('mono into stereo needs the explicit dual-mono flag; stereo into mono is refused', () => {
+  // No unit has a mono output any more, so the port rule is checked on port descriptors directly.
+  const mono = { dir: 'out', type: 'audio', channels: 1 }, stereoOut = { dir: 'out', type: 'audio', channels: 2 };
+  const stereoIn = { dir: 'in', type: 'audio', channels: 2 }, monoIn = { dir: 'in', type: 'audio', channels: 1 };
+  assert.equal(checkPorts(mono, stereoIn, false), 'dual-mono-required');
+  assert.equal(checkPorts(mono, stereoIn, true), null);
+  assert.equal(checkPorts(stereoOut, monoIn, false), 'stereo-to-mono');
+  assert.equal(checkPorts(stereoOut, monoIn, true), 'stereo-to-mono');
+  assert.equal(checkPorts(stereoOut, stereoIn, true), 'dual-mono-invalid');
+  assert.equal(checkPorts(mono, monoIn, false), null);
   const s = rack([dev('r', 'recorder'), dev('m', 'mixer'), dev('p', 'patchbay')]);
-  const mono = ref('p', 'out-01'); // mono out
-  assert.equal(canConnect(s, mono, ref('m', 'ch1')).reason, 'dual-mono-required');
-  const ok = canConnect(s, mono, ref('m', 'ch1'), { dualMono: true });
-  assert.equal(ok.ok, true);
-  assert.equal(ok.dualMono, true);
-  assert.equal(canConnect(s, mono, ref('m', 'ch1'), { dualMono: 'auto' }).dualMono, true);
-  assert.equal(canConnect(s, ref('m', 'master-out'), ref('p', 'in-01')).reason, 'stereo-to-mono');
+  assert.equal(canConnect(s, ref('m', 'master-out'), ref('r', 'mic')).reason, 'stereo-to-mono');
   assert.equal(canConnect(s, ref('r', 'out'), ref('m', 'ch1'), { dualMono: true }).reason, 'dual-mono-invalid');
   assert.equal(canConnect(s, ref('r', 'out'), ref('m', 'ch1'), { dualMono: 'auto' }).ok, true);
   assert.equal(canConnect(s, ref('p', 'out-02'), ref('p', 'in-03')).reason, 'same-device');
+});
+
+test('patchbay points are stereo: a unit feeds in-NN and out-NN feeds a unit, no flag needed', () => {
+  const s = rack([dev('syn', 'synth'), dev('m', 'mixer'), dev('p', 'patchbay'), dev('mon', 'monitor')]);
+  assert.deepEqual(canConnect(s, ref('syn', 'out'), ref('p', 'in-05')), { ok: true, reason: null, message: '', dualMono: false, replaces: [] });
+  assert.deepEqual(canConnect(s, ref('p', 'out-05'), ref('m', 'ch3')), { ok: true, reason: null, message: '', dualMono: false, replaces: [] });
+  assert.equal(canConnect(s, ref('m', 'master-out'), ref('p', 'in-24')).ok, true);
+  assert.equal(canConnect(s, ref('p', 'out-24'), ref('mon', 'in')).ok, true);
+  assert.equal(canConnect(s, ref('p', 'out-05'), ref('m', 'ch3'), { dualMono: true }).reason, 'dual-mono-invalid');
+  assert.equal(canConnect(s, ref('syn', 'out'), ref('p', 'out-05')).reason, 'not-input');
+  // the straight wire in-NN -> out-NN counts for loop detection: mixer -> patchbay -> mixer would be a feedback loop
+  const patched = rack(s.devices, [cable('c1', 'm', 'master-out', 'p', 'in-01')]);
+  assert.equal(canConnect(patched, ref('p', 'out-01'), ref('m', 'ch1')).reason, 'feedback-loop');
+  assert.equal(canConnect(patched, ref('p', 'out-02'), ref('m', 'ch1')).ok, true, 'another point is a different wire');
+  const through = normalizeCables(new Map(s.devices.map(d => [d.id, d])), [cable('a', 'syn', 'out', 'p', 'in-05'), cable('b', 'p', 'out-05', 'm', 'ch3')]);
+  assert.deepEqual(through.map(c => c.dualMono), [undefined, undefined]);
+  assert.equal(through.length, 2);
+});
+
+test('racks saved with mono patchbay jacks still load: the dual-mono flag is dropped, other patchbay cables stay', () => {
+  const devices = new Map([dev('p', 'patchbay'), dev('m', 'mixer'), dev('r', 'recorder'), dev('syn', 'synth')].map(d => [d.id, d]));
+  const legacy = normalizeCables(devices, [cable('a', 'p', 'out-01', 'm', 'ch1', { dualMono: true }), cable('b', 'p', 'out-02', 'r', 'mic')]);
+  assert.deepEqual(legacy, [cable('a', 'p', 'out-01', 'm', 'ch1'), cable('b', 'p', 'out-02', 'r', 'mic')]);
+  assert.equal('dualMono' in legacy[0], false);
+  // the tolerance is only for the patchbay: every other stereo output still refuses the flag and a mono input
+  assert.throws(() => normalizeCables(devices, [cable('x', 'syn', 'out', 'm', 'ch1', { dualMono: true })]), /dual-mono/i);
+  assert.throws(() => normalizeCables(devices, [cable('x', 'syn', 'out', 'r', 'mic')]), /mono/i);
+  assert.throws(() => normalizeCables(devices, [cable('x', 'm', 'master-out', 'p', 'in-01', { dualMono: true })]), /dual-mono/i);
+  const withBay = addDevice(createDefaultRack(), { kind: 'patchbay', id: 'pb' }).state;
+  const full = validateRack({ ...withBay, cables: [...withBay.cables, cable('old', 'pb', 'out-01', 'mixer', 'ch7', { dualMono: true })] });
+  assert.equal(full.cables.at(-1).id, 'old');
+  assert.equal(full.cables.at(-1).dualMono, undefined);
 });
 
 test('inputs take one cable unless multi; fan-out is free; replace swaps the cable', () => {

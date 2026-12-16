@@ -1,7 +1,10 @@
 // Patchbay adapter: normalled points. Each [in, out] path in the descriptor is a
 // straight wire, so a signal patched into `in-NN` appears on `out-NN`. Without a
-// descriptor it wires in-01..in-24 to out-01..out-24. MIT.
+// descriptor it wires in-01..in-24 to out-01..out-24. Jacks take their channel
+// count from the descriptor port (the real PB-48 points are stereo pairs, so the
+// stereo image passes through); a jack without a descriptor entry is stereo. MIT.
 import { createPortNode, dict, safeDisconnect } from '../util.js';
+import { portChannels } from './common.js';
 
 const DEFAULT_POINTS = 24;
 
@@ -14,8 +17,9 @@ export function createPatchbayAdapter(context, device, services = {}) {
   const inputs = dict();
   const outputs = dict();
   const nodes = [];
+  const channelsOf = id => portChannels(Array.isArray(descriptor?.ports) ? descriptor.ports.find(p => p.id === id) : undefined);
   const jack = (table, id) => {
-    if (!table[id]) { table[id] = createPortNode(context, 1); nodes.push(table[id]); }
+    if (!table[id]) { table[id] = createPortNode(context, channelsOf(id)); nodes.push(table[id]); }
     return table[id];
   };
   const wires = [];

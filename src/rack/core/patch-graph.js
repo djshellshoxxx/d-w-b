@@ -312,6 +312,9 @@ export function canConnect(state, from, to, opts = {}) {
   return { ok: true, reason: null, message: '', dualMono: fp.channels === 1 && tp.channels === 2, replaces };
 }
 
+/** Kinds whose output jacks were mono in racks saved before the patchbay became stereo. */
+const LEGACY_MONO_SOURCES = new Set(['patchbay']);
+
 /**
  * Validate and normalise a raw cable list against the devices. Throws RackError.
  * @param {Map<string,{id:string,kind:string}>} devices
@@ -338,7 +341,14 @@ export function normalizeCables(devices, raw) {
     });
     if (item.dualMono !== undefined && item.dualMono !== true) throw new RackError('invalid-cable', 'dualMono must be true when present.');
     if (ends[0].ref.device === ends[1].ref.device) throw new RackError('invalid-cable', `Cable ${item.id} connects a device to itself.`);
-    const reason = checkPorts(ends[0].port, ends[1].port, item.dualMono === true);
+    let dualMono = item.dualMono === true;
+    let reason = checkPorts(ends[0].port, ends[1].port, dualMono);
+    // Racks saved while the patchbay jacks were mono: such a cable ran from a mono jack (with the dual-mono flag
+    // when it fed a stereo input). The jacks are stereo now, so the flag is dropped and the cable is kept.
+    if (reason && LEGACY_MONO_SOURCES.has(devices.get(item.from.device).kind) && (reason === 'dual-mono-invalid' || reason === 'stereo-to-mono')) {
+      reason = null;
+      dualMono = false;
+    }
     if (reason) throw new RackError('invalid-cable', `Cable ${item.id}: ${CABLE_REASONS[reason]}`);
     const pair = `${refKey(ends[0].ref.device, ends[0].ref.port)}>${refKey(ends[1].ref.device, ends[1].ref.port)}`;
     if (pairs.has(pair)) throw new RackError('invalid-cable', `Cable ${item.id} duplicates another cable.`);
@@ -347,7 +357,7 @@ export function normalizeCables(devices, raw) {
     if (used.has(target) && !ends[1].port.multi) throw new RackError('invalid-cable', `Input ${ends[1].ref.device}.${ends[1].ref.port} has more than one cable.`);
     used.add(target);
     const cable = { id: item.id, from: ends[0].ref, to: ends[1].ref };
-    if (item.dualMono === true) cable.dualMono = true;
+    if (dualMono) cable.dualMono = true;
     cables.push(cable);
   }
   const loops = findCycles({ devices: [...devices.values()], cables });

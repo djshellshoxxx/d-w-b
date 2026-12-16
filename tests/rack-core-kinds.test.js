@@ -75,6 +75,9 @@ test('hardware-style port sets: Bridge, mixer, recorder, monitor, sidechains, pl
     assert.equal(findKindPort(k, 'sidechain').sidechain, true);
   }
   assert.equal(DEVICE_KINDS.patchbay.ports.length, 48);
+  // stereo points: every audio output in the rack is stereo, so mono jacks could never be fed
+  assert.ok(DEVICE_KINDS.patchbay.ports.every(p => p.channels === 2 && p.pair === true && p.type === 'audio'));
+  for (const n of ['01', '12', '24']) { assert.equal(findKindPort('patchbay', `in-${n}`).dir, 'in'); assert.equal(findKindPort('patchbay', `out-${n}`).dir, 'out'); }
   for (const n of [1, 2, 3, 4]) { assert.equal(findKindPort('sequencer', `gate${n}`).type, 'cv'); assert.equal(findKindPort('sequencer', `pitch${n}`).dir, 'out'); }
   for (const [kind, d] of Object.entries(DEVICE_KINDS)) if (d.role === 'instrument') {
     const feed = findKindPort('sequencer', d.feed);

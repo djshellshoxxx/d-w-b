@@ -657,6 +657,46 @@ test('patchbay: normalled points wire in-NN to out-NN; bypass lifts the wires', 
   assert.deepEqual(Object.keys(custom.inputs), ['a', 'c']);
 });
 
+test('patchbay: jacks are stereo (explicit two channels) unless the descriptor says a jack is mono', () => {
+  const context = new FakeContext();
+  const bay = createPatchbayAdapter(context, { id: 'pb', params: {} }, {});
+  for (const node of [bay.inputs['in-01'], bay.outputs['out-01'], bay.inputs['in-24']]) {
+    assert.equal(node.channelCount, 2);
+    assert.equal(node.channelCountMode, 'explicit');
+    assert.equal(node.channelInterpretation, 'speakers');
+  }
+  const descriptor = { ports: [{ id: 'm-in', channels: 1 }, { id: 'm-out', channels: 1 }, { id: 's-in', channels: 2 }, { id: 's-out', channels: 2 }], paths: [['m-in', 'm-out'], ['s-in', 's-out']] };
+  const mixed = createPatchbayAdapter(context, { id: 'x', params: {} }, { descriptor });
+  assert.equal(mixed.inputs['m-in'].channelCountMode, 'max', 'a mono jack keeps the default layout');
+  assert.equal(mixed.inputs['s-in'].channelCountMode, 'explicit');
+});
+
+test('device -> patchbay -> device: the real descriptors let a unit feed a point and the point feed a unit', async () => {
+  const { loadCoreDeps } = await import('../src/rack/audio/core-deps.js');
+  const { addDevice, connect, createDefaultRack } = await import('../src/rack/core/rack-state.js');
+  const deps = await loadCoreDeps();
+  assert.equal(deps.authoritative, true);
+  let rack = addDevice(createDefaultRack(), { kind: 'patchbay', id: 'bay', cabinet: 'tools' }).state;
+  rack = connect(rack, { from: { device: 'synth', port: 'out' }, to: { device: 'bay', port: 'in-07' } }).state;
+  rack = connect(rack, { from: { device: 'bay', port: 'out-07' }, to: { device: 'monitor', port: 'in' } }).state;
+  const context = new FakeContext();
+  const runtime = new RackRuntime({ context, deps, timers: createManualTimers() });
+  const report = runtime.apply(rack);
+  assert.deepEqual(report.unresolved, []);
+  assert.deepEqual(report.errors, []);
+  assert.equal(report.adapters.bay, 'patchbay');
+  const bay = runtime.getAdapter('bay');
+  const synth = runtime.getAdapter('synth');
+  const monitor = runtime.getAdapter('monitor');
+  assert.ok(audible(synth.outputs.out, bay.inputs['in-07'], { passThrough: n => n !== bay.outputs['out-07'] }), 'synth reaches point 7 in');
+  assert.ok(audible(bay.inputs['in-07'], monitor.inputs.in), 'point 7 in reaches the monitor through its straight wire');
+  assert.ok(!wired(bay.inputs['in-07'], bay.outputs['out-08']), 'other points stay separate');
+  assert.equal(bay.inputs['in-07'].channelCountMode, 'explicit');
+  runtime.apply({ ...rack, devices: rack.devices.map(d => (d.id === 'bay' ? { ...d, bypassed: true } : d)) });
+  assert.ok(!wired(bay.inputs['in-07'], bay.outputs['out-07']), 'a bypassed patchbay lifts its wires');
+  runtime.dispose();
+});
+
 // ---- unified: real rack core ----------------------------------------------------------------
 
 test('the default rack from rack-core applies cleanly: every audio cable resolves to a jack', async (t) => {

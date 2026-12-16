@@ -79,11 +79,14 @@ const mixerPaths = () => {
   return paths;
 };
 
+// Patchbay points are stereo (an L/R jack pair per point). Every audio output in the rack is stereo, so a mono jack
+// could never be fed (a stereo output may not feed a mono input) and nothing could use the unit. The jack ids are
+// unchanged, so stored racks stay valid (see normalizeCables for the one legacy cable shape).
 const patchbayPorts = () => range(24, n => n).flatMap(n => {
   const id = String(n).padStart(2, '0');
   return [
-    audioIn(`in-${id}`, `Point ${n} in`, 'rear', { mono: true }),
-    audioOut(`out-${id}`, `Point ${n} out`, 'rear', { mono: true })
+    audioIn(`in-${id}`, `Point ${n} in`, 'rear'),
+    audioOut(`out-${id}`, `Point ${n} out`, 'rear')
   ];
 });
 const patchbayPaths = () => range(24, n => [`in-${String(n).padStart(2, '0')}`, `out-${String(n).padStart(2, '0')}`]);
