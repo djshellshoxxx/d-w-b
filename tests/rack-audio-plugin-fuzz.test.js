@@ -528,7 +528,7 @@ test('a parameter set while a retry is restoring state is held and lands on the 
   let attempts = 0;
   const phs = [];
   const make = () => {
-    const ph = new PlaceholderInstance({ descriptor: { adapter: 'wclap', pluginId: 'x', state: b64(1), kind: 'effect' }, context, error: new PluginError('timeout', 't'), retry: () => (++attempts < 40 ? Promise.resolve().then(make) : Promise.resolve(real)) });
+    const ph = new PlaceholderInstance({ descriptor: { adapter: 'wclap', pluginId: 'x', state: b64(1), kind: 'effect' }, context, error: new PluginError('timeout', 't'), retry: () => (++attempts < 39 ? Promise.resolve().then(make) : Promise.resolve(real)) });
     phs.push(ph);
     return ph;
   };
