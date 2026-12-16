@@ -1,0 +1,178 @@
+/* Recorder (RC-3 "Capture Deck"). MIT licence.
+
+   Loads after audio-editor.css (the shared EDITOR FAMILY parts: .ed-group/.ed-caption pads, .ed-screen/.ed-glass bezel,
+   .ed-ico-* key glyphs, .ed-note, .editor-row, --ed-* tokens) and BEFORE src/rack/ui/tool-theme.css, which owns the keys,
+   fields, LCD status windows, focus rings and reduced-motion. The theme's element rules weigh (0,1,0)-(0,2,1), so every rule
+   here is scoped `.ed-rec .x` / `.tool-shell.ed-rec ...` and wins without !important.
+
+   UNIT   slate plate (RC-3) with a VFD display on top: REC lamp + state line, big clock, 30-segment dB meter ladder with
+          peak hold; below it the capture keys (big REC / STOP), the take LCD list with audition keys, partial-recovery pad
+          and the two status windows. script (recorder.js) only sets: #rec-ladder --lv/--hold, #rec-clock text and --t,
+          #rec-db text, .rec-deck[data-phase] (rec | arm | busy), [data-tone] (warn | error) on the status windows and
+          #rec-take[data-has]. Every one of those is decoration: the <meter>, the status text and the take text stay the
+          accessible readouts (the native <meter> is clipped, not display:none). */
+
+.tool-shell.ed-rec {
+  --ed-hi: #3b4859; --ed-lo: #141a23;                 /* RC-3: slate plate */
+  --ed-legend: #dfe6ef;                               /* engraved legend, 7:1 on the plate */
+  --ed-glass-bg: #02100f; --ed-glass-ink: #8ff7e6; --ed-glass-dim: #56bfae; --ed-glass-grid: rgba(143, 247, 230, .12);
+  --rec-red: #ff3b30; --rec-key-hi: #d92e22; --rec-key-lo: #a80f06;
+  --rec-key-h: clamp(58px, 7.4dvh, 104px);
+}
+
+/* ------------------------------------------------------------------ deck: display on top, pads underneath */
+.tool-shell.ed-rec .panel.rec-deck {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--ed-gap); align-content: stretch; align-items: stretch;
+  padding: var(--dwb-tool-pad-y) var(--ed-pad) calc(var(--dwb-tool-pad-y) + 4px); background: var(--ed-faceplate);
+}
+.tool-shell.ed-rec .panel.rec-deck > * { grid-column: 1 / -1; }
+.tool-shell.ed-rec .rec-deck .ed-group { align-content: start; }
+.tool-shell.ed-rec .rec-deck h2.ed-caption { margin: 0; }
+
+/* ------------------------------------------------------------------ display: bezel + VFD glass */
+.tool-shell.ed-rec .rec-display-group { display: flex; flex-direction: column; min-height: 0; }
+.tool-shell.ed-rec .rec-screen { flex: 1 1 auto; min-height: 0; }
+.tool-shell.ed-rec .rec-glass {
+  display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto; align-content: space-between; gap: 12px; padding: 12px 14px 10px;
+  color: var(--ed-glass-ink); font-family: var(--dwb-tool-mono);
+}
+.tool-shell.ed-rec .rec-glass > * { position: relative; z-index: 1; min-width: 0; }
+.tool-shell.ed-rec .rec-top { display: flex; align-items: center; gap: 10px; }
+.tool-shell.ed-rec .rec-glass [role=status] {
+  flex: 1 1 auto; min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; text-shadow: 0 0 8px rgba(143, 247, 230, .35);
+  color: var(--ed-glass-ink); font: 600 13px/1.4 var(--dwb-tool-mono); letter-spacing: .02em; overflow-wrap: anywhere;
+}
+.tool-shell.ed-rec .rec-lamp { flex: none; width: 14px; height: 14px; border-radius: 50%; background: radial-gradient(circle at 36% 30%, #8a2a24, #2a0705 70%); box-shadow: 0 0 0 1px #000, 0 0 0 2px rgba(255, 255, 255, .14); }
+.tool-shell.ed-rec .rec-lamp-label { flex: none; color: var(--ed-glass-dim); font: 800 11px/1 var(--dwb-tool-font); letter-spacing: .2em; }
+.tool-shell.ed-rec .rec-deck[data-phase=rec] .rec-lamp { background: radial-gradient(circle at 36% 30%, #ffd2cd, var(--rec-red) 52%, #9c0d03); box-shadow: 0 0 0 1px #000, 0 0 12px 3px rgba(255, 59, 48, .85); animation: rec-pulse 1.2s ease-in-out infinite; }
+.tool-shell.ed-rec .rec-deck[data-phase=rec] .rec-lamp-label { color: #ff7a70; }
+.tool-shell.ed-rec .rec-deck[data-phase=arm] .rec-lamp { background: radial-gradient(circle at 36% 30%, #fff1c9, #ffb02e 52%, #8a5200); box-shadow: 0 0 0 1px #000, 0 0 10px 2px rgba(255, 176, 46, .8); animation: rec-pulse .7s ease-in-out infinite; }
+.tool-shell.ed-rec .rec-deck[data-phase=busy] .rec-lamp { background: radial-gradient(circle at 36% 30%, #fff1c9, #ffb02e 52%, #8a5200); box-shadow: 0 0 0 1px #000, 0 0 10px 2px rgba(255, 176, 46, .8); }
+.tool-shell.ed-rec .rec-deck[data-phase=arm] .rec-lamp-label, .tool-shell.ed-rec .rec-deck[data-phase=busy] .rec-lamp-label { color: #ffc766; }
+@keyframes rec-pulse { 50% { opacity: .45; } }
+
+.tool-shell.ed-rec .rec-readout { display: grid; align-content: center; justify-items: start; gap: 4px; }
+.tool-shell.ed-rec .rec-clock { --t: 0; position: relative; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; padding-bottom: 8px; }
+.tool-shell.ed-rec .rec-clock #rec-clock { font: 700 clamp(36px, 13vw, 72px)/1 var(--dwb-tool-mono); font-variant-numeric: tabular-nums; letter-spacing: .02em; color: var(--ed-glass-ink); text-shadow: 0 0 16px rgba(143, 247, 230, .55), 0 0 2px rgba(143, 247, 230, .9); }
+.tool-shell.ed-rec .rec-clock-max { color: var(--ed-glass-dim); font: 700 11px/1 var(--dwb-tool-font); letter-spacing: .18em; }
+.tool-shell.ed-rec .rec-clock::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: clamp(3px, .3vw, 7px); background: linear-gradient(90deg, var(--ed-glass-ink) calc(var(--t) * 100%), rgba(143, 247, 230, .16) 0); }
+.tool-shell.ed-rec #rec-progress { margin: 0; color: var(--ed-glass-dim); font: 600 13px/1.3 var(--dwb-tool-mono); letter-spacing: .04em; overflow-wrap: anywhere; }
+
+/* meter: native <meter> clipped (accessible readout), ladder + scale drawn on top of it */
+.tool-shell.ed-rec .rec-meter { display: grid; grid-template-rows: auto minmax(30px, 1fr) auto; gap: 4px; }
+.tool-shell.ed-rec .rec-meter-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.tool-shell.ed-rec .rec-peak { position: relative; margin: 0; color: var(--ed-glass-dim); font: 800 11px/1.2 var(--dwb-tool-font); letter-spacing: .18em; text-transform: uppercase; }
+.tool-shell.ed-rec .rec-peak meter { position: absolute; left: 0; top: 0; width: 1px; height: 1px; margin: 0; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); opacity: 0; pointer-events: none; }
+.tool-shell.ed-rec #rec-db { color: var(--ed-glass-ink); font: 700 13px/1.2 var(--dwb-tool-mono); letter-spacing: .04em; font-variant-numeric: tabular-nums; }
+.tool-shell.ed-rec .rec-ladder { --lv: 0; --hold: 0; position: relative; min-height: clamp(30px, 5.2dvh, 70px); }
+.tool-shell.ed-rec .rec-ladder::before, .tool-shell.ed-rec .rec-ladder::after, .tool-shell.ed-rec .rec-hold {
+  content: ""; position: absolute; inset: 0;
+  -webkit-mask: repeating-linear-gradient(90deg, #000 0 calc(3.3333% - 2px), transparent calc(3.3333% - 2px) 3.3333%);
+  mask: repeating-linear-gradient(90deg, #000 0 calc(3.3333% - 2px), transparent calc(3.3333% - 2px) 3.3333%);
+}
+.tool-shell.ed-rec .rec-ladder::before { background: rgba(143, 247, 230, .13); }
+.tool-shell.ed-rec .rec-ladder::after { background: linear-gradient(90deg, #35e873 0 70%, #ffd23a 70% 90%, #ff4a3d 90%); clip-path: inset(0 calc(100% - var(--lv) * 100%) 0 0); }
+.tool-shell.ed-rec .rec-hold { left: calc(var(--hold) * 100% - 3.3333%); right: auto; width: 3.3333%; background: #fff; opacity: min(1, calc(var(--hold) * 100)); z-index: 1; }
+.tool-shell.ed-rec .rec-scale { position: relative; height: 15px; color: var(--ed-glass-dim); font: 700 11px/15px var(--dwb-tool-mono); }
+.tool-shell.ed-rec .rec-scale i { position: absolute; top: 0; font-style: normal; transform: translateX(-50%); }
+.tool-shell.ed-rec .rec-scale i:nth-child(1) { left: 0; transform: none; }
+.tool-shell.ed-rec .rec-scale i:nth-child(2) { left: 20%; }
+.tool-shell.ed-rec .rec-scale i:nth-child(3) { left: 40%; }
+.tool-shell.ed-rec .rec-scale i:nth-child(4) { left: 60%; }
+.tool-shell.ed-rec .rec-scale i:nth-child(5) { left: 80%; }
+.tool-shell.ed-rec .rec-scale i:nth-child(6) { left: 90%; }
+.tool-shell.ed-rec .rec-scale i:nth-child(7) { left: 100%; transform: translateX(-100%); }
+
+/* ------------------------------------------------------------------ keys */
+.tool-shell.ed-rec .rec-input-row { align-items: flex-end; }
+.tool-shell.ed-rec .rec-input-row > .field { flex: 1 1 200px; }
+.tool-shell.ed-rec .rec-input-row > button { flex: 0 1 auto; }
+.tool-shell.ed-rec .rec-keys { display: grid; gap: 10px; align-items: stretch; }
+.tool-shell.ed-rec .rec-keys-capture { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+.tool-shell.ed-rec .rec-keys-take { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.tool-shell.ed-rec .rec-keys-take #rec-save { grid-column: 1 / -1; }
+.tool-shell.ed-rec .rec-keys button { min-height: var(--rec-key-h); padding-inline: 14px; font-size: 13px; }
+.tool-shell.ed-rec .rec-keys-take button { min-height: clamp(50px, 5.6dvh, 80px); }
+
+/* REC: red key, white legend (6:1); latched (pressed in, lamp-red glyph) while a capture is live */
+.tool-shell.ed-rec #rec-start { --k1: var(--rec-key-hi); --k2: var(--rec-key-lo); --k3: #4a0803; color: #fff; text-shadow: 0 1px 1px rgba(0, 0, 0, .55); background: linear-gradient(180deg, var(--k1), var(--k2)); font-size: clamp(14px, 1.2vw, 20px); }
+.tool-shell.ed-rec #rec-start:hover:not(:disabled) { --k1: #ea3a2d; --k2: #b8170c; color: #fff; background: linear-gradient(180deg, var(--k1), var(--k2)); }
+.tool-shell.ed-rec #rec-start.ed-ico::before { width: 1.5em; height: 1.5em; }
+.tool-shell.ed-rec .rec-deck:has(#rec-stop:not(:disabled)) #rec-start:disabled {
+  opacity: 1; cursor: default; color: #fff; background: linear-gradient(180deg, #4d0803, #7a0f08);
+  box-shadow: inset 0 3px 7px rgba(0, 0, 0, .7), 0 0 0 2px var(--rec-red), 0 0 16px rgba(255, 59, 48, .6);
+}
+.tool-shell.ed-rec .rec-deck:has(#rec-stop:not(:disabled)) #rec-start:disabled::before { color: #ff6a60; }
+/* STOP: lights up as a pale key the moment it is armed, so the way out is the obvious target */
+.tool-shell.ed-rec .rec-deck:has(#rec-stop:not(:disabled)) #rec-stop { --k1: #f4f1ea; --k2: #c9c5ba; --k3: #4f4c43; color: #15130e; text-shadow: 0 1px 0 rgba(255, 255, 255, .5); background: linear-gradient(180deg, var(--k1), var(--k2)); }
+.tool-shell.ed-rec .rec-deck:has(#rec-stop:not(:disabled)) #rec-stop:hover { --k1: #fff; --k2: #dad6cb; color: #15130e; background: linear-gradient(180deg, var(--k1), var(--k2)); }
+
+/* ------------------------------------------------------------------ take list (LCD) */
+.tool-shell.ed-rec .rec-lcdlist {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: stretch; min-height: var(--dwb-tool-hit); overflow: hidden; border: 1px solid #000; border-radius: var(--dwb-tool-radius);
+  background: var(--dwb-tool-lcd-bg); box-shadow: inset 0 3px 8px rgba(0, 0, 0, .9), inset 0 0 0 1px rgba(255, 176, 46, .07), 0 1px 0 rgba(255, 255, 255, .14);
+}
+.tool-shell.ed-rec .rec-take-no { display: grid; place-items: center; padding: 0 12px; background: var(--dwb-tool-lcd-ink); color: #1b1203; font: 800 13px/1 var(--dwb-tool-mono); letter-spacing: .06em; }
+.tool-shell.ed-rec .rec-lcdlist:has(#rec-take:not([data-has])) .rec-take-no { background: #3a2a10; color: #c8933a; }
+.tool-shell.ed-rec #rec-take { margin: 0; padding: 9px 13px; min-width: 0; color: var(--dwb-tool-lcd-ink); font: 600 13px/1.4 var(--dwb-tool-mono); text-shadow: 0 0 7px rgba(255, 176, 46, .3); overflow-wrap: anywhere; display: flex; align-items: center; }
+.tool-shell.ed-rec #rec-take:not([data-has]) { color: var(--dwb-tool-lcd-dim); text-shadow: none; }
+
+/* ------------------------------------------------------------------ status windows, tones */
+.tool-shell.ed-rec .rec-status { grid-template-columns: minmax(0, 1fr); align-content: stretch; }
+.tool-shell.ed-rec .rec-status > p, .tool-shell.ed-rec .rec-recovery-group > p { overflow-wrap: anywhere; }
+.tool-shell.ed-rec .rec-deck [role=status][data-tone=warn] { color: #ffd37a; box-shadow: inset 4px 0 0 #ffb02e, inset 0 3px 8px rgba(0, 0, 0, .9), 0 1px 0 rgba(255, 255, 255, .14); }
+.tool-shell.ed-rec .rec-deck [role=status][data-tone=error] { color: #ffb4ab; box-shadow: inset 4px 0 0 var(--rec-red), inset 0 3px 8px rgba(0, 0, 0, .9), 0 1px 0 rgba(255, 255, 255, .14); }
+.tool-shell.ed-rec .rec-note { margin: 0; }
+.tool-shell.ed-rec .rec-recovery-group .editor-row > button { flex: 1 1 180px; }
+
+/* ------------------------------------------------------------------ layouts */
+@media (min-width: 560px) {
+  .tool-shell.ed-rec .rec-keys-take { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .tool-shell.ed-rec .rec-keys-take #rec-save { grid-column: auto; }
+}
+@media (min-width: 900px) {
+  .tool-shell.ed-rec .panel.rec-deck {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto auto auto;
+    grid-template-areas: "disp disp" "cap take" "rec stat" "note note";
+  }
+  .tool-shell.ed-rec .panel.rec-deck > .rec-display-group { grid-area: disp; }
+  .tool-shell.ed-rec .panel.rec-deck > .rec-capture { grid-area: cap; }
+  .tool-shell.ed-rec .panel.rec-deck > .rec-take-group { grid-area: take; }
+  .tool-shell.ed-rec .panel.rec-deck > .rec-recovery-group { grid-area: rec; }
+  .tool-shell.ed-rec .panel.rec-deck > .rec-status { grid-area: stat; }
+  .tool-shell.ed-rec .panel.rec-deck > .rec-note { grid-area: note; }
+  .tool-shell.ed-rec .rec-glass { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); grid-template-rows: auto minmax(0, 1fr); grid-template-areas: "top top" "read meter"; align-content: stretch; column-gap: clamp(20px, 3vw, 64px); }
+  .tool-shell.ed-rec .rec-top { grid-area: top; }
+  .tool-shell.ed-rec .rec-readout { grid-area: read; }
+  .tool-shell.ed-rec .rec-meter { grid-area: meter; }
+  .tool-shell.ed-rec .rec-clock #rec-clock { font-size: clamp(48px, 6vw, 190px); }
+  .tool-shell.ed-rec .rec-ladder { min-height: clamp(40px, 9dvh, 130px); }
+  .tool-shell.ed-rec .rec-meter { align-content: stretch; }
+  .tool-shell.ed-rec .rec-screen { min-height: 150px; }
+}
+@media (min-width: 900px) and (min-height: 1000px) {
+  .tool-shell.ed-rec .rec-deck .ed-group { gap: 14px; padding-block: 16px 18px; }
+  .tool-shell.ed-rec #rec-take, .tool-shell.ed-rec .rec-take-no { font-size: 15px; }
+}
+@media (min-width: 1920px) {
+  .tool-shell.ed-rec .rec-glass [role=status], .tool-shell.ed-rec #rec-progress { font-size: 17px; }
+  .tool-shell.ed-rec .rec-scale { font-size: 14px; height: 19px; line-height: 19px; }
+  .tool-shell.ed-rec #rec-db { font-size: 17px; }
+}
+@media (max-width: 500px) {
+  .tool-shell.ed-rec { --ed-gap: 10px; --rec-key-h: 64px; }
+  .tool-shell.ed-rec .rec-glass { padding: 10px; gap: 10px; }
+  .tool-shell.ed-rec .rec-lcdlist { min-height: var(--dwb-tool-hit); }
+}
+
+/* ------------------------------------------------------------------ preferences */
+@media (prefers-reduced-motion: reduce) {
+  .tool-shell.ed-rec .rec-lamp { animation: none !important; }
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  .tool-shell.ed-rec .panel.rec-deck, .tool-shell.ed-rec .rec-screen, .tool-shell.ed-rec .rec-glass, .tool-shell.ed-rec .rec-lcdlist { background: #000; border: 1px solid currentColor; box-shadow: none; }
+  .tool-shell.ed-rec .rec-ladder::before { background: GrayText; }
+  .tool-shell.ed-rec .rec-ladder::after { background: Highlight; }
+  .tool-shell.ed-rec .rec-hold { background: HighlightText; }
+  .tool-shell.ed-rec #rec-start { background: #c00; color: #fff; }
+}

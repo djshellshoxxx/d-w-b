@@ -36,7 +36,7 @@
 .editor-shell .tool-rack > .tool-heading { flex: none; }
 .editor-shell .tool-rack > .panel { flex: 1 1 auto; min-height: 0; }
 .editor-shell .tool-heading { background: var(--ed-faceplate); }
-.editor-shell .tool-heading h1 { color: var(--ed-legend); }
+.editor-shell .tool-heading h1 { color: var(--ed-title, var(--ed-legend)); }
 .editor-shell .rack-engraving { color: var(--ed-legend); }
 @media (min-width: 900px) {
   .editor-shell .tool-heading { padding-block: 8px; }
