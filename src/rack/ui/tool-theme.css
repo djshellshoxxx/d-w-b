@@ -33,7 +33,7 @@
   --dwb-tool-plate-hi: #3a3d43; --dwb-tool-plate-lo: #17191d;
   --dwb-tool-deep-hi: #1f2226; --dwb-tool-deep-lo: #0e0f11;
   --dwb-tool-steel-hi: #dcdee2; --dwb-tool-steel-lo: #a8abb1;
-  --dwb-tool-control-ink: #ece9e0; --dwb-tool-ink: #ece9e0; --dwb-tool-ink-dim: #b8bcc3; --dwb-tool-legend: #c9ccd2;
+  --dwb-tool-control-ink: #ece9e0; --dwb-tool-ink: #ece9e0; --dwb-tool-ink-dim: #c6cad1; --dwb-tool-legend: #d6d9de;
   --dwb-tool-steel-ink: #16181b; --dwb-tool-steel-ink-dim: #2a2e34;
   --dwb-tool-accent: #ff8a3d; --dwb-tool-accent-ink: #1b1203;
   --dwb-tool-key-hot-hi: #ffc255; --dwb-tool-key-hot-lo: #d58a0c;
@@ -203,14 +203,15 @@ body:has(.tool-shell), body:has(.effects-shell), body[data-tool] {
 :where(.tool-shell, .effects-shell) .field :is(input, select, output, textarea, meter, progress, .mono) { text-transform: none; }
 :where(.tool-shell, .effects-shell) :is(.check-field, .transport-check, .media-check) { display: inline-flex; align-items: center; gap: 9px; min-height: var(--dwb-tool-hit); cursor: pointer; font: 800 11px/1.2 var(--dwb-tool-font); letter-spacing: .1em; text-transform: uppercase; color: var(--dwb-tool-ink); }
 
-:where(.tool-shell, .effects-shell) :is(input:not([type=checkbox], [type=radio], [type=range], [type=file], [type=color], [type=hidden]), select, textarea) {
+:where(.tool-shell, .effects-shell) :is(select, textarea),
+:where(.tool-shell, .effects-shell) input:not([type=checkbox]):not([type=range]):not([type=file]):where(:not([type=radio], [type=color], [type=hidden])) { /* chain ties styles.css input rule (0,3,1); later load wins */
   min-height: var(--dwb-tool-hit); width: 100%; max-width: 100%; margin: 0; padding: 6px 11px; color: var(--dwb-tool-control-ink);
   font: 600 14px/1.3 var(--dwb-tool-font); letter-spacing: .01em; text-shadow: none;
   background: linear-gradient(180deg, #050607, #121316); border: 1px solid #000; border-radius: var(--dwb-tool-radius);
   box-shadow: inset 0 2px 5px rgba(0, 0, 0, .85), 0 1px 0 rgba(255, 255, 255, .16); -webkit-appearance: none; appearance: none;
 }
-:where(.tool-shell, .effects-shell) input[type=number] { font-family: var(--dwb-tool-mono); font-size: 16px; color: var(--dwb-tool-lcd-ink); background: linear-gradient(180deg, #060402, var(--dwb-tool-lcd-bg)); width: 100%; max-width: 100%; min-width: 0; letter-spacing: .02em; text-shadow: 0 0 6px rgba(255, 176, 46, .35); }
-:where(.tool-shell, .effects-shell) input[type=text] { font-family: var(--dwb-tool-mono); font-size: 14px; }
+:where(.tool-shell, .effects-shell) input[type=number]:not([type=checkbox]):not([type=range]):not([type=file]) { font-family: var(--dwb-tool-mono); font-size: 16px; color: var(--dwb-tool-lcd-ink); background: linear-gradient(180deg, #060402, var(--dwb-tool-lcd-bg)); width: 100%; max-width: 100%; min-width: 0; letter-spacing: .02em; text-shadow: 0 0 6px rgba(255, 176, 46, .35); }
+:where(.tool-shell, .effects-shell) input[type=text]:not([type=checkbox]):not([type=range]):not([type=file]) { font-family: var(--dwb-tool-mono); font-size: 14px; }
 :where(.tool-shell, .effects-shell) select {
   padding-right: 34px; cursor: pointer; text-overflow: ellipsis;
   background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.2 6 6.6 11 1.2' fill='none' stroke='%23ffb02e' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") right 11px center / 12px 8px no-repeat, linear-gradient(180deg, #050607, #121316);
@@ -362,7 +363,7 @@ html.dwb-embed .tool-heading:not(:has(> .tool-connection)) { display: none !impo
   .tool-shell *, .tool-shell *::before, .tool-shell *::after, .effects-shell *, .effects-shell *::before, .effects-shell *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
 }
 @media (pointer: coarse) {
-  :where(.tool-shell, .effects-shell) :is(button, .button, input:not([type=checkbox], [type=radio], [type=range], [type=hidden]), select, textarea, summary) { min-height: 44px; }
+  :where(.tool-shell, .effects-shell) :is(button, .button, select, textarea, summary) { min-height: 44px; }
   :where(.tool-shell, .effects-shell) input[type=range] { height: 44px; }
   :where(.tool-shell, .effects-shell) :is(input[type=checkbox], input[type=radio]) { width: 26px; height: 26px; }
   .tool-topbar nav a, .effects-shell > .topbar nav a, .tool-topbar .brand { min-height: 44px; }
