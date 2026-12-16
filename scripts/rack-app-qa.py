@@ -518,25 +518,35 @@ def scenario_actions(browser, base, report):
 
 def scenario_unload(browser, base, report):
     context = browser.new_context(viewport={'width': 1280, 'height': 800})
+    spare = context.new_page()  # keeps the Playwright event loop pumping while a page is closing
+    seen = {}
+
+    def answer(name, accept):
+        def handler(dialog):
+            seen.setdefault(name, []).append(dialog.type)
+            try:
+                dialog.accept() if accept else dialog.dismiss()
+            except Exception:  # noqa: BLE001 - the page may already be gone
+                pass
+        return handler
+
     clean, _ = open_rack(context, base, f'clean{RUN}')
     wait(clean, 'r.owner === true')
     poke(clean)
     clean.wait_for_timeout(300)
-    dialogs = []
-    clean.on('dialog', lambda d: (dialogs.append(d.type), d.accept()))
+    clean.on('dialog', answer('clean', True))
     clean.close(run_before_unload=True)
-    time.sleep(0.4)
-    report.check('unload', 'no guard when nothing is unsaved', 'beforeunload' not in dialogs and clean.is_closed(), str(dialogs))
+    spare.wait_for_timeout(700)
+    report.check('unload', 'no guard when nothing is unsaved', 'beforeunload' not in seen.get('clean', []) and clean.is_closed(), str(seen.get('clean')))
     dirty, _ = open_rack(context, base, f'dirty{RUN}')
     wait(dirty, 'r.owner === true')
     poke(dirty)
     api(dirty, "r.editProject({type: 'transport.set', values: {bpm: 99}})")
     wait(dirty, 'r.project.transport.bpm === 99')
-    seen = []
-    dirty.on('dialog', lambda d: (seen.append(d.type), d.dismiss()))
+    dirty.on('dialog', answer('dirty', False))
     dirty.close(run_before_unload=True)
-    time.sleep(0.6)
-    report.check('unload', 'beforeunload guard fires with unsaved project work', 'beforeunload' in seen and not dirty.is_closed(), str(seen))
+    spare.wait_for_timeout(700)
+    report.check('unload', 'beforeunload guard fires with unsaved project work and keeps the page', 'beforeunload' in seen.get('dirty', []) and not dirty.is_closed(), str(seen.get('dirty')))
     context.close()
 
 

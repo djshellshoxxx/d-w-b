@@ -97,8 +97,10 @@
 .arr-clip::after { /* handle grips on both ends: decoration only, the whole clip is the drag target */
   content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 2;
   background:
-    repeating-linear-gradient(90deg, rgba(23, 10, 11, .62) 0 2px, transparent 2px 4px) left 3px center / 9px 24px no-repeat,
-    repeating-linear-gradient(90deg, rgba(23, 10, 11, .62) 0 2px, transparent 2px 4px) right 3px center / 9px 24px no-repeat;
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, .85) 0 2px, transparent 2px 4px) left 3px center / 8px 18px no-repeat,
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, .85) 0 2px, transparent 2px 4px) right 3px center / 8px 18px no-repeat,
+    linear-gradient(rgba(23, 10, 11, .78), rgba(23, 10, 11, .78)) left 1px center / 12px 26px no-repeat,
+    linear-gradient(rgba(23, 10, 11, .78), rgba(23, 10, 11, .78)) right 1px center / 12px 26px no-repeat;
 }
 .arr-clip.arr-dragging { cursor: grabbing; outline: 2px solid #fff; outline-offset: 1px; filter: brightness(1.1); z-index: 3; }
 .arr-wave { position: absolute; left: 0; top: 19px; display: block; width: 100%; height: calc(100% - 19px); overflow: hidden; pointer-events: none; }
@@ -170,3 +172,5 @@
   .arr-clip { background: Highlight; border: 2px solid currentColor; }
   .arr-clip::before { color: HighlightText; background: transparent; }
 }
+
+@media (min-width: 1100px) and (min-height: 760px) { html:has(.ed-song) { scroll-padding-bottom: 120px; } }
