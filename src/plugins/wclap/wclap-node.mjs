@@ -1,0 +1,43 @@
+// Main-thread side: compile a WCLAP once, inspect it, and wrap one plugin instance as an AudioWorkletNode.
+import { WclapModule, inspectImports } from './wclap-core.mjs';
+
+const added = new WeakSet();
+export async function fetchWasm(url) { const r = await fetch(url); if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`); return new Uint8Array(await r.arrayBuffer()); }
+
+/** Descriptors + ports + params from a throwaway main-thread instance (like browser-test-host's plugins()). */
+export async function inspectWclap(bytes) {
+  const m = await WclapModule.load({ bytes }), out = [];
+  for (const d of m.plugins()) { const p = m.createPlugin(d.id); out.push({ descriptor: d, audio: p.audioPorts(), notes: p.notePorts(), params: p.params(), hasWebview: !!p.ext['clap.webview/3'] }); p.destroy(); }
+  const info = { imports: m.info.imports, sharedMemory: m.shared, clapVersion: m.clapVersion };
+  m.deinit(); return { plugins: out, info };
+}
+
+export class WclapNode extends AudioWorkletNode {
+  static async create(ctx, { bytes, pluginId, initialEvents, path, maximumMemoryPages }) {
+    if (!added.has(ctx)) { await ctx.audioWorklet.addModule(new URL('./wclap-processor.js', import.meta.url)); added.add(ctx); }
+    const module = await WebAssembly.compile(bytes), info = inspectImports(bytes);
+    const meta = (await inspectWclap(bytes)).plugins.find(p => p.descriptor.id === pluginId);
+    if (!meta) throw new Error('plugin not in module: ' + pluginId);
+    const hasIn = meta.audio.inputs.length > 0;
+    const node = new WclapNode(ctx, 'wclap-processor', { numberOfInputs: hasIn ? 1 : 0, numberOfOutputs: 1, outputChannelCount: [2],
+      processorOptions: { module, info, pluginId, initialEvents, path, maximumMemoryPages } });
+    node.meta = meta; node.errors = []; node.#init();
+    return node;
+  }
+  #pending = new Map(); #req = 1; ready = null; outEvents = [];
+  #init() {
+    this.ready = new Promise((res, rej) => { this.#resolveReady = res; this.#rejectReady = rej; });
+    this.port.onmessage = e => { const m = e.data;
+      if (m.type === 'ready') this.#resolveReady(m); else if (m.type === 'error') { this.errors.push(m.message); this.#rejectReady(new Error(m.message)); this.dispatchEvent(Object.assign(new Event('wclap-error'), { message: m.message })); }
+      else if (m.type === 'out-events') this.outEvents.push(...m.events);
+      else if (m.reqId) { this.#pending.get(m.reqId)?.(m); this.#pending.delete(m.reqId); } };
+  }
+  #resolveReady; #rejectReady;
+  #rpc(msg, transfer) { const reqId = this.#req++; return new Promise(r => { this.#pending.set(reqId, r); this.port.postMessage({ ...msg, reqId }, transfer || []); }); }
+  /** Events carry absolute AudioContext-clock seconds in `time`: { type:'note_on'|'note_off'|'param'|'midi', time, key, velocity, channel, id, value, bytes } */
+  schedule(...events) { this.port.postMessage({ type: 'events', events }); }
+  async saveState() { return (await this.#rpc({ type: 'save' })).bytes; }
+  async loadState(bytes) { return (await this.#rpc({ type: 'load', bytes }, [bytes.buffer])).ok; }
+  async params() { return (await this.#rpc({ type: 'params' })).params; }
+  async dispose() { await this.#rpc({ type: 'dispose' }); this.disconnect(); }
+}

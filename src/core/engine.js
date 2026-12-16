@@ -1,5 +1,5 @@
 import { validateProject } from './project.js';
-import { createGraph, updateMix, scheduleSynth, scheduleDrum, scheduleClick, encodeWav } from './synthesis.js';
+import { createGraph, updateMix, scheduleSynth, scheduleDrum, scheduleClick, encodeWav, voiceBus, clickBus, mediaBus, disposeGraph } from './synthesis.js';
 
 import { readBridgeBundle } from './bridge-bundle.js';
 import { mixPcmTracks } from './media.js';
@@ -53,8 +53,16 @@ function emit(target, type, detail) {
 }
 
 export class AudioEngine extends EventTarget {
-  constructor() {
+  /**
+   * @param {{context?: BaseAudioContext}} [options] An owner page may hand in its
+   *   single AudioContext; the engine then never closes it. Omitted: the engine
+   *   creates and owns its own on first start (historical behaviour).
+   */
+  constructor(options = undefined) {
     super();
+    this._adopted = options?.context ?? null;
+    this._routed = false;
+    this._router = null;
     this.context = null;
     this.project = null;
     this.graph = null;
@@ -111,6 +119,7 @@ export class AudioEngine extends EventTarget {
     const timingChanged = prior && JSON.stringify(prior.transport) !== JSON.stringify(next.transport);
     const notesChanged = prior && (JSON.stringify(prior.notes) !== JSON.stringify(next.notes) || JSON.stringify(prior.drums) !== JSON.stringify(next.drums));
     this.project = next;
+    if (this._adopted && !this.context) this._openContext();
     if (this.context && this.graph) updateMix(this.context, this.graph, next);
     if (this.playing && (timingChanged || notesChanged)) this._reanchor(position);
     if (this.context && (!prior || prior.settings.schedulerIntervalMs !== next.settings.schedulerIntervalMs)) this._startTimer();
@@ -120,22 +129,7 @@ export class AudioEngine extends EventTarget {
   async _runningContext() {
     if (this._closed) throw new Error('This audio engine has been closed. Reload the page to open a new one.');
     if (!this.project) throw new Error('Load a project before starting audio.');
-    if (!this.context) {
-      const Context = globalThis.AudioContext || globalThis.webkitAudioContext;
-      if (!Context) throw new Error('Web Audio is unavailable in this browser.');
-      this.context = new Context({ latencyHint: 'interactive' });
-      this.graph = createGraph(this.context, this.project, true);
-      this.context.addEventListener('statechange', () => {
-        if (this.context.state !== 'running' && (this.playing || this._voices.size || this._midiQueue.length)) {
-          this._position = this._currentPosition();
-          this.playing = false;
-          this._operation++;
-          this._cancelVoices();
-        }
-        emit(this, 'statechange', this.getStats());
-      });
-      this._startTimer();
-    }
+    if (!this.context) this._openContext();
     if (this.context.state !== 'running') {
       let timeout;
       try {
@@ -151,6 +145,80 @@ export class AudioEngine extends EventTarget {
     }
     if (this.context.state !== 'running') throw new Error('Audio is interrupted. Press Play again when the audio device is available.');
     return this.context;
+  }
+
+  // Creates (or adopts) the context and its graph. Requires a loaded project.
+  _openContext() {
+    let context = this._adopted;
+    if (!context) {
+      const Context = globalThis.AudioContext || globalThis.webkitAudioContext;
+      if (!Context) throw new Error('Web Audio is unavailable in this browser.');
+      context = new Context({ latencyHint: 'interactive' });
+    }
+    this.context = context;
+    this.graph = createGraph(this.context, this.project, true, this._routed ? { routed: true } : undefined);
+    this._wireRouting();
+    this.context.addEventListener('statechange', () => {
+      if (this.context.state !== 'running' && (this.playing || this._voices.size || this._midiQueue.length)) {
+        this._position = this._currentPosition();
+        this.playing = false;
+        this._operation++;
+        this._cancelVoices();
+      }
+      emit(this, 'statechange', this.getStats());
+    });
+    this._startTimer();
+  }
+
+  _wireRouting() {
+    const routing = this.graph?.routing;
+    if (!routing) return;
+    routing.refreshMix = () => { if (this.project) updateMix(this.context, this.graph, this.project); };
+    this._router?.onRouting?.(routing);
+  }
+
+  /** Patchable handle of the current routed graph, or null when not routed. */
+  get routing() {
+    return this.graph?.routing ?? null;
+  }
+
+  /**
+   * Opt in to rack routing: voices land on per-source buses and the channel
+   * strips / master are no longer wired to the destination; `router` patches
+   * them via `routing`. Playback is paused (rebuilding the graph drops voices).
+   * `router.onRouting(routing)` is called whenever the routed graph is (re)built.
+   * @param {{onRouting?: (routing: object|null) => void}} [router]
+   * @returns {object|null} the routing handle, or null until a context exists
+   */
+  attachRouting(router = null) {
+    if (this._closed) throw new Error('This audio engine has been closed.');
+    if (!this.project) throw new Error('Load a project before attaching routing.');
+    this._router = router;
+    if (!this._routed) {
+      this._routed = true;
+      this._rebuildGraph();
+    } else this._router?.onRouting?.(this.routing);
+    return this.routing;
+  }
+
+  /** Restore the default master -> destination wiring. */
+  detachRouting() {
+    if (!this._routed) return;
+    const router = this._router;
+    this._routed = false;
+    this._router = null;
+    this._rebuildGraph();
+    router?.onRouting?.(null);
+  }
+
+  _rebuildGraph() {
+    if (!this.context || !this.graph) return;
+    if (this.playing) this.pause();
+    else this._cancelVoices();
+    disposeGraph(this.graph);
+    this.graph = createGraph(this.context, this.project, true, this._routed ? { routed: true } : undefined);
+    this._wireRouting();
+    emit(this, 'statechange', this.getStats());
   }
 
   _startTimer() {
@@ -189,7 +257,7 @@ export class AudioEngine extends EventTarget {
     this._mediaBuffer ??= this._makeMediaBuffer(context, this._media);
     const source = context.createBufferSource();
     source.buffer = this._mediaBuffer;
-    source.connect(this.graph.master);
+    source.connect(mediaBus(this.graph));
     let cleaned = false;
     const cleanup = () => {
       if (cleaned) return;
@@ -273,7 +341,7 @@ export class AudioEngine extends EventTarget {
     await this._runningContext();
     if (operation !== this._operation || this._closed) return;
     const start = this.context.currentTime + 0.005;
-    this._voices.add(scheduleSynth(this.context, this.graph.channels.get('keys').input, this.project.instrument, { pitch, velocity }, start, duration));
+    this._voices.add(scheduleSynth(this.context, voiceBus(this.graph, 'keys'), this.project.instrument, { pitch, velocity }, start, duration));
     this._queueMidi(pitch, velocity, start, start + duration, 'audition', 0);
     this._scheduledEvents++;
   }
@@ -319,12 +387,12 @@ export class AudioEngine extends EventTarget {
       let voice;
       if (event.type === 'note') {
         const duration = event.value.duration * 60 / bpm;
-        voice = scheduleSynth(context, this.graph.channels.get('keys').input, this.project.instrument, event.value, when, duration);
+        voice = scheduleSynth(context, voiceBus(this.graph, 'keys'), this.project.instrument, event.value, when, duration);
         this._queueMidi(event.value.pitch, event.value.velocity, when, when + duration, 'sequence', 0);
       } else if (event.type === 'drum') {
-        voice = scheduleDrum(context, this.graph.channels.get('drums').input, event.value, when);
+        voice = scheduleDrum(context, voiceBus(this.graph, 'drums'), event.value, when);
         this._queueMidi(DRUM_PITCH[event.value.voice], event.value.velocity, when, voice.end, 'sequence', 9);
-      } else voice = scheduleClick(context, this.graph.master, event.value.accent, when);
+      } else voice = scheduleClick(context, clickBus(this.graph), event.value.accent, when);
       this._voices.add(voice);
       this._scheduledEvents++;
     }
@@ -378,7 +446,7 @@ export class AudioEngine extends EventTarget {
     this.stop();
     this._closed = true;
     clearInterval(this._timer);
-    if (this.context && this.context.state !== 'closed') await this.context.close();
+    if (this.context && this.context.state !== 'closed' && !this._adopted) await this.context.close();
     this._media = null;
     this._mediaBuffer = null;
     emit(this, 'statechange', this.getStats());
