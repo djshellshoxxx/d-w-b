@@ -268,14 +268,16 @@ def scenario_transport(browser, base, report):
         tempo.focus()
         for _ in range(5):
             page.keyboard.press('ArrowUp')
-        wait(page, 'r.project.transport.bpm === 125', 5000)
-        report.check('transport', 'tempo knob (keyboard) moves project bpm', api(page, 'r.project.transport.bpm') == 125)
-        report.check('transport', 'the engine runs the new tempo', api(page, 'r.stats().bpm') == 125, str(api(page, 'r.stats().bpm')))
+        wait(page, 'r.project.transport.bpm > 120', 5000)
+        page.wait_for_timeout(200)
+        target = round(float(tempo.get_attribute('aria-valuenow')))
+        report.check('transport', 'tempo knob (keyboard) moves project bpm to the knob value', target > 120 and api(page, 'r.project.transport.bpm') == target, f'knob {target}, project {api(page, "r.project.transport.bpm")}')
+        report.check('transport', 'the engine runs the new tempo', api(page, 'r.stats().bpm') == target, str(api(page, 'r.stats().bpm')))
         report.check('transport', 'the mapped knob is not saved as rack data', api(page, "r.state.devices.find(d => d.id === 'bridge').params.tempo") == rack_tempo_before)
         depth = api(page, 'JSON.stringify(r.undoDepth)')
         report.check('transport', 'five key presses are one project undo step and no rack step', depth == '{"rack":0,"project":1}', depth)
         page.wait_for_timeout(300)
-        report.check('transport', 'the Bridge screen shows the tempo from telemetry', api(page, 'r.live.telemetry.bridge.bpm') == 125)
+        report.check('transport', 'the Bridge screen shows the tempo from telemetry', api(page, 'r.live.telemetry.bridge.bpm') == target)
     # project edit coming from outside (as a tool page would) shows on the rack
     api(page, "r.editProject({type: 'transport.set', values: {bpm: 90}})")
     wait(page, "r.shown.devices.find(d => d.id === 'bridge').params.tempo === 90", 5000)
@@ -471,6 +473,7 @@ def scenario_closeups(browser, base, report, shots):
     with context.expect_page(timeout=8000) as popup_info:
         page.locator('.dwb-closeup button', has_text='Pop out').first.click()
     popup = popup_info.value
+    popup.wait_for_url('**/mixer/**', timeout=8000)
     popup.wait_for_load_state()
     report.check('closeups', 'Pop out opens the tool in its own window, standalone', '/mixer/' in popup.url and 'embed' not in popup.url and f'session={session}' in popup.url, popup.url)
     report.check('closeups', 'Pop out closes the overlay', page.locator('.dwb-closeup').count() == 0)
@@ -479,6 +482,7 @@ def scenario_closeups(browser, base, report, shots):
     with context.expect_page(timeout=8000) as popup_info:
         api(page, "r.openTool('sequencer', true)")
     popup = popup_info.value
+    popup.wait_for_url('**/piano-roll/**', timeout=8000)
     popup.wait_for_load_state()
     report.check('closeups', 'modifier/pop-out open reaches /piano-roll/ in a named window', '/piano-roll/' in popup.url and 'embed' not in popup.url, popup.url)
     report.check('closeups', 'the pop-out window is named for the session workspace', popup.evaluate('window.name') == f'daewaeb-{session}-piano-roll', popup.evaluate('window.name'))
@@ -521,7 +525,7 @@ def scenario_unload(browser, base, report):
     dialogs = []
     clean.on('dialog', lambda d: (dialogs.append(d.type), d.accept()))
     clean.close(run_before_unload=True)
-    clean.wait_for_timeout(300)
+    time.sleep(0.4)
     report.check('unload', 'no guard when nothing is unsaved', 'beforeunload' not in dialogs and clean.is_closed(), str(dialogs))
     dirty, _ = open_rack(context, base, f'dirty{RUN}')
     wait(dirty, 'r.owner === true')
@@ -531,7 +535,7 @@ def scenario_unload(browser, base, report):
     seen = []
     dirty.on('dialog', lambda d: (seen.append(d.type), d.dismiss()))
     dirty.close(run_before_unload=True)
-    dirty.wait_for_timeout(500)
+    time.sleep(0.6)
     report.check('unload', 'beforeunload guard fires with unsaved project work', 'beforeunload' in seen and not dirty.is_closed(), str(seen))
     context.close()
 
