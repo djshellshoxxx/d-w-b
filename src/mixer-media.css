@@ -209,9 +209,6 @@
 /* horizontal layout keeps its own grid (tools.css): the knob graphic gives way to the plain slider */
 #tool-app .mixer-workspace.horizontal .channel-pan .knob, #tool-app .mixer-workspace.horizontal .channel-pan .pan-ends { display: none; }
 #tool-app .mixer-workspace.horizontal .channel-pan .knob-wrap { display: block; }
-#tool-app .mixer-workspace.horizontal .channel-buttons .button { min-height: 44px; padding: 6px 8px; }
-#tool-app .mixer-workspace.horizontal .channel-buttons .button::before { top: 50%; left: 8px; margin-top: -3px; margin-left: 0; }
-#tool-app .mixer-workspace.horizontal .channel-buttons .button { padding-left: 32px; flex-direction: row; }
 
 /* ---------------------------------------------------------------- imported-media mixer */
 #tool-app .media-shell .panel { --media-gap: 12px; }

@@ -163,3 +163,47 @@ export function createOverlayCache() {
     return lastResult;
   };
 }
+
+const TRANSIENT_TYPES = Object.freeze(['select', 'setView', 'flip']);
+
+/**
+ * True for commands that only change what is shown (selection, view, flip): allowed on a read-only page and
+ * never saved or recorded in history.
+ * @param {object} command
+ * @returns {boolean}
+ */
+export function isTransientCommand(command) {
+  if (!command || typeof command !== 'object') return false;
+  if (command.type === 'batch') return Array.isArray(command.commands) && command.commands.length > 0 && command.commands.every(isTransientCommand);
+  return TRANSIENT_TYPES.includes(command.type);
+}
+
+/**
+ * Split a rack command into the part that is rack data and the project commands it implies. A `setParam` on a
+ * project-owned parameter becomes a project command only (the rack history never sees it); a batch is split
+ * command by command. Unknown devices or parameters are left to the rack command layer to reject.
+ * @param {object} command rack command
+ * @param {object} state rack state (current history state)
+ * @param {object|null} project validated project
+ * @returns {{rack:object|null, project:Array<{command:object, key:string}>}} `key` groups one knob gesture
+ */
+export function routeCommand(command, state, project) {
+  const route = { rack: command, project: [] };
+  if (!command || typeof command !== 'object') return route;
+  const split = single => {
+    if (single?.type !== 'setParam' || typeof single.id !== 'string' || typeof single.param !== 'string') return false;
+    const device = state?.devices?.find(d => d.id === single.id);
+    if (!device) return false;
+    const mapped = paramCommand(project, device.kind, single.param, single.value);
+    if (!mapped) return false;
+    route.project.push({ command: mapped, key: coalesceKey(device.id, single.param) });
+    return true;
+  };
+  if (command.type === 'batch' && Array.isArray(command.commands)) {
+    const rest = command.commands.filter(sub => !split(sub));
+    route.rack = rest.length === command.commands.length ? command : rest.length === 0 ? null : { ...command, commands: rest };
+    return route;
+  }
+  if (split(command)) route.rack = null;
+  return route;
+}
