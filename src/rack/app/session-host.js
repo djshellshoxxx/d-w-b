@@ -92,6 +92,7 @@ export class SessionHost extends EventTarget {
   #log = [];
   #frozen = false;
   #gesture = { key: null, revision: -1 };
+  #chain = Promise.resolve();
   #now;
 
   /**
@@ -121,6 +122,13 @@ export class SessionHost extends EventTarget {
   get project() { return this.#controller.project; }
   get writable() { return Boolean(this.#ready && this.#controller.writable); }
   get busy() { return this.#pending.size > 0 || this.#replacing; }
+
+  /**
+   * Whether a named action is running.
+   * @param {string} name
+   * @returns {boolean}
+   */
+  isPending(name) { return this.#pending.has(name); }
   get midiTotal() { return this.#rate.total; }
   get midiLog() { return this.#log; }
   get midiFrozen() { return this.#frozen; }
@@ -191,28 +199,30 @@ export class SessionHost extends EventTarget {
    * notices, never throw.
    * @param {()=>Promise<unknown>|unknown} action
    * @param {{name?:string, exclusive?:boolean}} [options] `name` identifies the control for the pending state
-   * @returns {Promise<boolean>} true when the action completed
+   * @returns {Promise<boolean>} true when the action completed (a `settled` event reports `{name, ok}`)
    */
   async perform(action, { name = '', exclusive = false } = {}) {
     if (this.#disposed || (name && this.#pending.has(name)) || (exclusive && this.#replacing)) return false;
     if (name) this.#pending.add(name);
     if (exclusive) this.#replacing = true;
     this.#emit('busy');
+    let ok = false;
     try {
       await action();
       const text = this.#controller.statusText;
       if (text && ERROR_STATUS.test(text) && text !== this.#lastStatus) this.#onStatus();
-      return true;
+      ok = true;
     } catch (error) {
       this.#lastStatus = this.#controller.statusText;
       this.#notice(error instanceof Error ? error.message : 'This action could not be completed.', 'error');
-      return false;
     } finally {
       if (name) this.#pending.delete(name);
       if (exclusive) this.#replacing = false;
+      this.#emit('settled', { name, ok });
       this.#emit('busy');
       this.#emit('change');
     }
+    return ok;
   }
 
   /**
@@ -220,16 +230,19 @@ export class SessionHost extends EventTarget {
    * drag is a single undo step in the project history.
    * @param {object} command project command
    * @param {string} [key] gesture key (see mappings.coalesceKey)
-   * @returns {Promise<boolean>}
+   * @returns {Promise<boolean>} true when the controller accepted the command
    */
-  async edit(command, key = '') {
+  edit(command, key = '') {
     const c = this.#controller;
-    return this.perform(async () => {
+    // One edit at a time, in order: the undo-then-apply of a gesture must not interleave with the next edit.
+    const run = this.#chain.then(() => this.perform(async () => {
       if (key && this.#gesture.key === key && this.#gesture.revision === c.revision && c.undoDepth > 0) await c.undo();
       const before = c.revision;
       await c.dispatch(command);
       this.#gesture = { key: c.revision === before ? this.#gesture.key : key || null, revision: c.revision };
-    });
+    }));
+    this.#chain = run.catch(() => false);
+    return run;
   }
 
   /**

@@ -64,21 +64,95 @@ function selection() {
   if (!editor || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start || end > editor.frames) return null;
   return { start, end };
 }
+// ---- sampler screen. Pure rendering: colours come from --ed-* tokens (audio-editor.css), the backing store tracks the
+// glass size x devicePixelRatio so the trace is crisp at any DPR, and nothing here changes selection or audio state.
+const RULER_H = 20, FLAG_W = 14, FLAG_H = 36, MONO = 'ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace';
+let scale = 1, peaksColumns = 0, layoutFrame = 0, peaksTimer;
+function fit() {
+  const canvas = $('wave'), rect = canvas.getBoundingClientRect();
+  if (rect.width < 1 || rect.height < 1) return;
+  scale = Math.max(1, Math.min(3, globalThis.devicePixelRatio || 1));
+  const w = Math.round(rect.width * scale), h = Math.round(rect.height * scale);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+}
+function columns() { return Math.max(200, Math.min(2048, Math.round($('wave').width || 800))); }
+function loadPeaks() { fit(); peaksColumns = columns(); peaks = editor.peaks(peaksColumns); }
+function colors() {
+  const style = getComputedStyle($('wave')), token = (name, fallback) => style.getPropertyValue(name).trim() || fallback;
+  return {
+    bg: token('--ed-glass-bg', '#031012'), ink: token('--ed-glass-ink', '#7ff3ff'), dim: token('--ed-glass-dim', '#4db9c6'),
+    grid: token('--ed-glass-grid', 'rgba(127,243,255,.13)'), band: token('--ed-wave-sel', 'rgba(127,243,255,.17)'), handle: token('--ed-handle', '#ffb02e')
+  };
+}
+function tickStep(seconds, width) {
+  for (const step of [.0005,.001,.002,.005,.01,.02,.05,.1,.2,.5,1,2,5,10,15,30,60]) if (width * step / seconds >= 84) return step;
+  return 60;
+}
+function flag(g, x, dir, mid, c) {
+  const x0 = dir > 0 ? x : x - FLAG_W, y0 = mid - FLAG_H / 2;
+  g.fillStyle = c.handle; g.beginPath(); g.roundRect(x0, y0, FLAG_W, FLAG_H, 3); g.fill();
+  g.strokeStyle = 'rgba(20,12,0,.75)'; g.lineWidth = 1; g.beginPath();
+  for (const dx of [4, 7, 10]) { g.moveTo(x0 + dx + .5, y0 + 8); g.lineTo(x0 + dx + .5, y0 + FLAG_H - 8); }
+  g.stroke();
+}
 function draw() {
   const canvas = $('wave'), g = canvas.getContext('2d');
   if (!g) return;
-  const w = canvas.width, h = canvas.height;
-  g.fillStyle = '#101811'; g.fillRect(0,0,w,h);
-  g.strokeStyle = '#405840'; g.beginPath(); g.moveTo(0,h/2); g.lineTo(w,h/2); g.stroke();
-  const range = selection();
-  if (range) { g.fillStyle = '#365938'; g.fillRect(range.start/editor.frames*w,0,(range.end-range.start)/editor.frames*w,h); }
-  g.strokeStyle='#b7e68c'; g.beginPath();
-  for (let i=0;i<peaks.length;i++) {
-    const x=(i+.5)*w/peaks.length, [lo,hi]=peaks[i];
-    g.moveTo(x,h/2-hi*h*.45); g.lineTo(x,h/2-lo*h*.45);
-  }
+  const w = canvas.width / scale, h = canvas.height / scale, c = colors(), top = RULER_H, mid = (top + h) / 2, amp = (h - top) / 2 * .9;
+  g.setTransform(scale, 0, 0, scale, 0, 0);
+  g.fillStyle = c.bg; g.fillRect(0, 0, w, h);
+  g.lineWidth = 1; g.font = '600 11px ' + MONO; g.textBaseline = 'middle';
+  const seconds = editor ? editor.frames / editor.sampleRate : 0;
+  // horizontal graticule: quarter lines, brighter centre
+  g.strokeStyle = c.grid; g.beginPath();
+  for (const f of [.25, .75]) { const y = Math.round(top + (h - top) * f) + .5; g.moveTo(0, y); g.lineTo(w, y); }
   g.stroke();
+  // ruler band with time ticks (vertical graticule lines run the full height)
+  g.fillStyle = 'rgba(127,243,255,.07)'; g.fillRect(0, 0, w, top);
+  g.strokeStyle = c.grid; g.beginPath(); g.moveTo(0, top + .5); g.lineTo(w, top + .5); g.stroke();
+  if (editor && seconds > 0) {
+    const step = tickStep(seconds, w), decimals = step >= 1 ? 0 : Math.min(4, Math.ceil(-Math.log10(step)));
+    g.fillStyle = c.dim; g.textAlign = 'left'; g.beginPath(); g.strokeStyle = c.grid;
+    for (let t = 0; t <= seconds + 1e-9; t += step) {
+      const x = Math.round(t / seconds * w) + .5;
+      g.moveTo(x, 0); g.lineTo(x, h);
+    }
+    g.stroke();
+    for (let t = 0; t <= seconds + 1e-9; t += step) {
+      const x = t / seconds * w; if (x > w - 34) break;
+      g.fillText(t.toFixed(decimals) + 's', x + 4, top / 2 + .5);
+    }
+  }
+  g.strokeStyle = c.dim; g.globalAlpha = .55; g.beginPath(); g.moveTo(0, Math.round(mid) + .5); g.lineTo(w, Math.round(mid) + .5); g.stroke(); g.globalAlpha = 1;
+  if (!editor || !peaks.length) {
+    g.fillStyle = c.dim; g.textAlign = 'center'; g.font = '700 14px ' + MONO;
+    g.fillText('NO SAMPLE LOADED', w / 2, mid); return;
+  }
+  const range = selection(), n = peaks.length, bw = Math.max(1 / scale, w / n);
+  const sx = range ? range.start / editor.frames * w : 0, ex = range ? range.end / editor.frames * w : 0;
+  if (range) { g.fillStyle = c.band; g.fillRect(sx, top + 1, ex - sx, h - top - 1); }
+  for (const [lit, color] of [[false, c.dim], [true, c.ink]]) {
+    g.fillStyle = color; g.beginPath();
+    for (let i = 0; i < n; i++) {
+      const x = i * w / n, inside = !!range && x + bw / 2 >= sx && x + bw / 2 <= ex;
+      if (inside !== lit) continue;
+      const [lo, hi] = peaks[i], y = mid - hi * amp;
+      g.rect(x, y, bw, Math.max(1.2, (hi - lo) * amp));
+    }
+    g.fill();
+  }
+  if (range) {
+    g.fillStyle = c.handle; g.fillRect(Math.max(0, sx - 1), top + 1, 2, h - top - 1); g.fillRect(Math.min(w - 2, ex - 1), top + 1, 2, h - top - 1);
+    flag(g, Math.max(0, sx), 1, mid, c); flag(g, Math.min(w, ex), -1, mid, c);
+  }
 }
+function relayout() {
+  layoutFrame = 0; fit(); draw();
+  if (!editor) return;
+  clearTimeout(peaksTimer);
+  peaksTimer = setTimeout(() => { if (editor && Math.abs(columns() - peaksColumns) > 8) { loadPeaks(); draw(); } }, 160);
+}
+new ResizeObserver(() => { if (!layoutFrame) layoutFrame = requestAnimationFrame(relayout); }).observe($('wave'));
 function updateSelection() {
   const range=selection();
   $('selection').textContent=range ? ((range.end-range.start)/editor.sampleRate).toFixed(4)+' s selected' : 'Invalid or empty selection';
@@ -100,7 +174,7 @@ function refresh() {
   $('info').textContent=filename+' · '+editor.frames+' frames · '+editor.sampleRate+' Hz · '+editor.channelCount+' channel(s)';
   $('start').max=editor.frames-1; $('end').max=editor.frames;
   $('undo').disabled=!editor.canUndo; $('redo').disabled=!editor.canRedo;
-  peaks=editor.peaks(800); setSelection(0,editor.frames);
+  loadPeaks(); setSelection(0,editor.frames);
 }
 $('file').addEventListener('change',async event=>{
   const file=event.target.files[0]; event.target.value='';

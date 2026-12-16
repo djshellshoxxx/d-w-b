@@ -210,3 +210,13 @@ export function routeCommand(command, state, project) {
   if (split(command)) route.rack = null;
   return route;
 }
+
+/**
+ * The same rack state with every device (and the state itself) as a new object. Pushing it to the chassis makes
+ * every unit re-read its values, which snaps a control back after a refused change.
+ * @param {object} state
+ * @returns {object}
+ */
+export function freshState(state) {
+  return Object.freeze({ ...state, devices: Object.freeze(state.devices.map(device => Object.freeze({ ...device }))) });
+}
