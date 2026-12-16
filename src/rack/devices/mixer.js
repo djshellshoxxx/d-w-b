@@ -25,7 +25,7 @@ export const PARAMS = Object.freeze([
 ]);
 
 const THROW = 44;
-const METER_STYLE = { height: `calc(${THROW}  * var(--mm))`, width: 'calc(2.8 * var(--mm))' };
+const METER_STYLE = { height: `calc(${THROW} * var(--mm))`, width: 'calc(2.8 * var(--mm))' };
 
 /**
  * Strip caption: the real channel name (upper case, 6 characters) or "CH n".
@@ -62,7 +62,7 @@ function buildStrip(n, descriptor, device, panelEl) {
   Object.assign(meter.el.style, METER_STYLE);
   for (const [k, c] of [[`pan${n}`, pan], [`gain${n}`, gain], [`mute${n}`, mute], [`solo${n}`, solo]]) register(panelEl, k, c);
   const name = h('span', { class: 'dwb-dev-strip__name', text: `CH ${n}` });
-  const el = h('div', { class: 'dwb-dev-strip', 'data-strip': String(n) },
+  const el = h('div', { class: 'dwb-dev-strip', 'data-strip': String(n), style: { flex: '1 0 calc(22 * var(--mm))' } },
     name, pan.el, h('div', { class: 'dwb-dev-strip__row' }, meter.el, gain.el), h('div', { class: 'dwb-dev-strip__btns' }, mute.el, solo.el));
   return { el, name, meter };
 }
@@ -99,7 +99,9 @@ export function front(ctx) {
 
   const strips = Array.from({ length: STRIPS }, (_, i) => buildStrip(i + 1, descriptor, device, el));
   const channels = sectionItems(el, 0);
-  channels.replaceChildren(rail(strips.map(s => s.el), 'Channel strips 1 to 8'));
+  const strip = rail(strips.map(s => s.el), 'Channel strips 1 to 8');
+  strip.style.width = 'calc(292 * var(--mm))';
+  channels.replaceChildren(strip);
   subpanel(channels);
 
   // --- master
@@ -108,10 +110,10 @@ export function front(ctx) {
   const masterMeter = ladder({ segments: 16, label: 'Master level', rangeDb: 48 });
   Object.assign(masterMeter.el.style, { height: `calc(${THROW + 6} * var(--mm))`, width: 'calc(3.2 * var(--mm))' });
   const link = chip('No link data');
-  const open = button({ label: 'Console', mode: 'momentary', key: 'black', w: 14, h: 5.5, legend: 'cap', title: 'Open the Mixer close-up' });
+  const open = button({ label: 'Console', mode: 'momentary', key: 'black', w: 19, h: 5.5, legend: 'cap', title: 'Open the Mixer close-up' });
   onInput(open, v => { if (v >= 0.5) act('open', { tool: descriptor.tool ?? 'mixer' }); });
   sectionItems(el, 1).replaceChildren(h('div', { class: 'dwb-dev-stack' },
-    h('span', { class: 'dwb-dev-strip__name', text: 'MASTER' }),
+    h('span', { class: 'dwb-dev-strip__name', style: { 'max-width': 'none' }, text: 'MASTER' }),
     h('div', { class: 'dwb-dev-strip__row' }, masterMeter.el, master.el), open.el, link.el));
 
   // --- aux returns and phones

@@ -101,6 +101,12 @@ const C2_CSS = `
 .c2-leds .dwb-led { --sz: 2.6; }
 .c2-aside { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: calc(2.6 * var(--mm)); min-width: 0; }
 .c2-aside__row { display: flex; align-items: center; justify-content: center; gap: calc(5 * var(--mm)); }
+.c2-status { display: flex; flex-direction: column; align-items: flex-start; gap: calc(1.5 * var(--mm)); }
+.c2-status > span { display: flex; align-items: center; gap: calc(1.6 * var(--mm)); }
+.c2-status .dwb-led { --sz: 2.6; }
+.c2-status i { font: normal 800 max(8px, calc(2.3 * var(--mm)))/1 var(--font); letter-spacing: .12em; text-transform: uppercase; color: var(--legend, var(--ink)); opacity: .88; }
+.c2-status > span[data-on="1"] i { opacity: 1; }
+.c2-title { display: block; margin-bottom: calc(1.6 * var(--mm)); font: 800 max(8px, calc(2.3 * var(--mm)))/1 var(--font); letter-spacing: .16em; text-transform: uppercase; color: var(--legend, var(--ink)); opacity: .85; border-bottom: 1px solid currentColor; padding-bottom: calc(.8 * var(--mm)); }
 .c2-sr { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .dwb-panel[data-device-kind] .dwb-btn[aria-disabled="true"] { opacity: .45; cursor: not-allowed; filter: saturate(.6); }
 @media (prefers-reduced-motion: reduce) { .c2-hot { transition: none; } }
@@ -552,6 +558,35 @@ export function ledStrip(n, o = {}) {
     el,
     set(i, on) { leds[i]?.set(on === true); },
     setAll(list) { leds.forEach((l, i) => l.set(Array.isArray(list) && list[i] === true)); }
+  };
+}
+
+/**
+ * Vertical state list: one LED and printed word per state; `set(name)` lights exactly the matching one
+ * (`null` lights none, the honest state for a missing reading).
+ * @param {string[]} names printed state names
+ * @param {{color?:string,title?:string}} [o]
+ * @returns {{el:HTMLElement,set:(name:string|null)=>void}}
+ */
+export function statusList(names, o = {}) {
+  const rows = new Map();
+  for (const name of names) {
+    const l = led({ color: o.color ?? 'green', size: 2.6, on: false });
+    const row = h('span', { 'data-on': '0' }, l.el, h('i', { text: name }));
+    rows.set(name, { row, l });
+  }
+  const list = h('div', { class: 'c2-status', role: 'group', 'aria-label': o.title ?? 'Status' }, ...[...rows.values()].map(r => r.row));
+  const el = o.title ? h('div', { class: 'c2-stack' }, h('span', { class: 'c2-title', 'aria-hidden': 'true', text: o.title }), list) : list;
+  let current = null;
+  return {
+    el,
+    set(name) {
+      const next = typeof name === 'string' && rows.has(name) ? name : null;
+      if (next === current) return;
+      current = next;
+      for (const [key, r] of rows) { const on = key === next; r.l.set(on); r.row.dataset.on = on ? '1' : '0'; }
+      list.setAttribute('aria-label', `${o.title ?? 'Status'}: ${next ?? 'unknown'}`);
+    }
   };
 }
 

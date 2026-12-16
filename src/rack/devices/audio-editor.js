@@ -8,7 +8,7 @@
 import { getKind } from '../core/device-kinds.js';
 import { segmentsPath, rectsPath } from './draw/scene.js';
 import {
-  scene, clamp, fin, EM_DASH, buildFront, makeKnob, registerControls, fillSpacer, mountScreen, addHotspot, actionKey, jogWheel, readLive, decorateKnob, marksFor
+  scene, clamp, fin, EM_DASH, buildFront, makeKnob, registerControls, fillSpacer, mountScreen, addHotspot, actionKey, jogWheel, readLive, decorateKnob, marksFor, statusList
 } from './c2-common.js';
 import { h, lcd } from '../ui/kit.js';
 
@@ -106,6 +106,7 @@ export function editorSpec(device) {
   return {
     units: 4, name: device?.name ?? 'Wave Editor', model: 'WE-4', theme: { finish: 'black', accent: '#86f7a0', legend: '#bff5cd' },
     sections: [
+      { items: [{ type: 'spacer', id: 'state', w: 22, h: 40 }, { type: 'vents', w: 22, h: 24 }] },
       { grow: 4, items: [{ type: 'screen', id: 'wave', w: 250, h: 118, kind: 'crt', tint: 'dark', label: 'Waveform screen' }] },
       { grow: 1, items: [{ type: 'spacer', id: 'aside', w: 74, h: 140 }] }
     ]
@@ -134,6 +135,10 @@ export function front(ctx) {
   screenApi = mountScreen(scr, { tint: 'green', scene: editorScene(null), preserve: 'none' });
   hotspot = addHotspot(scr, describeEditor(null), () => built.fire('open', { tool: 'audio-editor' }));
 
+  // transport state lamps (read-only, from telemetry status)
+  const state = statusList(['Ready', 'Playing', 'Stopped', 'Empty', 'Error'], { title: 'Status' });
+  fillSpacer(el, 'state', state.el);
+
   // right column: status LCD, decorative wheel, real level knob, OPEN key
   const display = lcd({ cols: 16, rows: 2, tint: 'green', label: 'Clip status', text: editorReadout(null).lcd });
   const level = makeKnob(KIND, 'level', device, { label: 'Level', size: 14, cap: 'silver' });
@@ -151,6 +156,7 @@ export function front(ctx) {
   function paint(live) {
     tele = readLive(live, device.id, KIND).t;
     const readout = editorReadout(tele);
+    state.set(typeof tele?.status === 'string' ? tele.status[0].toUpperCase() + tele.status.slice(1) : null);
     screenApi.draw(editorScene(tele?.waveform, { playhead: tele?.playhead }));
     const labels = [{ x: 0.02, y: 0.03, text: readout.title, anchor: 'start', vAnchor: 'top', tone: readout.empty ? 'dim' : 'ink' }];
     if (readout.detail) labels.push({ x: 0.98, y: 0.03, text: readout.detail, anchor: 'end', vAnchor: 'top', tone: 'dim' });
