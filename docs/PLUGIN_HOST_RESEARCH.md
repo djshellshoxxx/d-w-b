@@ -6,7 +6,7 @@ Style: short on purpose. Exact names, versions, hashes kept.
 
 ## 0. Verdicts
 
-1. **Load real plugins in-browser: YES, with no cross-origin isolation.** Headless Chromium 158 on a page with `crossOriginIsolated=false` and `typeof SharedArrayBuffer === 'undefined'` (the GitHub Pages condition) ran 4 prebuilt WCLAP modules (12 plugins) plus 2 own plugins inside an `AudioWorklet`, and 2 real WAM 2 plugins through the real SDK. (V) `scripts/plugin-research/browser-qa.mjs`: 59/59 without isolation, 59/59 with `COI=1`. `wclap-probe.mjs` (Node): 126/126.
+1. **Load real plugins in-browser: YES, with no cross-origin isolation.** Headless Chromium 158 on a page with `crossOriginIsolated=false` and `typeof SharedArrayBuffer === 'undefined'` (the GitHub Pages condition) ran, inside an `AudioWorklet`: 2 own plugins, Clack gain + polysynth, Signalsmith Basics chorus + reverb (+ its webview UI), and the Signalsmith C++ example synth; plus 2 real WAM 2 plugins through the real SDK. (V) `scripts/plugin-research/browser-qa.mjs`: 59/59 without isolation, 59/59 with `COI=1`. The Node probe `wclap-probe.mjs` loads all 4 prebuilt modules (12 plugins: Clack 2, Signalsmith Basics 6, Signalsmith C++ 4) + the 2 own plugins: 126/126.
 2. **Do not enable isolation by default.** Needed only for WCLAPs that start threads (wasi-threads) or for passing shared memory between threads. None of the vendored plugins needs it. Fallback plan (verified): section 10.
 3. **Write our own WCLAP host (done: ~380 lines JS, zero deps).** The reference hosts (`browser-test-host`, `wclap-host-js`) have **no LICENSE file** (all rights reserved by default) and depend on a ~3 MB C++ `host.wasm` + CBOR. Use them as design reference only (section 6).
 4. **WAM 2: use the real `@webaudiomodules/sdk` 0.0.12 bundle (vendored).** Works off-the-shelf in realtime; GUI lifecycle verified. Caveat: some WAMs (Burns Synth-101) only produce sound in a realtime `AudioContext`, not `OfflineAudioContext` (V, section 11).
@@ -69,7 +69,7 @@ node.schedule(...events)  ---------{type:'events', events[{time=ctxSeconds}]}-->
 Facts that shaped it:
 - **Never create the shared Memory on the main thread and post it** on a non-isolated page: `postMessage` of a shared `WebAssembly.Memory` throws `DataCloneError` (V, section 10). Instead the worklet creates `new WebAssembly.Memory({shared:true, initial, maximum})` itself (allowed without isolation, V). Works for single-threaded Signalsmith modules (`env.memory` import, shared, initial 2, max 32768 pages).
 - `Module` objects (not instances) are structured-cloneable to the worklet, so compile once on the main thread, instantiate synchronously in the processor constructor (`new WebAssembly.Instance`). Async instantiate in the worklet would race with `process()`.
-- `AudioWorkletGlobalScope` has no `TextEncoder`/`TextDecoder` (older engines) and no `performance`: core carries fallbacks. `TextDecoder.decode` rejects `SharedArrayBuffer`-backed views: copy with `view.slice()` first (bit us in `fd_write`).
+- `AudioWorkletGlobalScope` in the tested Chromium has no `TextEncoder`/`TextDecoder` and no `performance`: core carries fallbacks. `TextDecoder.decode` rejects `SharedArrayBuffer`-backed views: copy with `view.slice()` first (bit us in `fd_write`).
 - Fixed `MAX_FRAMES = 512` scratch buffers (render quantum is 128; a larger `renderSizeHint` still fits up to 512; **beyond 512 frames/quantum UNVERIFIED**, process would need chunking).
 - Output node: `numberOfOutputs: 1, outputChannelCount: [2]`; mono plugin output is copied to both channels; plugin outputs with >2 channels are truncated (UNVERIFIED for surround; sidechain/second input bus ignored).
 - Memory growth: `memory.grow` detaches non-shared `ArrayBuffer`s; core re-reads `memory.buffer` for every DataView and keeps a pooled arena for event/audio scratch. 60 create/destroy cycles grow memory by 0 B (V).
@@ -81,7 +81,7 @@ Host-side event shape: `{type:'note_on'|'note_off'|'param'|'midi', time (AudioCo
 
 **The host must sanitize events** (V: fuzz). 400 random events including `NaN`, out-of-range values, unknown param ids, bad keys/channels, unsorted times: unsanitized `NaN` reached the output of the gain plugin. `WclapPlugin.#sanitize` clamps to `[min,max]` from `clap_param_info`, drops NaN/unknown ids/bad keys, masks MIDI bytes, clamps time to the block, sorts, and counts dropped events. `trustEvents` flag exists to skip it for already-clean streams. Plugins must also be NaN-safe themselves (our `basics.c` is).
 
-Param mapping: `params()` -> `[{id, name, module, min, max, default, flags, stepped...}]` from `clap.params`; `paramText(id,value)` / `paramFromText` via the extension; automation = `param` event scheduled on the ctx clock. `CLAP_EVENT_PARAM_VALUE` carries the param `cookie`; core passes back the cookie the plugin gave in `param_info`.
+Param mapping: `params()` -> one entry per `clap.params` param: `{id, name, module, min, max, default, flags, stepped, value, text}` (`value` via `get_value`, `text` via `value_to_text`); `paramFromText` via the extension; automation = `param` event scheduled on the ctx clock, flags `CLAP_EVENT_IS_LIVE`. Events are written with `cookie = NULL` (CLAP params.h: the host may pass NULL and the plugin "must gracefully handle" it). Event type ids used: NOTE_ON 0, NOTE_OFF 1, NOTE_CHOKE 2, NOTE_END 3, PARAM_VALUE 5, MIDI 10 (checked against `events.h`).
 
 ### 3.2 State (V)
 
@@ -116,11 +116,11 @@ const node = wam.audioNode;                                                     
 
 | need | API (V unless noted) |
 |---|---|
-| params | `await node.getParameterInfo()` -> `{id:{id,label,type,defaultValue,minValue,maxValue,discreteStep,units}}`; `await node.getParameterValues(normalized=false, ...ids)`; `await node.setParameterValues({id:{id,value,normalized}})` |
+| params | `await node.getParameterInfo()` -> `Record<id, {id,label,type:'float'|'int'|'boolean'|'choice',defaultValue,minValue,maxValue,discreteStep,exponent,choices,units}>` (api `types.d.ts`); `await node.getParameterValues(normalized?, ...ids)` -> `Record<id,{id,value,normalized}>`; `await node.setParameterValues({id:{id,value,normalized}})` |
 | automation / notes | `node.scheduleEvents(...events)` with `time` on the AudioContext clock: `{type:'wam-automation', data:{id,value,normalized}, time}`, `{type:'wam-midi', data:{bytes:[0x90,key,vel]}, time}` (also wam-sysex/wam-mpe/wam-osc/wam-transport/wam-info per api). `node.clearEvents()`. **UNVERIFIED** that `time` in the past plays immediately for every plugin |
 | MIDI/event routing | `node.connectEvents(otherWamNodeId)` for wam->wam (UNVERIFIED in rack); we schedule events ourselves |
 | state | `await node.getState()` -> JSON-serializable; `await node.setState(state)` (or pass to `createInstance`). Store as UTF-8 JSON bytes for the `saveState()->Uint8Array` contract |
-| latency | `await node.getCompensationDelay()` (seconds, API) -> `latencySamples = round(x*sampleRate)`. Observed value for the delay plugin: see `qa-*.out`, harness records it in `compensationDelay` (not asserted) |
+| latency | `await node.getCompensationDelay()` (seconds; SDK comment "Compensation delay hint in seconds"; `WamProcessor` default `_compensationDelay = 0`) -> `latencySamples = round(x*sampleRate)`. Observed values for the Burns plugins: not recorded (harness reads it into `compensationDelay`, QA output line is truncated), so UNVERIFIED |
 | GUI | `const el = await wam.createGui()` -> append to a container; `wam.destroyGui(el)`. **Not** the same as `node.destroy()`. Verified create -> destroy -> create again (new DOM each time, shadow DOM, 211 / 59 nodes, 18 / 6 canvases) and param still settable while the editor is closed |
 | dispose | `node.destroy()` (+ `disconnect()`); GUI first |
 | SAB | SDK uses SAB ring buffers when `SharedArrayBuffer` exists, else `postMessage`. Both paths work (V: tested w/o SAB; with COI `sab:"function"` also passes) |
@@ -153,7 +153,7 @@ src/plugins/catalog.json              TODO  [{kind:'wclap'|'wam', url, pluginId,
 | `inputs/outputs` | from `meta.audio.inputs/outputs` (channels, main flag) | descriptor `hasAudioInput/Output` (2 ch assumed, UNVERIFIED per plugin) |
 | `params` | `meta.params` -> `{id,name,min,max,default,unit}` | `getParameterInfo()` |
 | `setParam(id,v,t?)` | `schedule({type:'param', id, value:v, time:t ?? ctx.currentTime})` | `scheduleEvents({type:'wam-automation', data:{id,value,normalized:false}, time})` |
-| `getParam(id)` | cached last value (CLAP has no sync get; `params.get_value` via RPC if needed, TODO) | `getParameterValues(false,id)` |
+| `getParam(id)` | cache of the last `setParam` value; refresh with `(await node.params())` (RPC, includes `value`/`text` from `params.get_value`). No sync read across the worklet boundary | `getParameterValues(false,id)` |
 | `noteOn/noteOff/send(midi,t)` | `schedule({type:'note_on', key, velocity, channel, time})` / `note_off` / `midi{bytes}` (velocity 0..1 float) | `scheduleEvents({type:'wam-midi', data:{bytes}, time})` |
 | `saveState/loadState` | `saveState()`/`loadState(bytes)` raw plugin blob | `JSON.stringify(await getState())` bytes / `setState(JSON.parse(...))` |
 | `createGui(container,{width,height})` | `uri = await openWebview()`; build srcdoc; mount sandboxed iframe; wire `webviewSend` / `onWebviewMessage`; resolves `null` if plugin has no webview => fall back to auto param panel from `params` | `await wam.createGui()` append; resolves handle |
@@ -168,7 +168,7 @@ Rules:
 - Verify `sha256` from `catalog.json` before `WebAssembly.compile` (untrusted binary, sandboxed by wasm, but protects against CDN/asset swaps). Placeholder on failure keeps saved state (adapter shim already does that).
 - Missing plugin => placeholder (already in `adapters/plugin.js`). Failed load must never throw out of `loadPlugin`.
 - Treat everything from a plugin as hostile: events sanitized on the way in (core); out-events/webview messages size-capped (TODO: cap `bytes.length`, e.g. 1 MiB per message and rate-limit); webview iframe sandbox without `allow-same-origin`.
-- Latency: WCLAP adds 0 extra buffering of its own (processes in the same render quantum, V: event time = frame offset). Message path main->worklet is async, so **always schedule with a lead time** (e.g. `ctx.currentTime + 0.02..0.05`) and with absolute ctx-clock timestamps; past timestamps land at frame 0 of the next block. Measured offline realtime factors (V, headless, Chromium 158): own gain 180x, own synth 220x, Clack gain 278x, Clack polysynth 263x, Signalsmith chorus 57x, reverb 38x (one mono-ish 48 kHz stereo second each; not a CPU budget, just a sanity ratio).
+- Latency: WCLAP adds 0 extra buffering of its own (processes in the same render quantum, V: event time = frame offset). Message path main->worklet is async, so **always schedule with a lead time** (e.g. `ctx.currentTime + 0.02..0.05`) and with absolute ctx-clock timestamps; past timestamps land at frame 0 of the next block. Measured offline realtime factors (V, headless, Chromium 158): own gain 180x, own synth 220x, Clack gain 278x, Clack polysynth 263x, Signalsmith chorus 57x, reverb 38x (1 s of 48 kHz audio rendered offline in headless Chromium; a sanity ratio, not a CPU budget).
 - Dispose order: `closeWebview` -> `dispose` RPC (stop_processing, destroy, deinit, release memory) -> `disconnect`. After `dispose`, `process()` returns `false` once.
 
 ## 6. Borrowable code table
@@ -204,9 +204,9 @@ Action item: ask the WebCLAP maintainers to add a LICENSE to browser-test-host a
 | `wam/burns-synth101/index.js` (+ `EnvelopeGeneratorProcessor.js` 6522, `SlewProcessor.js` 2529, `descriptor.json`, `screenshot.png`) | 201805 | `2ee9527cfb835a52651bd93f85db88f8e3cc56cf5c3dfcbee81a6c5437cb24b8` | MIT per npm package.json only | `com.sequencerParty.synth101`, instrument, MIDI in, SH-101 style mono synth |
 | `wam/burns-delay/index.js` (+ `descriptor.json`, `screenshot.png`) | 170605 | `a1504e26e0591e3795b248cf42c9897f694558ca541f85e168e2a2664eef3457` | MIT per npm package.json only | `com.sequencerParty.simpleDelay`, effect, stereo filtered delay |
 
-Full per-file sha256 lists are in each `SOURCE.md`. Total vendored+own size under `src/plugins` is ~1.4 MB (mostly the CLAP headers 292 KB, Signalsmith bundles 333 KB, Burns 0.43 MB).
+Full per-file sha256 lists are in each `SOURCE.md`. Total vendored+own size under `src/plugins` is ~1.4 MB (mostly the CLAP headers 292 KB, Signalsmith bundles 333 KB, Burns 0.46 MB).
 
-Ports/params as probed (V, `wclap-probe.mjs`): all tested plugins expose `clap.audio-ports` and `clap.params`; instruments expose `clap.note-ports`; Signalsmith plugins 4..N params each (full listing: run the probe, it prints `ports/params` per plugin).
+Ports/params as probed (V, `wclap-probe.mjs`): all tested plugins expose `clap.audio-ports` and `clap.params`; instruments expose `clap.note-ports`. Examples from the realtime QA: dæwæb gain `Gain=0.0 dB, Invert=Normal`; dæwæb synth `Wave=Saw, Cutoff=8000 Hz, Attack=5 ms, Release=250 ms, Level=-6.0 dB`; Clack gain `Volume=100.00 %`. Full listing: run the probe (prints ports/params per plugin).
 
 Not vendored but tested: `WebCLAP/as-clap` example (`example.wclap.wasm`): loads and processes, but the AssemblyScript runtime aborts (`~lib/rt/tlsf.ts(562:3)`) in a create/destroy loop, state save of the synth fails, `entry.clap_version` is zeroed. Treat AssemblyScript WCLAPs as unsupported until a fix upstream (cause **UNVERIFIED**: could be our `malloc` interplay or a real as-clap bug).
 
@@ -235,10 +235,10 @@ node --test tests/server.test.js                      # serve.mjs still fine aft
 ```
 
 Setup facts:
-- Playwright is resolved with `createRequire(import.meta.url)('playwright')` (repo has zero prod deps; Playwright is a global/dev tool). Chromium flags: `--autoplay-policy=no-user-gesture-required --no-sandbox`. Headless has an `AudioContext` and `audioWorklet` (V) but no output device; audio is checked via `OfflineAudioContext` rendering, plus a live `AnalyserNode`/`ScriptProcessor`-free RMS read for realtime.
+- Playwright is resolved with `createRequire(import.meta.url)('playwright')` (repo has zero prod deps; Playwright is a global/dev tool). Chromium flags: `--autoplay-policy=no-user-gesture-required --no-sandbox`. Headless has an `AudioContext` and `audioWorklet` (V) but no output device; audio is checked via `OfflineAudioContext` rendering, plus a live `AnalyserNode` time-domain RMS read after ~700 ms for the realtime path.
 - `scripts/serve.mjs` (edited): added MIME `.mjs`, `.wasm` (`application/wasm`), `.png`, `.txt`, `.md`; env `COI=1` adds `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`, `Cross-Origin-Resource-Policy: same-origin`; `PORT=0` picks a free port and prints it.
 - Offline rendering gotcha: messages posted before `startRendering()` can arrive after block 0. Use `processorOptions.initialEvents` (supported: `WclapNode.create(ctx,{initialEvents})`) or `ctx.suspend(t)`. WAM offline caveat in section 4.
-- Fuzz = 400 random events (NaN, +-Infinity, out-of-range, unknown ids, unsorted times, huge frames) per plugin: no traps, finite output (V).
+- Fuzz (`wclapFuzz`) = 400 seeded random events per plugin as `initialEvents`: notes with keys -6..133 / velocity 0..2 / channels 0..19, note-offs, params with ids 0..5 and values +-5e5, `NaN` params, random 3-byte MIDI, unsorted times in [0, 0.9) s. No traps, finite output (V). Not fuzzed: +-Infinity, giant `bytes` arrays, malformed `webview-receive` payloads (UNVERIFIED).
 - Clean up: harness spawns `serve.mjs`; if a run dies, `pgrep -fa scripts/serve.mjs` and kill only those PIDs.
 - Headless-only: no real latency number. Realtime path verified for audio presence/silence-after-note-off/state RPC/dispose, not for glitch-free playback under CPU load (**UNVERIFIED**; needs a real device + long run).
 
@@ -267,7 +267,7 @@ Decision: **default OFF**. If a future plugin needs it, use `coi-serviceworker`:
 | 3 | `@webaudiomodules/sdk` repo has no LICENSE file; MPL-2.0 RingBuffer inside | npm says MIT; keep `RingBuffer_LICENSE.txt`; do not modify RingBuffer code |
 | 4 | WAM instruments silent in OfflineAudioContext (Synth-101) | per-plugin qualification; bounce via realtime capture for WAM instruments |
 | 5 | Burns bundles use `eval` | blocks a strict CSP |
-| 6 | Our WASI stubs have no filesystem (`fd_prestat_get` -> EBADF, `fd_read` -> ENOTSUP-ish, `fd_seek` -> ESPIPE) | plugins that read bundle files via WASI FS fail. Tested plugins do not. Borrow `WebCLAP/wasi.wasm` (MIT) if needed. UNVERIFIED which real plugins need it |
+| 6 | Our WASI stubs have no filesystem (`fd_prestat_get` -> EBADF (8), `fd_read` -> ENOSYS (52), `fd_seek` -> ESPIPE (70)) | plugins that read bundle files via WASI FS fail. Tested plugins do not. Borrow `WebCLAP/wasi.wasm` (MIT) if needed. UNVERIFIED which real plugins need it |
 | 7 | Shared memory max 32768 pages (2 GB virtual) | desktop Chromium fine (V); mobile/Safari **UNVERIFIED**; use `maximumMemoryPages` cap |
 | 8 | Safari/iOS (AudioWorklet module imports, `DecompressionStream`, shared memory without isolation, `credentialless`) | **UNVERIFIED**; Firefox also untested |
 | 9 | wasm64 / wasi-threads WCLAPs | unsupported by host; need isolation + thread spawn code (`wasi_thread_spawn` import) not written |
