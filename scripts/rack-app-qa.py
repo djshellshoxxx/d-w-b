@@ -116,7 +116,22 @@ class Watch:
             self.errors.append(f'console: {message.text[:200]}')
 
 
+# Automation grants a freshly navigated page sticky user activation, which a real browser only grants after a click or
+# key. Make navigator.userActivation follow genuine (trusted) input events so the "no audio before a gesture" rule is
+# exercised the way a visitor meets it.
+REAL_ACTIVATION = '''(() => {
+  if (window.__uaPatched) return; window.__uaPatched = true;
+  let active = false;
+  const mark = event => { if (event.isTrusted) active = true; };
+  for (const type of ['pointerdown', 'mousedown', 'keydown', 'touchend']) window.addEventListener(type, mark, true);
+  try { Object.defineProperty(Navigator.prototype, 'userActivation', { configurable: true, get: () => ({ hasBeenActive: active, isActive: active }) }); } catch { /* keep the browser's own */ }
+})();'''
+
+
 def open_rack(context, base, session, ignore=()):
+    if not getattr(context, '_ua_patched', False):
+        context.add_init_script(REAL_ACTIVATION)
+        context._ua_patched = True
     page = context.new_page()
     watch = Watch(page, ignore)
     page.goto(f'{base}/bridge/?session={session}')
