@@ -1,3 +1,4 @@
+// Tests for the shared effect node builder (live adapters and offline render use the same code). MIT.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createEffectNodes, defaultEffectParams, effectParamDefs, checkEffectParam, EFFECT_KINDS, EQ_BANDS } from '../src/core/effects-nodes.js';

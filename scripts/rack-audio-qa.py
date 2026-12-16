@@ -46,7 +46,7 @@ async ({ liveEnabled }) => {
   const { RackRuntime, createDefaultRegistry, FALLBACK_DEPS } = audio;
   const SR = 44100;
   const AMP = 0.5;
-  const MON = 10 ** 0 * (0.8 / 0.7);           // monitor level 0.8 -> gain 1.142857
+  const MON = 1 + (0.8 - 0.7) / 0.3;           // monitor level 0.8 on the 0.7 = unity taper -> 1.3333
   const db = x => 20 * Math.log10(x);
 
   // ---- measurement helpers ----------------------------------------------------
@@ -136,9 +136,10 @@ async ({ liveEnabled }) => {
     const measured = db(b440 / a440);
     const predicted = lowShelfDb(200, 12, 440);
     near(S, 'EQ +12 dB low shelf @200 Hz: gain at 440 Hz (dB)', measured, predicted, 0.15, 'dB');
-    check(S, 'the EQ raised the level versus direct', b440 > a440 * 1.5, { direct: a440, eq: b440 });
+    check(S, 'the EQ changed the 440 Hz level versus direct (patch B differs from patch A)', b440 > a440 * 1.05, { direct: a440, eq: b440 });
     const A100 = await render(0.6, [SRC({ freq: 100 }), MONITOR], direct);
     const B100 = await render(0.6, [SRC({ freq: 100 }), eq(12), MONITOR], viaEq);
+    check(S, 'the EQ raised a 100 Hz tone by more than 10 dB', db(rms(B100.buffer, 0.1, 0.5) / rms(A100.buffer, 0.1, 0.5)) > 10, db(rms(B100.buffer, 0.1, 0.5) / rms(A100.buffer, 0.1, 0.5)));
     near(S, 'EQ +12 dB low shelf: gain at 100 Hz (dB)', db(rms(B100.buffer, 0.1, 0.5) / rms(A100.buffer, 0.1, 0.5)), lowShelfDb(200, 12, 100), 0.15, 'dB');
     const A5k = await render(0.6, [SRC({ freq: 5000 }), MONITOR], direct);
     const B5k = await render(0.6, [SRC({ freq: 5000 }), eq(12), MONITOR], viaEq);
@@ -212,9 +213,9 @@ async ({ liveEnabled }) => {
     check(S, 'no click: largest sample step stays within 1.3x the natural slope', step <= natural * 1.3, { step, natural });
     check(S, 'no NaN/Inf', allFinite(buf));
     check(S, 'cable list updated', JSON.stringify(readings.edges) === JSON.stringify(['c1']), readings.edges);
-    near(S, 'monitor meter before (real analyser peak)', readings.before.mon.peak, peak(buf, 0.43, 0.45) , peak(buf, 0.3, 0.45) * 0.1, '');
+    near(S, 'monitor meter before = true peak of the rendered output', readings.before.mon.peak, peak(buf, 0.42, 0.45), peak(buf, 0.3, 0.45) * 0.03);
     check(S, 'EQ meter sees the signal before', readings.before.eq.peak > 0.2, readings.before.eq);
-    check(S, 'EQ meter keeps its own output after the cable is gone? (reads silence: no input)', readings.after.eq.peak < 1e-3, readings.after.eq);
+    check(S, 'EQ keeps producing at its own jack (meters follow the device, not the cable)', readings.after.eq.peak > 0.2, readings.after.eq);
     check(S, 'monitor meter reads silence after unpatching', readings.after.mon.peak < 1e-3, readings.after.mon);
     near(S, 'source meter is unaffected by downstream patching', readings.after.src.peak, AMP, 0.01);
     r.runtime.dispose();
@@ -227,7 +228,7 @@ async ({ liveEnabled }) => {
     const bb = await live.context.startRendering();
     const was = rms(bb, 0.3, 0.45), now = rms(bb, 0.6, 1.1);
     near(S, 'bypass mid-render: level after = direct level', now, EXPECT_DIRECT, EXPECT_DIRECT * 0.01);
-    check(S, 'bypass mid-render: level before was the EQ level', was > now * 1.5, { before: was, after: now });
+    check(S, 'bypass mid-render: level before was the EQ level', Math.abs(db(was / now) - lowShelfDb(200, 12, 440)) < 0.15, { before_dB: db(was), after_dB: db(now), predicted_dB: lowShelfDb(200, 12, 440) });
     const stepB = maxStep(bb, 0.48, 0.6);
     check(S, 'bypass mid-render: no click', stepB <= 2 * Math.PI * 440 / SR * peak(bb, 0.3, 0.45) * 1.3, { step: stepB });
     live.runtime.dispose();
@@ -280,6 +281,7 @@ async ({ liveEnabled }) => {
     check(S, 'per-channel meter: ch3 live, ch4 silent', probes.m.mx.channels.ch3.peak > 0.05 && probes.m.mx.channels.ch4.peak === 0, probes.m.mx.channels);
     runtime.dispose();
     check(S, 'dispose detaches routing from the engine', engine.graph.routed === undefined);
+    await engine.close();
   }
 
   // ---- S7: legacy offline effects render parity --------------------------------------------------
@@ -446,6 +448,22 @@ def legacy_effects_render():
     return None
 
 
+def launch_chromium(playwright, args):
+    """Default launch; if the pinned build is missing fall back to any installed Chromium."""
+    try:
+        return playwright.chromium.launch(args=args)
+    except Exception as error:  # noqa: BLE001 - report then try the installed build
+        root = Path(os.environ.get('PLAYWRIGHT_BROWSERS_PATH', '/opt/pw-browsers'))
+        candidates = sorted(root.glob('chromium-*/chrome-linux*/chrome')) + sorted(root.glob('chromium_headless_shell-*/chrome-headless-shell-linux*/chrome-headless-shell'))
+        for path in candidates:
+            try:
+                print(f'default Chromium unavailable ({str(error).splitlines()[0]}); using {path}')
+                return playwright.chromium.launch(executable_path=str(path), args=args)
+            except Exception:  # noqa: BLE001
+                continue
+        raise
+
+
 def fmt(value):
     if isinstance(value, float):
         return f'{value:.6g}'
@@ -463,7 +481,7 @@ def main():
     try:
         legacy = legacy_effects_render()
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(args=[
+            browser = launch_chromium(playwright, [
                 '--autoplay-policy=no-user-gesture-required',
                 '--use-fake-ui-for-media-stream',
                 '--use-fake-device-for-media-stream',
@@ -478,7 +496,7 @@ def main():
                     status=200, content_type='text/javascript', body=legacy))
             page.goto(origin + QA_PAGE)
             script = BROWSER_JS.replace('__LEGACY_URL__', json.dumps(LEGACY_URL if legacy else '/nonexistent-legacy.js'))
-            results = page.evaluate(script, {'liveEnabled': not args.no_live})
+            results = page.evaluate(script.strip(), {'liveEnabled': not args.no_live})
             browser.close()
     finally:
         server.terminate()

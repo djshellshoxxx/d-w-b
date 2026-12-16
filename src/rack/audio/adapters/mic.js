@@ -20,7 +20,7 @@ export function createMicCapture(context, { mediaDevices, destinationNode, onSta
   let epoch = 0;
   const set = (next, detail) => {
     status = next;
-    onStatus?.(next, detail);
+    try { onStatus?.(next, detail); } catch { /* A host callback must not break capture. */ }
   };
   const stopStream = () => {
     if (source) { safeDisconnect(source); source = null; }

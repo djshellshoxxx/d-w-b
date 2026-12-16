@@ -49,7 +49,7 @@ export function createPluginAdapter(context, device, services = {}) {
   const pendingParams = new Map();
   const setStatus = (state, error = '') => {
     status = { state, error };
-    services.onStatus?.({ device: device?.id, kind: 'plugin', status: state, detail: error });
+    try { services.onStatus?.({ device: device?.id, kind: 'plugin', status: state, detail: error }); } catch { /* A host callback must not break audio. */ }
   };
   const route = () => {
     const live = Boolean(instance?.node) && !bypassed;
@@ -100,7 +100,7 @@ export function createPluginAdapter(context, device, services = {}) {
     route();
     setStatus('ready', stateError);
   };
-  const loading = attach();
+  const loading = attach().catch(error => { if (!disposed) status = { state: 'failed', error: String(error?.message ?? error).slice(0, 200) }; });
   return {
     inputs: Object.assign(dict(), { in: input, sidechain }),
     outputs: Object.assign(dict(), { out }),

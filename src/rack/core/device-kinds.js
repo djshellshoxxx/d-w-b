@@ -111,7 +111,7 @@ const RAW = [
   { kind: 'sequencer', name: 'Piano Roll', model: 'PC-4', units: 4, role: 'sequencer', tool: 'piano-roll',
     ports: [
       linkIn(), midiIn('front', 'midi-in'), port('sync-in', 'Sync in', 'in', 'cv', 'rear'),
-      port('midi-out', 'MIDI out', 'out', 'midi', 'rear'), port('drums-out', 'Drums out', 'out', 'midi', 'rear'),
+      port('midi-out', 'MIDI out', 'out', 'midi', 'rear'), port('midi-out-drums', 'Drums out', 'out', 'midi', 'rear'),
       ...range(4, n => port(`gate${n}`, `Gate ${n}`, 'out', 'cv', 'rear')), ...range(4, n => port(`pitch${n}`, `Pitch CV ${n}`, 'out', 'cv', 'rear'))
     ],
     params: {}, hardwareRef: 'Yamaha QY700 / Alesis MMT-8 hardware sequencers with a large graphic LCD, MIDI DIN in front' },
@@ -128,7 +128,7 @@ const RAW = [
       cutoff: { label: 'Cutoff', min: PROJECT_LIMITS.cutoff.min, max: PROJECT_LIMITS.cutoff.max, step: 10, initial: 8000, unit: ' Hz', curve: 'log' }
     },
     hardwareRef: 'Korg Triton Rack / Roland XV-5080: 2U sound module, four real-time knobs, MIDI in and phones at the front' },
-  { kind: 'drums', name: 'Drums', model: 'DR-2', units: 2, role: 'instrument', tool: 'instruments', feed: 'drums-out',
+  { kind: 'drums', name: 'Drums', model: 'DR-2', units: 2, role: 'instrument', tool: 'instruments', feed: 'midi-out-drums',
     ports: [linkIn(), midiIn('rear'), port('clock-in', 'Clock in', 'in', 'cv', 'rear'), audioOut('out', 'Audio out')],
     params: { level: pct('Level', 0.65) }, hardwareRef: 'Roland TR-style rack drum machine: clock in, MIDI in and a stereo output pair' },
   { kind: 'mixer', name: 'Mixer', model: 'MX-5', units: 3, role: 'mixer', tool: 'mixer',

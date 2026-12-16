@@ -119,7 +119,7 @@ test('cablesInto/cablesFrom filter by device and port', () => {
   assert.equal(cablesInto(s, 'mixer', 'ch1').length, 1);
   assert.equal(cablesFrom(s, 'bridge').length, 13, '11 session links and the clock to two units');
   assert.equal(cablesFrom(s, 'sequencer', 'midi-out').length, 1);
-  assert.equal(cablesFrom(s, 'sequencer', 'drums-out').length, 1);
+  assert.equal(cablesFrom(s, 'sequencer', 'midi-out-drums').length, 1);
   assert.deepEqual(cablesFrom(s, 'ghost'), []);
 });
 

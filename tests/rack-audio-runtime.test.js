@@ -1,3 +1,4 @@
+// Tests for RackRuntime: patch/unpatch/bypass/remove graph edges, validation, MIDI routing, engine integration. MIT.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { RackRuntime, createDefaultRegistry, FALLBACK_DEPS, RETIRE_MS } from '../src/rack/audio/index.js';

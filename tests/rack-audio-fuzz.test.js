@@ -1,3 +1,4 @@
+// Seeded fuzz tests for the rack audio runtime (random edits, hostile states, MIDI junk, parameter garbage). MIT.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { RackRuntime, createDefaultRegistry, FALLBACK_DEPS } from '../src/rack/audio/index.js';

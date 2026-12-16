@@ -1,3 +1,4 @@
+// Tests for the AudioEngine routing seam: routed graphs, adopted contexts, attach/detach. MIT.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AudioEngine } from '../src/core/engine.js';

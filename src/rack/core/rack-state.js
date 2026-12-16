@@ -241,7 +241,7 @@ export function createDefaultRack() {
   patch('bridge', 'clock', 'drums', 'clock-in');
   patch('bridge', 'clock', 'sequencer', 'sync-in');
   patch('sequencer', 'midi-out', 'synth', 'midi-in');
-  patch('sequencer', 'drums-out', 'drums', 'midi-in');
+  patch('sequencer', 'midi-out-drums', 'drums', 'midi-in');
   ['synth', 'drums', 'recorder', 'editor', 'arranger'].forEach((id, i) => patch(id, 'out', 'mixer', `ch${i + 1}`));
   patch('mixer', 'master-out', 'eq', 'in');
   patch('eq', 'out', 'comp', 'in');

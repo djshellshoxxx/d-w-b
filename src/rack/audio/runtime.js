@@ -310,7 +310,10 @@ export class RackRuntime {
   }
 
   _descriptor(kind) {
-    try { return this._deps.getKind(kind) ?? null; } catch { return null; }
+    try {
+      const descriptor = this._deps.getKind(kind) ?? null;
+      return descriptor && Array.isArray(descriptor.ports) ? descriptor : null;
+    } catch { return null; }
   }
 
   _reconcileDevice(device) {
