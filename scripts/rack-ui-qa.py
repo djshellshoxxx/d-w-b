@@ -860,7 +860,9 @@ def main():
                     try:
                         fn()
                     except Exception as error:  # noqa: BLE001 - a crashed scenario is a failure, not a silent skip
-                        report.add(name, 'scenario crashed', 'FAIL', f'{type(error).__name__}: {str(error).splitlines()[0][:300]}')
+                        import traceback
+                        line = next((f.lineno for f in reversed(traceback.extract_tb(error.__traceback__)) if f.filename == __file__), '?')
+                        report.add(name, 'scenario crashed', 'FAIL', f'line {line}: {type(error).__name__}: {str(error).splitlines()[0][:200]}')
             finally:
                 browser.close()
     finally:

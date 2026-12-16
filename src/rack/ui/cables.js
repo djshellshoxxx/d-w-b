@@ -372,12 +372,12 @@ export class CableLayer {
     return best;
   }
 
-  /** A cable's 18 px hit stroke can lie over a jack: the jack under the pointer still wins over the cable body. */
+  /** A cable's 18 px hit stroke can lie over a jack: the jack right below the cable body still wins. */
   #jackUnder(e) {
+    if (!e.target.closest?.('.dwb-cable .hit')) return null;
     for (const el of document.elementsFromPoint(e.clientX, e.clientY)) {
-      const jack = el.closest?.('.dwb-jack');
-      if (jack) return jack;
-      if (el.closest?.('.dwb-cable .plug')) return null;
+      if (el.closest?.('.dwb-cables')) continue;
+      return el.closest?.('.dwb-jack') ?? null;
     }
     return null;
   }
