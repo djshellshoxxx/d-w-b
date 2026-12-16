@@ -106,7 +106,7 @@ export function editorSpec(device) {
   return {
     units: 4, name: device?.name ?? 'Wave Editor', model: 'WE-4', theme: { finish: 'black', accent: '#86f7a0', legend: '#bff5cd' },
     sections: [
-      { items: [{ type: 'spacer', id: 'state', w: 22, h: 40 }, { type: 'vents', w: 22, h: 24 }] },
+      { items: [{ type: 'spacer', id: 'state', w: 22, h: 40 }] },
       { grow: 4, items: [{ type: 'screen', id: 'wave', w: 250, h: 118, kind: 'crt', tint: 'dark', label: 'Waveform screen' }] },
       { grow: 1, items: [{ type: 'spacer', id: 'aside', w: 74, h: 140 }] }
     ]

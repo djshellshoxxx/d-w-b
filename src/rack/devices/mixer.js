@@ -100,7 +100,11 @@ export function front(ctx) {
   const strips = Array.from({ length: STRIPS }, (_, i) => buildStrip(i + 1, descriptor, device, el));
   const channels = sectionItems(el, 0);
   const strip = rail(strips.map(s => s.el), 'Channel strips 1 to 8');
-  strip.style.width = 'calc(292 * var(--mm))';
+  strip.style.width = '100%';
+  channels.style.width = '100%';
+  channels.style.minWidth = '0';
+  const chSection = channels.closest('.dwb-section');
+  if (chSection) Object.assign(chSection.style, { minWidth: '0', maxWidth: '100%' });
   channels.replaceChildren(strip);
   subpanel(channels);
 
