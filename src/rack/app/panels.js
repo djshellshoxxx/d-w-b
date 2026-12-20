@@ -6,6 +6,7 @@
 import { h } from '../ui/kit.js';
 import { formatPosition } from '../../core/project.js';
 import { formatMidi } from './session-host.js';
+import { MediaControlsView } from '../../media-controls.js';
 
 const FILE_KINDS = Object.freeze({
   project: { id: 'project-file', accept: '.json,.daewaeb,application/json', name: 'open' },
@@ -38,6 +39,7 @@ export class StudioDialog {
   #peerList;
   #midiList;
   #backupList;
+  #mediaView;
   #lastFocus = null;
 
   /**
@@ -78,7 +80,7 @@ export class StudioDialog {
   close() { if (this.#dialog.open) this.#dialog.close(); }
 
   /** Remove the dialog. */
-  destroy() { this.close(); this.#dialog.remove(); }
+  destroy() { this.close(); this.#mediaView?.close(); this.#dialog.remove(); }
 
   /**
    * Choose a file for an operation: opens the browser's file chooser.
@@ -196,17 +198,33 @@ export class StudioDialog {
     const mixStatus = this.#text('mix-status');
     this.#updaters.push(() => {
       const c = controller();
-      mixStatus.textContent = c.hasAttachedMix ? 'Mix attached. Save bundle includes audio.'
+      mixStatus.textContent = c.hasAttachedMix ? `Mix attached · ${c.project.transport.loop ? 'Loop region repeats at original audio speed' : 'Single-pass playback'}. Save bundle includes audio. WAV export plays the complete mix once.`
         : c.store !== c.combinedStore ? 'To attach a mixer file, save a checkpoint and choose Migrate recovery.'
-          : c.project.transport.loop ? 'Disable Loop to attach a mixer file.' : 'Choose a .daewaeb-mix file from the imported-audio mixer.';
+          : 'Choose a .daewaeb-mix file from the imported-audio mixer.';
     });
+    const stems = h('section', { id: 'media-controls', class: 'media-controls panel', hidden: '' });
+    this.#mediaView = new MediaControlsView(stems, {
+      read: () => ({
+        media: controller().mediaControls ?? null,
+        attached: Boolean(controller().hasAttachedMix),
+        revision: controller().revision,
+        authority: controller().host,
+        epoch: controller().host?.epoch,
+        editable: Boolean(session.owner && session.can().edit && !session.disposed),
+        reason: 'Stem controls are available on the active Bridge owner after pending recovery or file operations finish.',
+      }),
+      dispatch: command => controller().dispatch(command),
+    });
+    const exportWav = this.#button('export-wav', 'Export WAV', () => controller().exportWav(), { name: 'exportWav', can: 'exportWav' });
+    exportWav.title = 'Export the complete composition and audio once, including audio outside the loop region.';
     const mix = this.#section('mix', 'Audio mix and export',
       h('p', { class: 'dwb-note' }, mixStatus),
       h('div', { class: 'dwb-actions' },
         this.#button('attach-mix', 'Attach mix', () => this.pickFile('mix'), { can: 'attachMix' }),
         this.#button('detach-mix', 'Detach mix', () => controller().detachMix(), { exclusive: true, can: 'detachMix' }),
         this.#button('render-bundle', 'Render bundle WAV', () => this.pickFile('render'), { can: 'renderBundle' }),
-        this.#button('export-wav', 'Export WAV', () => controller().exportWav(), { name: 'exportWav', can: 'exportWav' })));
+        exportWav),
+      stems);
 
     // ------------------------------------------------------------ session
     const ownerLabel = this.#text('owner-label');
@@ -351,6 +369,8 @@ export class StudioDialog {
 
   /** Re-render every field from live state. Cheap; skipped while the dialog is closed. */
   render() {
+    // Keep revision/epoch gesture fences current even while the dialog is closed.
+    this.#mediaView?.render();
     if (!this.#dialog.open) return;
     for (const update of this.#updaters) update();
   }

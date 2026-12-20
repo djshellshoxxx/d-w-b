@@ -187,3 +187,34 @@ test('routing setExternalSolo refreshes the strips', () => {
   routing.setExternalSolo(false);
   assert.ok(engine.graph.channels.get('keys').gain.gain.value > 0);
 });
+
+test('routed adoption rollback disconnects every source, preserves the host context and recovers only on explicit start', async () => {
+  const context = new FakeContext();
+  context.close = () => assert.fail('an adopted context stays with the audio host');
+  const engine = engineWith(context);
+  const seen = [];
+  engine.attachRouting({ onRouting: r => seen.push(r) });
+  await engine.preview(60);
+  const oldProject = engine.project;
+  const graph = engine.graph;
+  const next = structuredClone(oldProject);
+  next.master.gain = 0.2;
+  graph.channels.get('keys').pan.pan.setTargetAtTime = () => { throw Error('adoption failure'); };
+  graph.master.gain.setValueAtTime = () => { throw Error('rollback failure'); };
+  assert.throws(() => engine.setProject(next), /adoption failure/);
+  assert.equal(engine.project, oldProject);
+  assert.equal(engine.context, null);
+  assert.equal(engine._voices.size, 0);
+  assert.equal(engine._midiQueue.length, 0);
+  assert.equal(seen.at(-1), null);
+  for (const source of graph.sources.values()) assert.equal(source.out.size, 0);
+  await engine._retirement.promise;
+  assert.equal(context.state, 'running');
+  assert.equal(engine.playing, false);
+  await engine.start();
+  assert.equal(engine.context, context);
+  assert.notEqual(engine.graph, graph);
+  assert.equal(engine.graph.routed, true);
+  assert.equal(seen.at(-1), engine.routing);
+  engine.stop();
+});

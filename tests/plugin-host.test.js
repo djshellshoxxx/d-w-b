@@ -13,7 +13,7 @@ import { PLUGINS, readJson, rng, rejectsCleanly } from './plugin-fake.js';
 const REAL = await readJson('registry.json');
 const BASE = 'https://example.org/d-w-b/src/plugins/index.js';
 const registry = () => new PluginRegistry(REAL, BASE);
-const gainDesc = (extra = {}) => ({ adapter: 'wclap', pluginId: 'org.rust-audio.clack.gain', version: '0+dfb8220', assetSha256: REAL.plugins.find(p => p.id === 'org.rust-audio.clack.gain').sha256, ...extra });
+const gainDesc = (extra = {}) => ({ adapter: 'wclap', pluginId: 'app.daewaeb.gain', version: '0.1.0', assetSha256: REAL.plugins.find(p => p.id === 'app.daewaeb.gain').sha256, ...extra });
 
 /** A fetch that serves the registry assets from disk, optionally tampering with one URL suffix. */
 const diskFetch = ({ tamper = {}, log = [] } = {}) => async (url, init) => {
@@ -43,10 +43,10 @@ test('loadPlugin never throws into the caller for load failures: each becomes a 
     ['saved with another build', gainDesc({ assetSha256: 'f'.repeat(64) }), opts(diskFetch()), 'hash-mismatch'],
     ['asset 404', gainDesc(), opts(async () => new Response('x', { status: 404 })), 'fetch-failed'],
     ['network down', gainDesc(), opts(async () => { throw new TypeError('offline'); }), 'fetch-failed'],
-    ['tampered asset (one byte)', gainDesc(), opts(diskFetch({ tamper: { 'clack_plugin_gain.wasm': b => { b[b.length >> 1] ^= 1; return b; } } })), 'hash-mismatch'],
-    ['truncated asset', gainDesc(), opts(diskFetch({ tamper: { 'clack_plugin_gain.wasm': b => b.slice(0, b.length >> 1) } })), 'hash-mismatch'],
-    ['empty asset', gainDesc(), opts(diskFetch({ tamper: { 'clack_plugin_gain.wasm': () => new Uint8Array(0) } })), 'hash-mismatch'],
-    ['hung asset', gainDesc(), opts(diskFetch({ tamper: { 'clack_plugin_gain.wasm': 'hang' } }), { timeoutMs: 60 }), 'timeout'],
+    ['tampered asset (one byte)', gainDesc(), opts(diskFetch({ tamper: { 'basics.wclap.wasm': b => { b[b.length >> 1] ^= 1; return b; } } })), 'hash-mismatch'],
+    ['truncated asset', gainDesc(), opts(diskFetch({ tamper: { 'basics.wclap.wasm': b => b.slice(0, b.length >> 1) } })), 'hash-mismatch'],
+    ['empty asset', gainDesc(), opts(diskFetch({ tamper: { 'basics.wclap.wasm': () => new Uint8Array(0) } })), 'hash-mismatch'],
+    ['hung asset', gainDesc(), opts(diskFetch({ tamper: { 'basics.wclap.wasm': 'hang' } }), { timeoutMs: 60 }), 'timeout'],
     ['user wasm that is not wasm', { adapter: 'wclap', pluginId: 'x', file: { name: 'a.wasm', bytes: new Uint8Array(64).fill(7) } }, opts(diskFetch()), 'bad-module'],
     ['user wasm with a network import', { adapter: 'wclap', pluginId: 'x', file: { name: 'a.wasm', bytes: (await import('./plugin-fake.js')).validWclap({ imports: [{ module: 'env', name: 'fetch', kind: 'func' }] }) } }, opts(diskFetch()), 'unsupported'],
     ['user wam url without consent', { adapter: 'wam', url: 'https://plugins.example/p.js' }, opts(diskFetch()), 'untrusted'],
@@ -69,7 +69,7 @@ test('a caller abort rejects with AbortError and creates nothing; an abort durin
   const early = await rejectsCleanly(() => loadPlugin(gainDesc(), { context: fakeContext(), registry: registry(), fetch: diskFetch(), signal: pre.signal }));
   assert.equal(early.error?.name, 'AbortError');
   const ac = new AbortController();
-  const p = rejectsCleanly(() => loadPlugin(gainDesc(), { context: fakeContext(), registry: registry(), fetch: diskFetch({ tamper: { 'clack_plugin_gain.wasm': 'hang' } }), signal: ac.signal, timeoutMs: 5000 }));
+  const p = rejectsCleanly(() => loadPlugin(gainDesc(), { context: fakeContext(), registry: registry(), fetch: diskFetch({ tamper: { 'basics.wclap.wasm': 'hang' } }), signal: ac.signal, timeoutMs: 5000 }));
   setTimeout(() => ac.abort(), 30);
   const t0 = Date.now(); const r = await p;
   assert.equal(r.error?.name, 'AbortError'); assert.ok(Date.now() - t0 < 1500);
@@ -116,7 +116,7 @@ test('placeholder keeps the saved state byte for byte: from the descriptor, acro
 
 test('retry() runs the load again and resolves a fresh instance (here it fails again with the same honest reason); it does not retry after dispose', async () => {
   let calls = 0;
-  const flaky = async (url, init) => { calls++; return calls === 1 ? new Response('x', { status: 503 }) : diskFetch({ tamper: { 'clack_plugin_gain.wasm': b => b.slice(0, 10) } })(url, init); };
+  const flaky = async (url, init) => { calls++; return calls === 1 ? new Response('x', { status: 503 }) : diskFetch({ tamper: { 'basics.wclap.wasm': b => b.slice(0, 10) } })(url, init); };
   const ph = await loadPlugin(gainDesc(), { context: fakeContext(), registry: registry(), fetch: flaky });
   assert.equal(ph.status.code, 'fetch-failed');
   const again = await ph.retry();
@@ -129,7 +129,7 @@ test('createPluginLoader binds defaults and has the (descriptor, {context,midi,d
   const loader = createPluginLoader({ registry: registry(), fetch: diskFetch() });
   const ph = await loader({ adapter: 'wclap', pluginId: 'nobody' }, { context: fakeContext(), midi: null, deviceId: 'wclap' });
   assert.equal(ph.status.code, 'not-found');
-  assert.equal((await listPlugins({ adapter: 'wam' })).length, 2);
+  assert.equal((await listPlugins({ adapter: 'wam' })).length, 0);
 });
 
 test('placeholder editor: createGui shows the reason and the kept state size, destroyGui removes it', async () => {

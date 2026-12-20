@@ -77,8 +77,13 @@ export class RackRuntime {
     this._mains.connect(context.destination);
     this._onMidiEvent = event => this._deliverEngineMidi(event?.detail);
     this._onEngineState = () => this._syncProject();
-    this._ensureEngine();
-    if (state) this.apply(state);
+    try {
+      this._ensureEngine();
+      if (state) this.apply(state);
+    } catch (error) {
+      this.dispose();
+      throw error;
+    }
   }
 
   // ---- engine attachment -------------------------------------------------
@@ -106,6 +111,7 @@ export class RackRuntime {
     }
     this._reconcileCables();
     this._syncProject(true);
+    this._updateMains();
   }
 
   _syncProject(force = false) {
@@ -495,6 +501,13 @@ export class RackRuntime {
 
   _updateMains() {
     const power = this._model.devices.filter(d => d.kind === 'power');
+    // A retired/closed engine publishes null routing before observers run.
+    // Cut every rack output too, including autonomous plug-in generators.
+    if (this._attached && !this._routing) {
+      this._mains.gain.cancelScheduledValues(this.context.currentTime);
+      this._mains.gain.setValueAtTime(0, this.context.currentTime);
+      return;
+    }
     const on = power.every(d => !d.bypassed && !(d.params.on === 0 || d.params.on === false));
     ramp(this._mains.gain, on ? 1 : 0, this.context.currentTime, RAMP_SECONDS);
   }

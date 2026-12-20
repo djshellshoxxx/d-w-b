@@ -19,6 +19,11 @@ def chromium_fallbacks():
 def launch_browser(playwright, name):
     """Launch `name` with the pinned build; for chromium only, fall back to another installed build."""
     browser_type = getattr(playwright, name)
+    explicit = os.environ.get('DAW_BROWSER_EXECUTABLE')
+    if explicit:
+        launched = browser_type.launch(executable_path=explicit)
+        print(f'Explicit local {name}: {explicit} ({launched.version}); not the CI-pinned build', flush=True)
+        return launched
     try:
         return browser_type.launch()
     except Exception as error:  # noqa: BLE001 - any launch failure may mean a missing pinned build

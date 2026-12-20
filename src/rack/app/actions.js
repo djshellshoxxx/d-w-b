@@ -62,10 +62,25 @@ export function createActions(deps) {
   const controller = () => session.controller;
 
   const transport = (name, fn) => session.perform(fn, { name });
-  const play = async () => {
-    await audio.ensure();
-    await controller().play();
+  // Capture user intent before the audio/module await, not afterwards. The
+  // existing owner transport generation also fences peer and file replacement
+  // cancellations while readiness is pending.
+  const audioReady = async () => {
+    const c = controller();
+    const host = c.host;
+    const epoch = host?.epoch;
+    const generation = host?.transportGeneration;
+    const project = c.project;
+    const revision = c.revision;
+    const ready = await audio.ensure();
+    if (!ready) throw new Error('Rack audio is unavailable. Retry explicitly after audio is ready.');
+    if (!session.writable || controller() !== c || c.project !== project || c.revision !== revision ||
+        c.host !== host || (host && (!host.active || host.epoch !== epoch || host.transportGeneration !== generation))) {
+      throw new Error('Playback intent superseded. Retry explicitly.');
+    }
+    return c;
   };
+  const play = async () => { await (await audioReady()).play(); };
   // Toggle keys report 1 (on) or 0 (off); follow the key when it says so, else flip the project value.
   const toggleTransport = field => (device, payload) => session.edit({
     type: 'transport.set', values: { [field]: isNum(payload?.value) ? payload.value >= 0.5 : !controller().project.transport[field] }
@@ -116,8 +131,8 @@ export function createActions(deps) {
       audition: (device, payload) => {
         if (!pressed(payload)) return false;
         return session.perform(async () => {
-          await audio.ensure();
-          await controller().preview(preview.pitch, preview.velocity, preview.duration);
+          const c = await audioReady();
+          await c.preview(preview.pitch, preview.velocity, preview.duration);
         }, { name: 'audition' });
       }
     },
@@ -127,7 +142,7 @@ export function createActions(deps) {
         const voice = ['kick', 'snare', 'hat'].includes(payload?.voice) ? payload.voice : null;
         if (!voice) { notice('That drum pad has no voice.', 'warning'); return false; }
         if (!session.writable) { notice('This page is a viewer; it cannot play the drums.', 'warning'); return false; }
-        await audio.ensure();
+        await audioReady();
         if (!deps.triggerDrum(voice, 0.9)) notice('Audio is not running yet. Press a key again once audio has started.', 'warning');
         return true;
       }

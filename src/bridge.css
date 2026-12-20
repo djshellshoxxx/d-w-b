@@ -18,6 +18,8 @@ body.rack-page { font: 500 14px/1.4 "Arial Narrow", "Roboto Condensed", "Helveti
 /* ---------------------------------------------------------------- service strip */
 .dwb-bar { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; min-height: 44px; padding: 4px max(10px, env(safe-area-inset-right)) 4px max(10px, env(safe-area-inset-left)); box-sizing: border-box; background: linear-gradient(180deg, #25272b, #15161a); border-bottom: 1px solid rgba(255,255,255,.18); box-shadow: 0 2px 8px rgba(0,0,0,.6); flex-wrap: wrap; }
 .dwb-bar__brand { margin-right: auto; font: 800 15px/1 "Arial Narrow", Arial, sans-serif; letter-spacing: .14em; text-transform: uppercase; color: #ffa968; }
+.dwb-bar__cdl { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; flex: 0 0 auto; }
+.dwb-bar__cdl img { width: 24px; height: 24px; }
 .dwb-bar button, .dwb-tray button { min-height: 36px; min-width: 44px; padding: 0 14px; border-radius: 6px; border: 1px solid rgba(255,255,255,.25); background: linear-gradient(180deg, #3a3c41, #232427); color: #f2efe6; font: 800 12px/1 "Arial Narrow", Arial, sans-serif; letter-spacing: .08em; text-transform: uppercase; cursor: pointer; }
 .dwb-bar button:disabled { opacity: .4; cursor: default; }
 .dwb-bar button:focus-visible, .dwb-tray button:focus-visible, .dwb-studio button:focus-visible, .dwb-studio input:focus-visible { outline: 2px solid #7cc4ff; outline-offset: 2px; }
@@ -65,6 +67,9 @@ body.rack-page { font: 500 14px/1.4 "Arial Narrow", "Roboto Condensed", "Helveti
 .dwb-studio .peer-item[data-state="connected"] { border-left: 3px solid #5ee27a; padding-left: 8px; }
 .dwb-studio .peer-item[data-state="stale"], .dwb-studio .peer-item[data-state="connecting"] { border-left: 3px solid #ffc24a; padding-left: 8px; }
 .dwb-studio ol.dwb-list { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+.dwb-studio .media-controls input[type=range], .dwb-studio .media-controls button { min-height: 44px; }
+.dwb-studio .media-controls .field { min-width: 0; }
+.dwb-studio .media-controls .field input { width: 100%; }
 
 @media (max-width: 480px) {
   .dwb-bar { gap: 6px; }

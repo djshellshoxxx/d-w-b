@@ -108,3 +108,65 @@ test('dispose releases the runtime and stops everything', async () => {
   assert.equal(await host.ensure(), false);
   host.dispose();
 });
+
+const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
+
+test('ownership lost during the runtime import closes only the host context and starts no runtime', async () => {
+  const gate = deferred();
+  let created = 0;
+  const context = new FakeContext();
+  context.closes = 0;
+  context.close = async () => { context.closes++; context.state = 'closed'; };
+  class Runtime extends FakeRuntime { constructor(options) { super(options); created++; } }
+  const { host, flags } = make({ createContext: () => context, loadRuntime: () => gate.promise });
+  const started = host.ensure();
+  flags.owner = false;
+  gate.resolve({ RackRuntime: Runtime });
+  assert.equal(await started, false);
+  assert.equal(created, 0);
+  assert.equal(context.closes, 1);
+  host.dispose();
+  assert.equal(context.closes, 1, 'the already-released owner context is not closed twice');
+});
+
+test('dispose during startup fences the late runtime and closes its unused context', async () => {
+  const gate = deferred();
+  let created = 0;
+  const context = new FakeContext();
+  context.close = async () => { context.state = 'closed'; };
+  class Runtime extends FakeRuntime { constructor(options) { super(options); created++; } }
+  const { host } = make({ createContext: () => context, loadRuntime: () => gate.promise });
+  const started = host.ensure();
+  host.dispose();
+  gate.resolve({ RackRuntime: Runtime });
+  assert.equal(await started, false);
+  assert.equal(created, 0);
+  assert.equal(context.state, 'closed');
+  assert.equal(host.phase, 'disposed');
+});
+
+test('ownership loss releases running adapters immediately and never closes an engine-owned context', async () => {
+  const context = new FakeContext('running');
+  context.close = () => assert.fail('the controller alone closes an engine-owned context');
+  const { host, flags } = make({ engine: { context } });
+  await host.ensure();
+  const runtime = FakeRuntime.last;
+  flags.owner = false;
+  assert.equal(host.checkOwnership(), false);
+  assert.equal(runtime.disposed, true);
+  assert.equal(host.runtime, null);
+  assert.equal(host.readMeters(), null);
+  assert.equal(await host.armInput('recorder'), 'unsupported');
+  host.dispose();
+});
+
+test('startup failure closes a context created by the host exactly once', async () => {
+  const context = new FakeContext();
+  context.closes = 0;
+  context.close = async () => { context.closes++; context.state = 'closed'; };
+  const { host } = make({ createContext: () => context, loadRuntime: async () => { throw Error('module unavailable'); } });
+  assert.equal(await host.ensure(), false);
+  assert.equal(context.closes, 1);
+  host.dispose();
+  assert.equal(context.closes, 1);
+});

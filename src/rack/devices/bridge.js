@@ -150,6 +150,19 @@ export function front(ctx) {
     stop.setLamp(t !== null && t?.playing === false && t?.paused !== true);
     if (typeof t?.loop === 'boolean') loop.set(t.loop);
     if (typeof t?.click === 'boolean') click.set(t.click);
+    // Availability is reported by the authoritative session, including recovery,
+    // file replacement and per-action pending state. Attached media supports Loop.
+    const guard = (key, capability, label) => {
+      const allowed = t?.owner === true && t?.[capability] === true;
+      setKeyDisabled(key, !allowed, allowed ? undefined : `${label} is unavailable until the Bridge owner is ready.`);
+    };
+    guard(play.btn, 'canPlay', 'Play');
+    for (const key of [pause.btn, stop.btn, panic.btn]) guard(key, 'canCancel', 'Stop');
+    guard(loop, 'canLoop', 'Loop');
+    for (const key of [click, sigDown, sigUp, nw.btn, open.btn]) guard(key, 'canEdit', 'Project editing');
+    guard(save.btn, 'canSave', 'Project-only save');
+    guard(attach.btn, 'canAttachMix', 'Attach mix');
+    guard(exp.btn, 'canExportWav', 'WAV export');
     undo.setLamp(false);
     setKeyDisabled(undo.btn, t?.canUndo === false, t?.canUndo === false ? 'Nothing to undo' : undefined);
     setKeyDisabled(redo.btn, t?.canRedo === false, t?.canRedo === false ? 'Nothing to redo' : undefined);

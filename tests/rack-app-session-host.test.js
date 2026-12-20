@@ -77,7 +77,9 @@ test('availability: viewer, migration, replacement and attached mix switch the r
   controller.migrating = false;
   controller.hasAttachedMix = true;
   const mixed = host.can();
-  assert.deepEqual([mixed.loop, mixed.save, mixed.detachMix], [false, false, true]);
+  // #62's native-speed media-loop path is available while project-only save
+  // remains guarded against dropping attached originals.
+  assert.deepEqual([mixed.loop, mixed.save, mixed.detachMix], [true, false, true]);
   controller.hasAttachedMix = false;
   controller.rescue = true;
   assert.equal(host.can()['rescue-latest'], true);

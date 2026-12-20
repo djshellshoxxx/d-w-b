@@ -1,6 +1,6 @@
 import { TrimEditor } from './core/trim-editor.js';
 import { MEDIA_LIMITS } from './core/media.js';
-import { encodeEditorProject, decodeEditorProject, MAX_EDITOR_PROJECT_BYTES } from './core/editor-project.js';
+import { encodeEditorProject, decodeEditorProject, MAX_EDITOR_PROJECT_BYTES, validEditorProjectName } from './core/editor-project.js';
 import { resumePreviewContext } from './core/media-preview.js';
 import { EditorRecoveryStore } from './core/editor-recovery.js';
 const $ = id => document.getElementById('editor-' + id);
@@ -179,10 +179,15 @@ function refresh() {
 $('file').addEventListener('change',async event=>{
   const file=event.target.files[0]; event.target.value='';
   if (!file||busy) return;
-  
+  const project = /\.daewaeb-edit$/i.test(file.name);
+  // Every adopted WAV must remain representable by portable projects and local
+  // recovery. Reject before reading or interrupting the current editor state.
+  if (!project && !validEditorProjectName(file.name)) {
+    feedback('Unsupported WAV name. Use 1–512 UTF-16 code units without control characters. Existing audio retained.');
+    return;
+  }
   cancelDrag(); busy=true; $('file').disabled=true; $('controls').disabled=true; stop();
   try {
-    const project = /\.daewaeb-edit$/i.test(file.name);
     if(file.size<44||file.size>(project?MAX_EDITOR_PROJECT_BYTES:MEDIA_LIMITS.maxFileBytes)) throw new Error('File size is outside supported limits.');
     const bytes=await file.arrayBuffer();
     if(bytes.byteLength!==file.size) throw new Error('Incomplete WAV read.');

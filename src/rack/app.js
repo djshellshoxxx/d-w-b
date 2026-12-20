@@ -94,6 +94,7 @@ export async function bootRack(options = {}) {
   const studioButton = h('button', { type: 'button', id: 'studio-open', text: 'Studio', 'aria-haspopup': 'dialog' });
   const ownerBadge = h('span', { id: 'owner-badge', class: 'dwb-bar__owner', role: 'status', text: 'Starting' });
   const bar = h('header', { class: 'dwb-bar' },
+    h('a', { class: 'cdl-home dwb-bar__cdl', href: 'https://djshellshoxxx.github.io/circuitdriftlabs/', rel: 'noreferrer', 'aria-label': 'Circuit Drift Labs', title: 'Circuit Drift Labs' }, h('img', { src: new URL('../cdl-mark.svg', import.meta.url).href, alt: '', width: '24', height: '24' })),
     h('span', { class: 'dwb-bar__brand', text: 'dæwæb' }), undoButton, redoButton, studioButton, ownerBadge);
   const trayHost = h('div', { class: 'dwb-tray-host' });
   const rackEl = h('main', { id: 'rack', tabindex: '-1' });
@@ -125,7 +126,7 @@ export async function bootRack(options = {}) {
       meters: audio.readMeters(),
       context,
       session: {
-        ownerOnline: running, entries: session.peers(), save: { text: c.saveStatus, dirty: Boolean(c.dirty) },
+        ownerOnline: running, can: session.can(), entries: session.peers(), save: { text: c.saveStatus, dirty: Boolean(c.dirty) },
         canUndo: undoState('undo') !== null, canRedo: undoState('redo') !== null, attachedMix: Boolean(c.hasAttachedMix), midiPerSec: session.midiRate()
       },
       ui: { nightMode: uiState.nightMode, powerSequence: uiState.sequenceStep, sequencer: uiState.sequencer },
@@ -409,7 +410,7 @@ export async function bootRack(options = {}) {
   // ------------------------------------------------------------------ wiring
   model.addEventListener('change', () => schedulePaint());
   model.addEventListener('save-error', event => post(event.detail?.message ?? 'The rack could not be saved.', 'error', 'save-failed'));
-  session.addEventListener('change', () => { schedulePaint({ poll: true }); afterOwnership().catch(() => {}); });
+  session.addEventListener('change', () => { audio.checkOwnership(); schedulePaint({ poll: true }); afterOwnership().catch(() => {}); });
   session.addEventListener('peers', () => schedulePaint({ poll: true }));
   session.addEventListener('midi', () => studio?.render());
   session.addEventListener('busy', () => schedulePaint());

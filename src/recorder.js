@@ -228,7 +228,12 @@ async function start(){
           $('level').value=s.take.peak;meter(s.take.peak);clock(s.take.frames/s.take.sampleRate,s.take.frames/s.take.limit);
           $('progress').textContent=s.take.frames+' frames · '+(s.take.frames/s.take.sampleRate).toFixed(2)+' s';
           checkpointDraft(s);
-        }else if(e.data.type==='end')finish(s,s.reason||e.data.reason,true);
+        }else if(e.data.type==='end'){
+          // A terminal message may already be queued when the user presses Stop.
+          // Preserve interruption/limit reasons; only a stop acknowledgement may
+          // inherit the requested device/page stop reason.
+          finish(s,e.data.reason==='stopped'?(s.reason||e.data.reason):e.data.reason,true);
+        }
       }catch(error){finish(s,error.message,true);}
     };
     s.node.onprocessorerror=()=>finish(s,'Audio processor interrupted',true);

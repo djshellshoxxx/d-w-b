@@ -1,5 +1,18 @@
 # Third-party notices
 
+## Current package disposition
+
+The reviewed successor retains the historical donor assets in this repository
+for provenance and review. Catalogue entries for Burns WAMs and the prebuilt
+Signalsmith/Clack plugins are now `dev-only`; only the two source-built MIT
+daewaeb plugins are offered by default. The Pages package omits the entire WAM
+asset/SDK directory and those three prebuilt WebCLAP directories. It includes
+this notice. Saved projects keep unavailable plugin state through labeled
+placeholders. No missing upstream license evidence has been treated as approval.
+
+The catalogue and historical evidence below describe the retained donor bytes;
+references to their shipment are historical, not the current public artifact.
+
 daewaeb's own code is MIT (see `LICENSE`). The plugin host (`src/plugins/`) ships a small catalogue of third-party plugins and the libraries
 they need, unmodified. This file lists every one of them: where it came from, which exact version, its SPDX licence, where the files are, and
 how good the licence evidence is. Nothing here is modified; every binary or bundle is pinned by sha256 in `src/plugins/registry.json` and the

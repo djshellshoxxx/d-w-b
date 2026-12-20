@@ -358,19 +358,20 @@ export function createPluginAdapter(context, device, services = {}) {
      */
     async createGui(container, size) {
       if (disposed || container === null || typeof container !== 'object') return null;
+      const request = { container, size };
+      guiRequest = request;
       await loading;
       const live = instance;
-      if (disposed || !live || typeof live.createGui !== 'function') return null;
-      guiRequest = { container, size };
-      const request = guiRequest;
+      if (disposed || guiRequest !== request || !live || typeof live.createGui !== 'function') return null;
       let handle;
       try { handle = await live.createGui(container, size); } catch (error) {
         if (guiRequest === request) guiRequest = null;
         throw error;
       }
-      if (disposed || live !== instance) {
-        // The instance was swapped or disposed while the editor was opening: do not leave an editor behind.
-        try { if (handle && typeof live.destroyGui !== 'function') handle.destroy?.(); } catch { /* Best effort. */ }
+      if (disposed || live !== instance || guiRequest !== request) {
+        // Destroy only this request's handle: a broad instance.destroyGui()
+        // could close the editor the user opened after cancelling this one.
+        try { handle?.destroy?.(); } catch { /* Best effort. */ }
         return null;
       }
       guiHandle = handle ?? null;

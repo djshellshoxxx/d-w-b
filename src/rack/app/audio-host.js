@@ -29,6 +29,10 @@ export class AudioHost extends EventTarget {
   #mic = new Map();
   #error = null;
   #disposed = false;
+  #ownsContext = false;
+  #generation = 0;
+  #offContext = null;
+  #closeContext = null;
 
   /**
    * @param {object} options
@@ -95,7 +99,7 @@ export class AudioHost extends EventTarget {
    * @returns {Promise<boolean>} true when the runtime is running
    */
   ensure() {
-    if (this.#disposed || !this.#opts.isOwner()) return Promise.resolve(false);
+    if (this.#disposed || !this.checkOwnership()) return Promise.resolve(false);
     if (this.#phase === 'ready') {
       void this.resume();
       return Promise.resolve(true);
@@ -106,27 +110,50 @@ export class AudioHost extends EventTarget {
   }
 
   async #start() {
+    const generation = this.#generation;
     const engine = this.#opts.getEngine();
     let context = engine?.context ?? null;
     if (!context) {
       try { context = this.#opts.createContext(); } catch (error) { context = null; this.#error = error; }
       if (!context) { this.#set('unavailable', this.#error ?? new Error('Web Audio is unavailable in this browser.')); return false; }
+      this.#ownsContext = true;
+      let closing = null;
+      const owned = context;
+      this.#closeContext = () => {
+        if (!closing) {
+          try { closing = Promise.resolve(owned.state === 'closed' ? undefined : owned.close?.()); }
+          catch (error) { closing = Promise.reject(error); }
+          // The engine observes this same rejection in its terminal ownership drain.
+          closing.catch(() => {});
+        }
+        return closing;
+      };
     }
     this.#context = context;
     this.#set('starting');
     // The resume call must stay inside the gesture: no await before it.
     void this.resume();
     try {
+      if (this.#ownsContext && typeof engine?.adoptContext === 'function') {
+        // Register before the import yields: terminal close must drain even an
+        // unused context, and a concurrent Play cannot allocate a second one.
+        engine.attachRouting?.();
+        engine.adoptContext(context, { close: this.#closeContext });
+      }
       const { RackRuntime } = await this.#opts.loadRuntime();
-      if (this.#disposed) return false;
+      if (this.#disposed || generation !== this.#generation || !this.checkOwnership()) return false;
       const state = this.#opts.getState();
       if (!state) throw new Error('The rack has not loaded yet.');
       this.#runtime = new RackRuntime({ context, engine, state, services: this.#services() });
-      context.addEventListener?.('statechange', () => this.#emit('change'));
+      if (this.#disposed || generation !== this.#generation || !this.checkOwnership()) { this.#runtime?.dispose(); this.#runtime = null; return false; }
+      const changed = () => this.#emit('change');
+      context.addEventListener?.('statechange', changed);
+      this.#offContext = () => context.removeEventListener?.('statechange', changed);
       this.#set('ready');
       return context.state === 'running';
     } catch (error) {
-      this.#runtime = null;
+      if (this.#disposed || generation !== this.#generation) return false;
+      this.#release();
       this.#set('failed', error instanceof Error ? error : new Error(String(error)));
       this.#emit('error', error);
       return false;
@@ -139,7 +166,7 @@ export class AudioHost extends EventTarget {
    */
   async resume() {
     const context = this.#context;
-    if (!context || context.state === 'running' || context.state === 'closed') return;
+    if (!this.checkOwnership() || !context || context.state === 'running' || context.state === 'closed') return;
     try { await context.resume(); } catch { /* Autoplay policy: the next gesture tries again. */ }
   }
 
@@ -149,7 +176,7 @@ export class AudioHost extends EventTarget {
    * @returns {boolean} false when there is no runtime or the state was rejected
    */
   apply(state) {
-    if (!this.#runtime) return false;
+    if (!this.checkOwnership() || !this.#runtime) return false;
     try { this.#runtime.apply(state); return true; } catch (error) { this.#emit('error', error); return false; }
   }
 
@@ -158,7 +185,7 @@ export class AudioHost extends EventTarget {
    * @returns {Record<string,{peak:number,rms?:number}>|null}
    */
   readMeters() {
-    if (!this.#runtime || this.#context?.state !== 'running') return null;
+    if (!this.checkOwnership() || !this.#runtime || this.#context?.state !== 'running') return null;
     try { return this.#runtime.readMeters(); } catch { return null; }
   }
 
@@ -191,12 +218,39 @@ export class AudioHost extends EventTarget {
     return this.#runtime ? this.#runtime.getReport() : null;
   }
 
+  /** Fence pending startup and silence the old runtime immediately after ownership is lost. */
+  checkOwnership() {
+    if (this.#disposed) return false;
+    if (this.#opts.isOwner()) return true;
+    if (this.#context || this.#runtime || this.#phase === 'starting') {
+      this.#release();
+      this.#set('none');
+    }
+    return false;
+  }
+
+  #release() {
+    this.#generation++;
+    try { this.#runtime?.dispose(); } catch { /* Continue releasing the owner context. */ }
+    this.#runtime = null;
+    this.#offContext?.();
+    this.#offContext = null;
+    const close = this.#closeContext;
+    const owned = this.#ownsContext;
+    this.#ownsContext = false;
+    this.#context = null;
+    this.#closeContext = null;
+    this.#mic.clear();
+    if (owned && close) {
+      close().catch(error => { this.#error = error; this.#emit('error', error); });
+    }
+  }
+
   /** Release everything. Safe to call twice. */
   dispose() {
     if (this.#disposed) return;
     this.#disposed = true;
-    try { this.#runtime?.dispose(); } catch { /* Already torn down. */ }
-    this.#runtime = null;
+    this.#release();
     this.#phase = 'disposed';
   }
 }

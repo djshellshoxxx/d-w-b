@@ -263,6 +263,14 @@ export function deviceTelemetry(device, input) {
         put(t, 'projectName', text(project.name, 48));
       }
       t.owner = session.ownerOnline === true;
+      t.canEdit = t.owner && session.can?.edit === true;
+      t.canPlay = t.owner && session.can?.play === true;
+      t.canLoop = t.owner && session.can?.loop === true;
+      t.canAttachMix = t.owner && session.can?.attachMix === true;
+      t.canSave = t.owner && session.can?.save === true;
+      t.canExportWav = t.owner && session.can?.exportWav === true;
+      t.canPanic = t.owner && session.can?.panic === true;
+      t.canCancel = t.owner && session.can?.panic === true;
       const lamps = sessionLamps(state, session);
       if (lamps.length) t.peers = lamps;
       put(t, 'saveStatus', saveLabel(session.save));

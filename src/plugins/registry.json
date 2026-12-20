@@ -15,8 +15,8 @@
    "id": "app.daewaeb.gain",
    "adapter": "wclap",
    "kind": "effect",
-   "name": "dæwæb Gain",
-   "vendor": "dæwæb",
+   "name": "d\u00e6w\u00e6b Gain",
+   "vendor": "d\u00e6w\u00e6b",
    "version": "0.1.0",
    "url": "assets/wclap/daewaeb-basics/basics.wclap.wasm",
    "sha256": "a5bb17e03517817f55c5b35acc1ad7bb5ed4e94e2301052ed382b4c5d0412719",
@@ -40,8 +40,8 @@
    "id": "app.daewaeb.synth",
    "adapter": "wclap",
    "kind": "instrument",
-   "name": "dæwæb Synth",
-   "vendor": "dæwæb",
+   "name": "d\u00e6w\u00e6b Synth",
+   "vendor": "d\u00e6w\u00e6b",
    "version": "0.1.0",
    "url": "assets/wclap/daewaeb-basics/basics.wclap.wasm",
    "sha256": "a5bb17e03517817f55c5b35acc1ad7bb5ed4e94e2301052ed382b4c5d0412719",
@@ -84,8 +84,9 @@
     "commit": "dfb8220af7ce45bb0ab46baf8a37235f946703b3",
     "note": "prebuilt Clack example (https://github.com/prokopyl/clack), vendored unmodified"
    },
-   "status": "ok",
-   "offlineRender": true
+   "status": "dev-only",
+   "offlineRender": true,
+   "reason": "Bundled redistribution is held pending complete license and embedded dependency notice evidence. Saved state is retained in a placeholder."
   },
   {
    "id": "org.rust-audio.clack.polysynth",
@@ -110,8 +111,9 @@
     "commit": "dfb8220af7ce45bb0ab46baf8a37235f946703b3",
     "note": "prebuilt Clack example (https://github.com/prokopyl/clack), vendored unmodified"
    },
-   "status": "ok",
-   "offlineRender": true
+   "status": "dev-only",
+   "offlineRender": true,
+   "reason": "Bundled redistribution is held pending complete license and embedded dependency notice evidence. Saved state is retained in a placeholder."
   },
   {
    "id": "uk.co.signalsmith.basics.chorus",
@@ -136,8 +138,9 @@
     "commit": "dfb8220af7ce45bb0ab46baf8a37235f946703b3",
     "note": "Signalsmith Basics custom build with webview UIs (https://github.com/Signalsmith-Audio/basics)"
    },
-   "status": "ok",
-   "offlineRender": true
+   "status": "dev-only",
+   "offlineRender": true,
+   "reason": "Bundled redistribution is held pending complete license and embedded dependency notice evidence. Saved state is retained in a placeholder."
   },
   {
    "id": "uk.co.signalsmith.basics.crunch",
@@ -162,8 +165,9 @@
     "commit": "dfb8220af7ce45bb0ab46baf8a37235f946703b3",
     "note": "Signalsmith Basics custom build with webview UIs (https://github.com/Signalsmith-Audio/basics)"
    },
-   "status": "ok",
-   "offlineRender": true
+   "status": "dev-only",
+   "offlineRender": true,
+   "reason": "Bundled redistribution is held pending complete license and embedded dependency notice evidence. Saved state is retained in a placeholder."
   },
   {
    "id": "uk.co.signalsmith.basics.freq-shifter",
@@ -188,8 +192,9 @@
     "commit": "dfb8220af7ce45bb0ab46baf8a37235f946703b3",
     "note": "Signalsmith Basics custom build with webview UIs (https://github.com/Signalsmith-Audio/basics)"
    },
-   "status": "ok",
-   "offlineRender": true
+   "status": "dev-only",
+   "offlineRender": true,
+   "reason": "Bundled redistribution is held pending complete license and embedded dependency notice evidence. Saved state is retained in a placeholder."
   },
   {
    "id": "uk.co.signalsmith.basics.limiter",
@@ -214,8 +219,9 @@
     "commit": "dfb8220af7ce45bb0ab46baf8a37235f946703b3",
     "note": "Signalsmith Basics custom build with webview UIs (https://github.com/Signalsmith-Audio/basics)"
    },
-   "status": "ok",
-   "offlineRender": true
+   "status": "dev-only",
+   "offlineRender": true,
+   "reason": "Bundled redistribution is held pending complete license and embedded dependency notice evidence. Saved state is retained in a placeholder."
   },
   {
    "id": "uk.co.signalsmith.basics.reverb",
@@ -240,8 +246,9 @@
     "commit": "dfb8220af7ce45bb0ab46baf8a37235f946703b3",
     "note": "Signalsmith Basics custom build with webview UIs (https://github.com/Signalsmith-Audio/basics)"
    },
-   "status": "ok",
-   "offlineRender": true
+   "status": "dev-only",
+   "offlineRender": true,
+   "reason": "Bundled redistribution is held pending complete license and embedded dependency notice evidence. Saved state is retained in a placeholder."
   },
   {
    "id": "uk.co.signalsmith.basics.analyser",
@@ -266,8 +273,9 @@
     "commit": "dfb8220af7ce45bb0ab46baf8a37235f946703b3",
     "note": "Signalsmith Basics custom build with webview UIs (https://github.com/Signalsmith-Audio/basics)"
    },
-   "status": "ok",
-   "offlineRender": true
+   "status": "dev-only",
+   "offlineRender": true,
+   "reason": "Bundled redistribution is held pending complete license and embedded dependency notice evidence. Saved state is retained in a placeholder."
   },
   {
    "id": "uk.co.signalsmith-audio.plugins.example-audio-plugin",
@@ -292,8 +300,9 @@
     "commit": "dfb8220af7ce45bb0ab46baf8a37235f946703b3",
     "note": "https://github.com/geraintluff/signalsmith-clap-cpp example plugins"
    },
-   "status": "ok",
-   "offlineRender": true
+   "status": "dev-only",
+   "offlineRender": true,
+   "reason": "Bundled redistribution is held pending complete license and embedded dependency notice evidence. Saved state is retained in a placeholder."
   },
   {
    "id": "uk.co.signalsmith-audio.plugins.example-synth",
@@ -318,8 +327,9 @@
     "commit": "dfb8220af7ce45bb0ab46baf8a37235f946703b3",
     "note": "https://github.com/geraintluff/signalsmith-clap-cpp example plugins"
    },
-   "status": "ok",
-   "offlineRender": true
+   "status": "dev-only",
+   "offlineRender": true,
+   "reason": "Bundled redistribution is held pending complete license and embedded dependency notice evidence. Saved state is retained in a placeholder."
   },
   {
    "id": "uk.co.signalsmith-audio.plugins.example-note-plugin",
@@ -398,7 +408,7 @@
     "commit": "30869512b1efe5743576cb43e124f62c14b43018",
     "note": "npm burns-audio-wam@0.2.54 dist/plugins/*, vendored unmodified"
    },
-   "status": "ok",
+   "status": "dev-only",
    "offlineRender": true,
    "files": [
     {
@@ -406,7 +416,8 @@
      "sha256": "179fd4c0a60af4a8647e935e53bb6a61f652991058a849f392ffd735ef661435",
      "bytes": 468
     }
-   ]
+   ],
+   "reason": "Bundled redistribution is held pending complete license and embedded dependency notice evidence. Saved state is retained in a placeholder."
   },
   {
    "id": "com.sequencerParty.synth101",
@@ -431,7 +442,7 @@
     "commit": "30869512b1efe5743576cb43e124f62c14b43018",
     "note": "npm burns-audio-wam@0.2.54 dist/plugins/*, vendored unmodified"
    },
-   "status": "ok",
+   "status": "dev-only",
    "offlineRender": false,
    "offlineReason": "Notes are scheduled against the live context clock by the plugin; an OfflineAudioContext render is silent (verified in Chromium 158).",
    "files": [
@@ -450,7 +461,8 @@
      "sha256": "184e5841ff46e0f8213d1c9016f9e8cf6ae74df7eb4a7e5a82abcf1a9ad10042",
      "bytes": 2529
     }
-   ]
+   ],
+   "reason": "Bundled redistribution is held pending complete license and embedded dependency notice evidence. Saved state is retained in a placeholder."
   }
  ]
 }

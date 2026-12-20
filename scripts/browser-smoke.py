@@ -18,6 +18,12 @@ from playwright.sync_api import expect, sync_playwright
 
 from smoke_launch import launch_browser
 from workstation_checks import check_workstation_files
+from media_loop_checks import check_media_loop_engine
+from bridge_loop_checks import check_bridge_media_loop
+from bridge_stem_checks import check_bridge_stem_controls
+from bridge_transport_checks import check_bridge_urgent_transport
+from text_authority_probe import check_text_authority_probe
+from recovery_checks import check_recovery_regressions
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -2358,21 +2364,17 @@ def check_bridge_portable_bundle(browser, origin):
         expect_notice(page, 'Mix attached.')
         expect(page.locator('#save')).to_be_disabled(timeout=SLOW)
         close_studio(page)
-        # Old page: the Loop button was disabled while a mix is attached. The faceplate must say so (aria-disabled
-        # like every other unavailable Bridge key) and the project must refuse Loop in any case. The affordance
-        # failure is raised at the end of this check so the remaining assertions still run.
+        # The cumulative media-loop implementation supports native-speed looping
+        # with attached media. Prove that the real Rack key reaches that contract,
+        # then restore the original state for the byte-exact bundle checks below.
         loop_key = bridge_key(page, 'loop')
-        affordance = []
-        try:
-            expect(loop_key).to_have_attribute('aria-disabled', 'true', timeout=SLOW)
-        except AssertionError as error:
-            affordance.append('PRODUCT REGRESSION: the Bridge Loop key is not disabled while a mix is attached '
-                              '(old #loop was disabled; src/rack/devices/bridge.js never calls setKeyDisabled(loop, ...)): '
-                              + str(error).splitlines()[0])
+        expect(loop_key).not_to_have_attribute('aria-disabled', 'true', timeout=SLOW)
         loop_key.click()
-        expect_notice(page, 'Disable loop playback before attaching audio media.')
+        expect(loop_key).to_have_attribute('aria-pressed', 'true')
+        assert page.evaluate('window.__dawRack.project.transport.loop') is True
+        loop_key.click()
         expect(loop_key).to_have_attribute('aria-pressed', 'false')
-        assert page.evaluate('window.__dawRack.project.transport.loop') is False, 'Loop switched on while a mix is attached'
+        assert page.evaluate('window.__dawRack.project.transport.loop') is False
         open_studio(page)
         peer = context.new_page()
         peer.goto(origin + '/mixer/?session=portable-bundle', wait_until='domcontentloaded')
@@ -2478,7 +2480,6 @@ def check_bridge_portable_bundle(browser, origin):
             page.locator('#save-bundle').click()
         assert reopened.value.path().read_bytes() == attached
         assert not errors, errors
-        assert not affordance, affordance
         print('Bridge media: attach, play, byte-exact portable and reload, WAV, peer guards, detach and undo/redo passed', flush=True)
     finally:
         context.close()
@@ -3195,6 +3196,11 @@ def run(browser_name):
                 check_standalone_effects(browser, origin)
                 check_workstation_files(browser, origin)
                 check_live_media_engine(browser, origin)
+                check_media_loop_engine(browser, origin)
+                check_bridge_media_loop(browser, origin)
+                check_bridge_stem_controls(browser, origin)
+                check_bridge_urgent_transport(browser, origin)
+                check_text_authority_probe(browser, origin)
                 check_attachment(browser, origin)
                 check_piano_export(browser, origin)
                 check_tool_startup_gate(browser, origin)
@@ -3210,6 +3216,7 @@ def run(browser_name):
                 check_editor_recovery(browser, origin)
                 check_editor_effects(browser, origin)
                 check_recorder(browser, origin)
+                check_recovery_regressions(browser, origin)
                 check_recorder_preview_interruption(browser, origin)
                 check_arranger(browser, origin)
                 check_arranger_preview_interruption(browser, origin)

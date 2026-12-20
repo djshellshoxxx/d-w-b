@@ -28,8 +28,8 @@ User-supplied sources (not representable in rack state v1, whose `plugin` has st
 
 ### Catalogue (`registry.json`)
 
-16 entries: 14 `ok`, 2 `unsupported` (signalsmith note-effect plugins that have no audio port). Per entry: `id, adapter, kind, name, vendor, version, url (relative
-to src/plugins/), sha256, bytes, license (SPDX), licenseEvidence, source, status, reason?, offlineRender?`. `runtime.wamSdk` pins the WAM SDK.
+16 retained entries: 2 `ok` (the source-built daewaeb Gain and Synth), 12 `dev-only` pending complete redistribution evidence, and 2 `unsupported` (Signalsmith note-effect plugins that have no audio port). Per entry: `id, adapter, kind, name, vendor, version, url (relative
+to src/plugins/), sha256, bytes, license (SPDX), licenseEvidence, source, status, reason?, offlineRender?`. `runtime.wamSdk` pins the development WAM SDK. Public Pages packages omit the unverified SDK and third-party development assets; their saved descriptors remain recoverable as labeled placeholders.
 `status:'dev-only'` entries are hidden from `listPlugins()` and refuse to load unless `loadPlugin(..., {allowDevOnly:true})`; this is the switch used when
 redistribution rights are not established (see `THIRD-PARTY-NOTICES.md`). Urls are resolved against `import.meta.url`, so the prefix does not matter;
 absolute, protocol-relative, `..`, backslash, control-character and over-200-character paths are rejected.

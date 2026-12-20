@@ -579,3 +579,41 @@ test('checkPluginInstance also validates the members the shim now calls', () => 
   assert.match(checkPluginInstance({ dispose() {}, retry: 'x' }), /retry/);
   assert.match(checkPluginInstance({ dispose() {}, on: {} }), /on is not/);
 });
+
+test('closing an editor while loading cancels its intent and never opens it after the plugin arrives', async () => {
+  const context = new FakeContext();
+  const load = deferred();
+  let opened = 0;
+  const instance = fakeInstance(context, { createGui: async () => { opened++; return { kind: 'parameters', destroy() {} }; } });
+  const adapter = createPluginAdapter(context, device(), { loadPlugin: () => load.promise });
+  const opening = adapter.createGui({}, {});
+  adapter.destroyGui();
+  load.resolve(instance);
+  assert.equal(await opening, null);
+  assert.equal(opened, 0);
+  adapter.dispose();
+});
+
+test('a stale editor handle closes itself without closing a newer editor on the same instance', async () => {
+  const context = new FakeContext();
+  const first = deferred();
+  let opened = 0;
+  let oldDestroyed = 0;
+  let newDestroyed = 0;
+  const oldHandle = { kind: 'webview', destroy() { oldDestroyed++; } };
+  const newHandle = { kind: 'parameters', destroy() { newDestroyed++; } };
+  const instance = fakeInstance(context, { createGui: async () => { if (++opened === 1) { await first.promise; return oldHandle; } return newHandle; } });
+  const adapter = createPluginAdapter(context, device(), { loadPlugin: async () => instance });
+  await adapter.whenSettled();
+  const pending = adapter.createGui({}, {});
+  await tick();
+  adapter.destroyGui();
+  assert.equal(await adapter.createGui({}, {}), newHandle);
+  first.resolve();
+  assert.equal(await pending, null);
+  assert.equal(oldDestroyed, 1);
+  assert.equal(newDestroyed, 0);
+  assert.equal(adapter.guiKind, 'parameters');
+  assert.equal(countOf(instance, 'destroyGui'), 1, 'stale completion cannot issue broad destroyGui again');
+  adapter.dispose();
+});

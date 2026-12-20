@@ -18,14 +18,16 @@ const clone = value => JSON.parse(JSON.stringify(value));
 const REAL = await readJson('registry.json');
 const entry = (over = {}) => ({ ...clone(REAL.plugins[0]), ...over });
 
-test('the shipped registry validates and lists 14 enabled plugins across both formats', async () => {
+test('the shipped catalogue offers only the two licensed source-built plugins', async () => {
   const data = validateRegistry(REAL);
   assert.equal(data.plugins.length, 16);
   const list = await listPlugins();
   const ok = list.filter(p => p.status === 'ok');
-  assert.equal(ok.length, 14);
-  assert.equal(ok.filter(p => p.adapter === 'wclap').length, 12);
-  assert.equal(ok.filter(p => p.adapter === 'wam').length, 2);
+  assert.equal(ok.length, 2);
+  assert.equal(ok.filter(p => p.adapter === 'wclap').length, 2);
+  assert.equal(ok.filter(p => p.adapter === 'wam').length, 0);
+  assert.deepEqual(ok.map(p => p.id).sort(), ['app.daewaeb.gain', 'app.daewaeb.synth']);
+  assert.equal(data.plugins.filter(p => p.status === 'dev-only').length, 12);
   assert.deepEqual(list.filter(p => p.status === 'unsupported').map(p => p.id).sort(), ['uk.co.signalsmith-audio.plugins.example-keyboard', 'uk.co.signalsmith-audio.plugins.example-note-plugin']);
   assert.equal(await getPluginInfo('nope'), null);
   assert.equal((await getPluginInfo('app.daewaeb.gain')).kind, 'effect');
@@ -135,8 +137,8 @@ test('PluginRegistry: lookup, filters, sibling urls and the SDK url all resolve 
   const reg = new PluginRegistry(REAL, 'https://example.org/d-w-b/src/plugins/index.js');
   assert.equal(reg.get('app.daewaeb.gain').name, reg.list({ adapter: 'wclap' }).find(p => p.id === 'app.daewaeb.gain').name);
   assert.equal(reg.get('__proto__'), null); assert.equal(reg.get(5), null);
-  assert.equal(reg.list({ includeUnsupported: false }).length, 14);
-  assert.equal(reg.list({ kind: 'instrument', adapter: 'wam' }).length, 1);
+  assert.equal(reg.list({ includeUnsupported: false }).length, 2);
+  assert.equal(reg.list({ kind: 'instrument', adapter: 'wam' }).length, 0);
   assert.ok(reg.assetUrl(reg.get('app.daewaeb.gain')).startsWith('https://example.org/d-w-b/src/plugins/assets/'));
   const wam = reg.get('com.sequencerParty.simpleDelay');
   assert.ok(reg.siblingUrl(wam, 'descriptor.json').startsWith('https://example.org/d-w-b/src/plugins/assets/wam/burns-delay/'));
