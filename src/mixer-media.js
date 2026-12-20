@@ -5,9 +5,10 @@ import { encodeWav } from './core/synthesis.js';
 import { resumePreviewContext } from './core/media-preview.js';
 import { MediaEditHistory } from './core/media-edit-history.js';
 import { MediaRecoveryStore } from './core/media-recovery.js';
+import { bindKnobDrag, createDial } from './knob-drag.js';
 
 const app = document.getElementById('tool-app');
-app.innerHTML = '<div class="tool-shell media-shell"><header class="tool-topbar"><a class="brand" href="../">dæwæb<span class="brand-sub">DAW WEB</span></a><nav aria-label="Tools"><a href="./">Built-in mixer</a><a href="../piano-roll/">Piano Roll</a></nav></header><main class="tool-rack"><div class="tool-heading"><div><div class="rack-engraving">MX–03 / LOCAL MEDIA CONSOLE</div><h1>Imported audio mixer</h1><p>Standalone imported media. Bridge attachment is unavailable in this mode. Audio stays on this device.</p></div></div><section class="panel"><div class="tool-panel-head"><div><h2>Media project</h2><p>PCM16 mono/stereo WAV · common sample rate · up to eight tracks, 60 seconds each, 16 MiB total. Preview restarts from the beginning; edits stop playback.</p></div></div><fieldset id="media-controls" class="media-controls"><legend class="sr-only">Imported audio project controls</legend><label class="field">Project name<input id="media-name" type="text" maxlength="80" value="Imported mix"></label><label class="field">Import WAV files<input id="media-import" type="file" accept=".wav,audio/wav" multiple></label><label class="field">Open portable mix<input id="media-open" type="file" accept=".daewaeb-mix"></label><div class="media-actions"><button class="button" id="media-undo" type="button" disabled>Undo</button><button class="button" id="media-redo" type="button" disabled>Redo</button><button class="button" id="media-save" type="button">Save portable mix</button><button class="button" id="media-export" type="button">Export WAV</button><button class="button primary" id="media-play" type="button">Play preview</button></div><label class="field">Master gain<input id="media-master" aria-label="Master gain" type="range" min="0" max="1" step="0.01" value="1"><output id="media-master-value">100%</output></label><div id="media-tracks" class="media-tracks"></div></fieldset><div class="media-stop"><button class="button" id="media-stop" type="button">Stop preview</button><span id="media-play-state" role="status">Stopped</span></div></section><div class="tool-notice" id="media-feedback" role="status" aria-live="polite">Select WAV files to start. Download a portable mix for a separate backup.</div><div class="tool-notice" id="media-recovery-state" role="status" aria-live="polite">Checking local media recovery…</div></main></div>';
+app.innerHTML = '<div class="tool-shell media-shell"><header class="tool-topbar"><a class="brand" href="../">dæwæb<span class="brand-sub">DAW WEB</span></a><nav aria-label="Tools"><a href="./">Built-in mixer</a><a href="../piano-roll/">Piano Roll</a></nav></header><main class="tool-rack"><div class="tool-heading"><div><div class="rack-engraving">MX–03 / LOCAL MEDIA CONSOLE</div><h1>Imported audio mixer</h1><p>Standalone imported media. Bridge attachment is unavailable in this mode. Audio stays on this device.</p></div></div><section class="panel"><div class="tool-panel-head"><div><h2>Media project</h2><p>PCM16 mono/stereo WAV · common sample rate · up to eight tracks, 60 seconds each, 16 MiB total. Preview restarts from the beginning; edits stop playback.</p></div></div><fieldset id="media-controls" class="media-controls"><legend class="sr-only">Imported audio project controls</legend><div class="media-deck"><label class="field">Project name<input id="media-name" type="text" maxlength="80" value="Imported mix"></label><label class="field">Import WAV files<input id="media-import" type="file" accept=".wav,audio/wav" multiple></label><label class="field">Open portable mix<input id="media-open" type="file" accept=".daewaeb-mix"></label><div class="media-actions"><button class="button" id="media-undo" type="button" disabled>Undo</button><button class="button" id="media-redo" type="button" disabled>Redo</button><button class="button" id="media-save" type="button">Save portable mix</button><button class="button" id="media-export" type="button">Export WAV</button><button class="button primary" id="media-play" type="button">Play preview</button></div></div><div class="media-console"><div class="media-bay"><p class="media-empty">No tracks in the bay. Import WAV files to fill the channel strips.</p><div id="media-tracks" class="media-tracks"></div></div><section class="channel-strip master-strip media-master-strip" aria-label="Master section"><div class="channel-kicker">Stereo output</div><h3>Master</h3><p class="channel-description" id="media-mix-info">No tracks</p><label class="field media-fader"><span class="media-field-label">Master gain</span><input id="media-master" class="mx-fader" aria-label="Master gain" type="range" min="0" max="1" step="0.01" value="1"><span class="media-scale" aria-hidden="true"><i>100</i><i>75</i><i>50</i><i>25</i><i>0</i></span><output id="media-master-value">100%</output></label></section></div></fieldset><div class="media-stop"><button class="button" id="media-stop" type="button">Stop preview</button><span id="media-play-state" role="status">Stopped</span></div></section><div class="tool-notice" id="media-feedback" role="status" aria-live="polite">Select WAV files to start. Download a portable mix for a separate backup.</div><div class="tool-notice" id="media-recovery-state" role="status" aria-live="polite">Checking local media recovery…</div></main></div>';
 const $ = id => document.getElementById(id);
 let mix = { name: 'Imported mix', masterGain: 1, tracks: [] };
 let busy = false;
@@ -113,15 +114,36 @@ function setTrackField(index, field, value) {
   tracks[index] = {...tracks[index], [field]: value};
   commit({...mix, tracks});
 }
-function range(label, value, min, max, update) {
+const SCALE_MARKS = ['100', '75', '50', '25', '0'];
+// kind "fader": vertical gain fader with a percent scale. kind "knob": pan knob (decorative graphic under the real input).
+function range(label, value, min, max, update, kind = 'fader') {
   const wrap = document.createElement('label');
-  wrap.className = 'field';
+  wrap.className = kind === 'knob' ? 'field media-pan' : 'field media-fader';
   const input = document.createElement('input');
   input.type = 'range'; input.min = min; input.max = max; input.step = '0.01'; input.value = value;
+  input.className = kind === 'knob' ? 'mx-pan-input' : 'mx-fader';
   input.setAttribute('aria-label', label);
   const output = document.createElement('output');
   output.textContent = String(Math.round(value * 100)) + '%';
-  wrap.append(label, input, output);
+  // The visible label keeps its literal text; a parenthetical becomes a smaller caption.
+  const text = document.createElement('span');
+  text.className = 'media-field-label';
+  const [main, ...rest] = label.split(' (');
+  text.append(main);
+  if (rest.length) {
+    const caption = document.createElement('small');
+    caption.textContent = '(' + rest.join(' (');
+    text.append(' ', caption);
+  }
+  if (kind === 'knob') {
+    wrap.append(text, createDial(input, { ends: true }).dial, output);
+  } else {
+    const scale = document.createElement('span');
+    scale.className = 'media-scale';
+    scale.setAttribute('aria-hidden', 'true');
+    for (const mark of SCALE_MARKS) scale.append(Object.assign(document.createElement('i'), { textContent: mark }));
+    wrap.append(text, input, scale, output);
+  }
   input.addEventListener('input', () => {
     stopPreview();
     output.textContent = String(Math.round(Number(input.value) * 100)) + '%';
@@ -129,35 +151,90 @@ function range(label, value, min, max, update) {
   input.addEventListener('change', () => update(input.valueAsNumber));
   return wrap;
 }
+
+// Real-data scope: a min/max envelope of the imported channel, cached per decoded audio object (pre-fader, like the built-in mixer).
+const scopeCache = new WeakMap();
+function scopeEnvelope(audio, columns) {
+  let envelope = scopeCache.get(audio);
+  if (envelope?.length === columns * 2) return envelope;
+  const data = audio.channels[0];
+  envelope = new Float32Array(columns * 2);
+  const per = data.length / columns;
+  const stride = Math.max(1, Math.floor(per / 48));
+  for (let column = 0; column < columns; column++) {
+    let low = 0, high = 0;
+    const end = Math.min(data.length, Math.floor((column + 1) * per));
+    for (let i = Math.floor(column * per); i < end; i += stride) {
+      const sample = data[i];
+      if (sample < low) low = sample; else if (sample > high) high = sample;
+    }
+    envelope[column * 2] = low;
+    envelope[column * 2 + 1] = high;
+  }
+  scopeCache.set(audio, envelope);
+  return envelope;
+}
+function scope(audio) {
+  const frame = document.createElement('div');
+  frame.className = 'media-scope';
+  frame.setAttribute('aria-hidden', 'true');
+  const canvas = document.createElement('canvas');
+  canvas.width = 256; canvas.height = 64;
+  frame.append(canvas);
+  const context2d = canvas.getContext('2d');
+  if (context2d) {
+    const envelope = scopeEnvelope(audio, canvas.width);
+    context2d.fillStyle = '#b9f18f';
+    const mid = canvas.height / 2;
+    for (let x = 0; x < canvas.width; x++) {
+      const top = mid - Math.min(1, envelope[x * 2 + 1]) * (mid - 2);
+      const bottom = mid - Math.max(-1, envelope[x * 2]) * (mid - 2);
+      context2d.fillRect(x, top, 1, Math.max(1, bottom - top));
+    }
+  }
+  return frame;
+}
 function render() {
   $('media-name').value = mix.name;
   $('media-master').value = mix.masterGain;
   $('media-master-value').textContent = Math.round(mix.masterGain * 100) + '%';
   $('media-tracks').replaceChildren();
+  document.querySelector('.media-empty').hidden = mix.tracks.length > 0;
+  const longest = Math.max(0, ...mix.tracks.map(track => track.audio.channels[0].length / track.audio.sampleRate));
+  $('media-mix-info').textContent = mix.tracks.length ? `${mix.tracks.length} track${mix.tracks.length === 1 ? '' : 's'} · ${longest.toFixed(2)} s` : 'No tracks';
   for (const [index, track] of mix.tracks.entries()) {
     const strip = document.createElement('section');
     strip.className = 'channel-strip media-strip';
     strip.dataset.trackId = track.id;
     strip.setAttribute('role', 'group');
     strip.setAttribute('aria-label', `Track ${index + 1}: ${track.name}`);
+    const kicker = document.createElement('div');
+    kicker.className = 'channel-kicker';
+    kicker.textContent = `Track ${String(index + 1).padStart(2, '0')}`;
     const heading = document.createElement('h3');
     heading.textContent = track.name;
     const details = document.createElement('p');
     details.className = 'channel-description';
     details.textContent = (track.audio.channels[0].length / track.audio.sampleRate).toFixed(2) + ' s · ' +
       track.audio.sampleRate + ' Hz · ' + (track.audio.channels.length === 1 ? 'Mono' : 'Stereo');
-    strip.append(heading, details, range('Gain', track.gain, 0, 1, value => setTrackField(index, 'gain', value)),
-      range('Pan (left −100%, right 100%)', track.pan, -1, 1, value => setTrackField(index, 'pan', value)));
+    strip.append(kicker, heading, details, scope(track.audio), range('Gain', track.gain, 0, 1, value => setTrackField(index, 'gain', value)),
+      range('Pan (left −100%, right 100%)', track.pan, -1, 1, value => setTrackField(index, 'pan', value), 'knob'));
+    const keys = document.createElement('div');
+    keys.className = 'media-keys';
     for (const field of ['mute', 'solo']) {
       const label = document.createElement('label');
       const input = document.createElement('input');
       input.type = 'checkbox';
       input.checked = track[field];
       input.addEventListener('change', () => setTrackField(index, field, input.checked));
-      label.append(input, field === 'mute' ? ' Mute' : ' Solo');
+      const caption = document.createElement('span');
+      caption.textContent = field === 'mute' ? 'Mute' : 'Solo';
+      label.append(input, caption);
       label.className = 'media-check';
-      strip.append(label);
+      label.dataset.field = field;
+      keys.append(label);
     }
+    strip.append(keys);
     const remove = document.createElement('button');
     remove.className = 'button';
     remove.type = 'button';
@@ -299,6 +376,7 @@ $('media-play').addEventListener('click', async () => {
   }
 });
 $('media-stop').addEventListener('click', stopPreview);
+bindKnobDrag($('media-tracks'), 'input.mx-pan-input', { resetValue: () => 0 });
 window.addEventListener('beforeunload', event => {
   if (dirty) { event.preventDefault(); event.returnValue = ''; }
 });

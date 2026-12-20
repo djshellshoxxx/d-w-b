@@ -94,8 +94,34 @@ test('failed preceding checkpoint stops audio before migration releases ownershi
     const pending = bridge.migrateRecovery(structuredClone(pair));
     const rejected = assert.rejects(pending,/Injected preceding checkpoint failure/);
     await Promise.resolve();
+    // Capture the state while the preceding write is still stalled. Settle
+    // the fixture before asserting so the negative control cannot hang cleanup.
+    const whileDraining = {
+      playing: bridge.getStats().playing,
+      voices: bridge.engine._voices.size,
+      operation: bridge.engine._operation,
+      cancelled, released, migrationCalls,
+      active: bridge.host.active,
+      writable: bridge.writable,
+      migrating: bridge.migrating,
+      legacy: bridge.store === bridge.legacyStore,
+      revision: bridge.revision,
+      snapshots: structuredClone(bridge.snapshots),
+    };
     failCheckpoint(new Error('Injected preceding checkpoint failure'));
     await rejected;
+    assert.equal(whileDraining.playing,false);
+    assert.equal(whileDraining.voices,0);
+    assert.ok(whileDraining.operation > audioOperation);
+    assert.equal(whileDraining.cancelled,1);
+    assert.equal(whileDraining.released,0);
+    assert.equal(whileDraining.migrationCalls,0);
+    assert.equal(whileDraining.active,true);
+    assert.equal(whileDraining.writable,true);
+    assert.equal(whileDraining.migrating,true);
+    assert.equal(whileDraining.legacy,true);
+    assert.equal(whileDraining.revision,0);
+    assert.deepEqual(whileDraining.snapshots,pair);
     assert.equal(bridge.writable,false);
     assert.equal(bridge.host.active,false);
     assert.equal(released,1);

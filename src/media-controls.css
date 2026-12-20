@@ -1,0 +1,38 @@
+.media-controls.panel, .tool-shell .media-controls.panel {
+  margin: 16px 0;
+  padding: 20px;
+  min-width: 0;
+  color: #e6ebe4;
+  background: repeating-linear-gradient(0deg, #ffffff03 0 1px, transparent 1px 3px), linear-gradient(110deg, #3b4245, #252c2f 65%, #343d40);
+  border: 2px solid #101517;
+  box-shadow: inset 0 1px #86908c55, 0 4px 8px #0007;
+}
+.media-controls-heading { margin-bottom: 16px; }
+.media-controls h2 { font-size: 17px; margin: 0 0 6px; }
+.media-controls-name { color: #d6edbc; overflow-wrap: anywhere; }
+.media-controls-help, .media-controls-status, .media-submix p { font-size: 12px; color: #c1c9bb; line-height: 1.6; }
+.media-controls-help { margin-top: 5px; }
+.media-controls-status { min-height: 20px; margin-top: 12px; }
+.media-submix { display: flex; align-items: center; gap: 24px; border-bottom: 1px solid #69776b77; padding-bottom: 14px; }
+.media-submix > label { flex: 0 1 280px; }
+.media-submix p { flex: 1; }
+.media-stem { display: grid; grid-template-columns: minmax(120px, 1.1fr) minmax(100px, 1fr) minmax(100px, 1fr) auto; gap: 18px; align-items: center; padding: 14px 0; border-bottom: 1px solid #69776b44; }
+.media-stem h3 { margin: 0; overflow-wrap: anywhere; font-size: 13px; }
+.media-controls .field > span { display: flex; justify-content: space-between; gap: 8px; color: #d0d8cd; font-size: 12px; }
+.media-controls .field output { white-space: nowrap; }
+.media-controls input[type=range], .tool-shell .media-controls input[type=range] { min-height: 38px; accent-color: #a8d288; }
+.media-controls input:disabled { opacity: .5; cursor: not-allowed; }
+.media-stem-buttons { display: flex; gap: 6px; }
+.media-controls .button { min-height: 38px; }
+@media (max-width: 800px) {
+  .media-stem { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 10px 16px; }
+  .media-stem h3 { grid-column: 1 / -1; }
+}
+@media (max-width: 500px) {
+  .media-controls.panel, .tool-shell .media-controls.panel { padding: 18px 14px; }
+  .media-submix { flex-direction: column; align-items: stretch; gap: 8px; }
+  .media-submix > label { flex-basis: auto; }
+  .media-stem { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .media-stem-buttons { grid-column: 1 / -1; }
+  .media-stem-buttons .button { flex: 1; }
+}

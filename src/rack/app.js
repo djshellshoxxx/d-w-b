@@ -1,0 +1,505 @@
+// THE RACK page. Boots the studio rack as the Bridge page: the project session (BridgeController: ownership
+// election, transport, recovery, files, peers), the rack state (RackModel over RackStore, RackHistory undo), the audio
+// runtime (owner page only, after a user gesture), the plug-in controller, close-ups, the status tray, the Studio
+// dialog and the rack sync host. Everything the chassis shows comes from real state: project values overlaid on the
+// rack (mappings.js), real engine statistics and analyser peaks (live.js). No side effects at import; call
+// `bootRack()`. MIT licence.
+import { BridgeController } from '../core/controller.js';
+import { safeSession } from '../core/session.js';
+import { openWorkspace, workspaceTarget } from '../workspace-navigation.js';
+import { scheduleDrum, voiceBus } from '../core/synthesis.js';
+import { RackStore, downloadRackFile } from './store.js';
+import { RackView } from './ui/chassis.js';
+import { CloseupManager } from './ui/closeup.js';
+import { h } from './ui/kit.js';
+import { renderFront, preloadFronts } from './devices/index.js';
+import { RackModel, chooseDomain, focusDomain } from './app/rack-model.js';
+import { SessionHost } from './app/session-host.js';
+import { AudioHost } from './app/audio-host.js';
+import { TrayModel, StatusTray } from './app/status-tray.js';
+import { StudioDialog } from './app/panels.js';
+import { createActions, toolOfKind, collectActionNames } from './app/actions.js';
+import { RackSyncHost } from './app/rack-sync.js';
+import { createOverlayCache, routeCommand, isTransientCommand, freshState } from './app/mappings.js';
+import { buildLive } from './app/live.js';
+import { getKind } from './core/device-kinds.js';
+
+const POLL_MS = 100;
+const SEQUENCE_STEP_MS = 140;
+const INFO_MS = 8000;
+const MODIFIERS = ['shiftKey', 'metaKey', 'ctrlKey', 'altKey'];
+
+/** localStorage when the browser allows it (it can throw), else null. */
+function safeLocalStorage(win) {
+  try { return win.localStorage ?? null; } catch { return null; }
+}
+
+/** Offer text as a download. */
+function downloadText(doc, text, filename) {
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+  const link = h('a', { href: url, download: filename, hidden: '' });
+  doc.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/**
+ * Boot the rack page.
+ * @param {object} [options] test seams
+ * @param {Document} [options.document]
+ * @param {Window} [options.window]
+ * @param {HTMLElement} [options.root] mount element (default `#rack-app`)
+ * @returns {Promise<object>} the `window.__dawRack` test API
+ */
+export async function bootRack(options = {}) {
+  const win = options.window ?? window;
+  const doc = options.document ?? win.document;
+  const mount = options.root ?? doc.getElementById('rack-app') ?? doc.body;
+  const sessionId = safeSession(new URLSearchParams(win.location.search).get('session') || 'main');
+  mount.replaceChildren();
+  mount.classList.add('dwb-app');
+
+  // ------------------------------------------------------------------ models
+  const tray = new TrayModel();
+  const store = new RackStore({ session: sessionId, legacyStorage: safeLocalStorage(win) });
+  store.addEventListener('warning', event => tray.post({ code: event.detail.code, severity: event.detail.severity, message: event.detail.message }));
+  const model = new RackModel({ store });
+  const session = new SessionHost({ session: sessionId, create: id => new BridgeController(id) });
+  const overlay = createOverlayCache();
+  const uiState = { nightMode: false, sequenceStep: 0, sequencer: {} };
+  const exportInfo = { state: 'idle' };
+  let view = null;
+  let studio = null;
+  let closeup = null;
+  let plugins = null;
+  let sync = null;
+  let current = null;
+  let lastLive = null;
+  let lastApplied = null;
+  let lastDomain = 'project';
+  let rackFocus = null;
+  let destroyed = false;
+  let queued = false;
+  let timer = 0;
+  let sequenceTimer = 0;
+  let reloading = false;
+  let popOutKey = false;
+  let noticeTimer = 0;
+  const standing = { viewer: false };
+
+  // ------------------------------------------------------------------ shell
+  const undoButton = h('button', { type: 'button', id: 'rack-undo', text: 'Undo', title: 'Undo applies to the focused domain: rack structure when focus is on cabling, dock, menus or rear panels; otherwise the last edit you made.' });
+  const redoButton = h('button', { type: 'button', id: 'rack-redo', text: 'Redo' });
+  const studioButton = h('button', { type: 'button', id: 'studio-open', text: 'Studio', 'aria-haspopup': 'dialog' });
+  const ownerBadge = h('span', { id: 'owner-badge', class: 'dwb-bar__owner', role: 'status', text: 'Starting' });
+  const bar = h('header', { class: 'dwb-bar' },
+    h('a', { class: 'cdl-home dwb-bar__cdl', href: 'https://djshellshoxxx.github.io/circuitdriftlabs/', rel: 'noreferrer', 'aria-label': 'Circuit Drift Labs', title: 'Circuit Drift Labs' }, h('img', { src: new URL('../cdl-mark.svg', import.meta.url).href, alt: '', width: '24', height: '24' })),
+    h('span', { class: 'dwb-bar__brand', text: 'dæwæb' }), undoButton, redoButton, studioButton, ownerBadge);
+  const trayHost = h('div', { class: 'dwb-tray-host' });
+  const rackEl = h('main', { id: 'rack', tabindex: '-1' });
+  const shell = h('div', { class: 'dwb-shell' }, bar, trayHost, rackEl);
+  mount.append(shell);
+  const trayView = new StatusTray(trayHost, tray, { onAction: id => { if (id === 'claim') claim(); } });
+
+  // ------------------------------------------------------------------ helpers
+  const owner = () => session.owner;
+  const shown = () => overlay(model.state, owner() ? session.project : null);
+  const rackWritable = () => model.writable;
+  const post = (message, severity = 'info', code = 'notice') => {
+    tray.post({ code, slot: code === 'notice' ? 'notice' : undefined, severity, message });
+    if (code === 'notice' && severity === 'info') {
+      win.clearTimeout(noticeTimer);
+      noticeTimer = win.setTimeout(() => tray.clear('notice'), INFO_MS);
+    }
+  };
+  const announce = text => view?.announce(text);
+
+  function collectLive(state) {
+    const c = session.controller;
+    const running = owner();
+    const context = audio.context ? { state: audio.context.state, sampleRate: audio.context.sampleRate, baseLatency: audio.context.baseLatency } : null;
+    return buildLive({
+      state,
+      project: running ? session.project : null,
+      stats: running ? session.stats() : null,
+      meters: audio.readMeters(),
+      context,
+      session: {
+        ownerOnline: running, can: session.can(), entries: session.peers(), save: { text: c.saveStatus, dirty: Boolean(c.dirty) },
+        canUndo: undoState('undo') !== null, canRedo: undoState('redo') !== null, attachedMix: Boolean(c.hasAttachedMix), midiPerSec: session.midiRate()
+      },
+      ui: { nightMode: uiState.nightMode, powerSequence: uiState.sequenceStep, sequencer: uiState.sequencer },
+      mic: audio.micStatus(),
+      exportState: exportInfo.state,
+      pluginStatus: plugins?.getAllStatus?.() ?? undefined
+    });
+  }
+
+  /** Push the shown rack (and, when polling, fresh telemetry) to the chassis, the audio runtime and the sync host. */
+  function paint({ poll = false, force = false } = {}) {
+    if (!view || destroyed) return;
+    const state = force ? freshState(shown()) : shown();
+    current = state;
+    if (poll || !lastLive) lastLive = collectLive(state);
+    view.update(state, lastLive);
+    if (state !== lastApplied) {
+      lastApplied = state;
+      audio.apply(state);
+      plugins?.sync?.(state);
+      sync?.publish(state);
+    }
+    chrome();
+  }
+
+  function schedulePaint(options = {}) {
+    if (queued) return;
+    queued = true;
+    queueMicrotask(() => { queued = false; paint(options); });
+  }
+
+  function chrome() {
+    const can = session.can();
+    undoButton.disabled = undoState('undo') === null;
+    redoButton.disabled = undoState('redo') === null;
+    studioButton.disabled = false;
+    const label = !session.ready ? 'Starting' : owner() ? 'Session owner' : 'Viewer (read-only)';
+    if (ownerBadge.textContent !== label) ownerBadge.textContent = label;
+    mount.dataset.owner = owner() ? '1' : '0';
+    mount.dataset.readonly = session.ready && !(owner() && rackWritable()) ? '1' : '0';
+    mount.dataset.night = uiState.nightMode ? '1' : '0';
+    const target = workspaceTarget('bridge', sessionId);
+    if (owner()) win.name = target; else if (win.name === target) win.name = '';
+    const viewer = session.ready && !owner();
+    if (viewer !== standing.viewer) {
+      standing.viewer = viewer;
+      if (viewer) tray.post({ code: 'read-only', severity: 'warning', message: `Another Bridge page owns session "${sessionId}". This page is read-only.`, action: { id: 'claim', label: 'Claim control' } });
+      else tray.clear('read-only');
+    }
+    studio?.render();
+    return can;
+  }
+
+  // ------------------------------------------------------------------ undo: one affordance, two domains
+  function undoState(which) {
+    const rackCan = which === 'undo' ? model.canUndo : model.canRedo;
+    const projectCan = Boolean(owner() && session.can()[which]);
+    return chooseDomain({ focus: focusNow(), last: lastDomain, canRack: rackCan, canProject: projectCan });
+  }
+
+  function focusNow() {
+    const active = doc.activeElement;
+    if (active && rackEl.contains(active)) {
+      const rear = active.closest?.('.dwb-unit')?.dataset.side === 'rear' || current?.view === 'rear';
+      return focusDomain(active, rear);
+    }
+    if (active && bar.contains(active)) return rackFocus;
+    return rackFocus;
+  }
+
+  async function undoRedo(which) {
+    const domain = undoState(which);
+    const verb = which === 'undo' ? 'Undid' : 'Redid';
+    if (!domain) { announce(`Nothing to ${which}.`); return false; }
+    if (domain === 'rack') {
+      const result = model[which]();
+      announce(result ? `${verb} rack edit: ${result.label}.` : `Nothing to ${which}.`);
+      lastDomain = 'rack';
+      paint();
+      return Boolean(result);
+    }
+    lastDomain = 'project';
+    const ok = await session.perform(() => session.controller[which](), { name: which });
+    announce(ok ? `${verb} project edit.` : `Could not ${which}.`);
+    return ok;
+  }
+
+  // ------------------------------------------------------------------ dispatch (the chassis, plug-ins and remote pages all use it)
+  function dispatch(command, meta = {}) {
+    if (!view && !model.state) throw new Error('The rack is not ready yet.');
+    const transient = isTransientCommand(command);
+    const route = routeCommand(command, model.state, owner() ? session.project : null);
+    try {
+      if (route.project.length) {
+        if (!owner()) {
+          const error = new Error('This page is read-only: another Bridge page owns this session. Claim control to edit.');
+          error.code = 'read-only';
+          throw error;
+        }
+        for (const part of route.project) session.edit(part.command, part.key);
+        lastDomain = 'project';
+      }
+      if (route.rack) {
+        const applied = model.apply(route.rack, meta);
+        if (applied.changed && !applied.transient) lastDomain = 'rack';
+      }
+    } catch (error) {
+      if (error?.code === 'read-only') post(error.message, 'warning', 'read-only-edit');
+      paint({ force: true });
+      throw error;
+    }
+    paint();
+    return { ok: true, transient };
+  }
+
+  // ------------------------------------------------------------------ audio
+  const audio = new AudioHost({
+    getEngine: () => session.controller.engine,
+    getState: () => current ?? shown(),
+    isOwner: () => owner(),
+    services: () => ({
+      setTrack: (id, values) => projectEdit(() => session.project.tracks.find(t => t.id === id), values, { type: 'track.set', id }),
+      setMaster: gain => projectEdit(() => session.project.master, { gain }, { type: 'master.set' }),
+      setInstrument: values => projectEdit(() => session.project.instrument, values, { type: 'instrument.set' }),
+      loadPlugin: (descriptor, loadOptions) => {
+        if (!plugins) return Promise.reject(new Error('The plug-in host is not available.'));
+        return plugins.loadPlugin(descriptor, loadOptions);
+      }
+    })
+  });
+  audio.addEventListener('change', () => {
+    if (audio.phase === 'ready' && plugins?.setRuntime) plugins.setRuntime(audio.runtime);
+    schedulePaint({ poll: true });
+  });
+  audio.addEventListener('error', event => post(`Audio could not start: ${event.detail?.message ?? 'unknown error'}`, 'error', 'audio-failed'));
+
+  /** Forward an adapter's parameter change to the project, ignoring echoes of values the project already has. */
+  function projectEdit(read, values, base) {
+    const target = read();
+    if (!target) return;
+    const changed = Object.entries(values).filter(([key, value]) => (typeof value === 'number' ? !(Math.abs(target[key] - value) < 1e-9) : target[key] !== value));
+    if (!changed.length || !owner()) return;
+    session.edit({ ...base, values: Object.fromEntries(changed) }, `adapter:${base.type}:${base.id ?? ''}:${changed.map(([key]) => key).join(',')}`);
+  }
+
+  function gesture() {
+    if (!owner() || audio.phase === 'failed' || audio.phase === 'unavailable') return;
+    audio.ensure().then(() => schedulePaint({ poll: true }), () => {});
+  }
+
+  function triggerDrum(voice, velocity) {
+    const engine = session.controller.engine;
+    if (!audio.context || audio.context.state !== 'running' || !engine.graph) return false;
+    scheduleDrum(audio.context, voiceBus(engine.graph, 'drums'), { voice, velocity }, audio.context.currentTime);
+    return true;
+  }
+
+  // ------------------------------------------------------------------ close-ups, studio, files
+  function openTool(device, { popOut = false } = {}) {
+    const tool = toolOfKind(device.kind);
+    if (!tool) return;
+    if (tool === 'bridge') { studio.open(); return; }
+    const url = new URL(`../${tool}/`, win.location.href);
+    url.searchParams.set('session', sessionId);
+    if (popOut) {
+      if (openWorkspace(url.href, workspaceTarget(tool, sessionId), win)) return;
+      post('The pop-out window was blocked. Opening the close-up here instead.', 'info');
+    }
+    const title = getKind(device.kind)?.name ?? tool;
+    if (!closeup.open({ tool, url: url.pathname, title })) post(`The ${title} close-up could not be opened.`, 'error', 'closeup-failed');
+  }
+
+  const ui = {
+    get: name => uiState[name] ?? {},
+    patch(name, values) { uiState[name] = { ...uiState[name], ...values }; schedulePaint({ poll: true }); return true; },
+    toggleNight(next) { uiState.nightMode = next ?? !uiState.nightMode; schedulePaint({ poll: true }); return true; },
+    powerSequence(on) {
+      win.clearInterval(sequenceTimer);
+      if (!on) {
+        const complete = uiState.sequenceStep >= 8;
+        uiState.sequenceStep = 0;
+        if (complete) for (const d of model.state.devices.filter(x => x.kind === 'power' && x.params.on < 0.5)) {
+          try { dispatch({ type: 'setParam', id: d.id, param: 'on', value: 1 }); } catch { /* Read-only page. */ }
+        }
+        schedulePaint({ poll: true });
+        return true;
+      }
+      uiState.sequenceStep = 0;
+      sequenceTimer = win.setInterval(() => {
+        uiState.sequenceStep = Math.min(8, uiState.sequenceStep + 1);
+        if (uiState.sequenceStep >= 8) win.clearInterval(sequenceTimer);
+        schedulePaint({ poll: true });
+      }, SEQUENCE_STEP_MS);
+      return true;
+    }
+  };
+
+  const actions = createActions({
+    session, audio, ui, notice: (message, severity) => post(message, severity), plugins: () => plugins,
+    openTool, openStudio: section => studio.open(section), pickFile: kind => studio.pickFile(kind), undoRedo, triggerDrum,
+    popOutRequested: () => popOutKey
+  });
+
+  const rackTools = {
+    writable: rackWritable,
+    exportFile: () => { downloadRackFile(model.state); post('Rack file downloaded.', 'info'); },
+    importFile: async file => {
+      const { migrated } = await model.importFile(file);
+      post(migrated ? 'Rack imported and migrated. The previous rack was kept as a backup.' : 'Rack imported. The previous rack was kept as a backup.', 'info');
+    },
+    reset: () => {
+      if (!win.confirm('Reset the rack to the default layout? The current rack is kept as a backup and Undo brings it back.')) return;
+      model.resetToDefault();
+      post('Rack reset to the default layout.', 'info');
+    },
+    backups: () => store.listBackups(),
+    downloadBackup: async slot => {
+      const backup = await store.readBackup(slot);
+      if (!backup) throw new Error('That backup is no longer available.');
+      downloadText(doc, backup.text, `daewaeb-rack-backup-${slot + 1}.txt`);
+    },
+    status: () => `${store.status.state}${rackWritable() ? '' : ' (read-only)'}`,
+    syncStats: () => ({ running: Boolean(sync?.running), ...(sync?.stats ?? { peers: 0, commands: 0 }) })
+  };
+
+  // ------------------------------------------------------------------ session ownership
+  async function claim() {
+    await session.perform(() => session.controller.claim(), { name: 'claim', exclusive: true });
+    await afterOwnership();
+  }
+
+  async function afterOwnership() {
+    if (!owner()) return;
+    if (!rackWritable() && !reloading) {
+      reloading = true;
+      try { await model.reload(); } catch (error) { post(error?.message ?? 'The rack could not be reloaded.', 'error', 'rack-reload'); } finally { reloading = false; }
+    }
+    if (win.navigator?.userActivation?.hasBeenActive) gesture();
+    paint({ poll: true });
+  }
+
+  // ------------------------------------------------------------------ boot sequence
+  const ready = (async () => {
+    await Promise.all([model.load(), preloadFronts().catch(() => {})]);
+    try {
+      const host = await import('./devices/plugin-controller.js');
+      plugins = new host.PluginController({
+        runtime: null, getState: () => model.state, dispatch: (command, meta) => dispatch(command, meta),
+        services: { confirm: async message => win.confirm(String(message)) }
+      });
+      plugins.on?.('status', () => schedulePaint({ poll: true }));
+    } catch {
+      plugins = null;
+      post('Plug-in hosting is not available in this build.', 'info', 'plugins-missing');
+    }
+    closeup = new CloseupManager({ root: mount, background: shell, session: sessionId });
+    studio = new StudioDialog({ root: mount, session, getStats: () => (owner() ? session.stats() : null), rack: rackTools });
+    view = new RackView(rackEl, {
+      getState: () => current ?? shown(),
+      dispatch,
+      renderFront: (device, ctx) => renderFront(device, { ...ctx, action: (name, payload) => { actions.run(device, name, payload); } }),
+      onAction: (device, name, value) => { actions.run(device, name, { value }); },
+      onOpen: device => openTool(device, { popOut: popOutKey }),
+      theme: { contrast: win.matchMedia?.('(prefers-contrast: more)').matches ? 'high' : 'normal', motion: 'auto' }
+    });
+    sync = new RackSyncHost({
+      session: sessionId, getState: () => current, isOwner: () => owner() && rackWritable(),
+      apply: command => {
+        if (isTransientCommand(command)) throw new Error('View commands stay on each page.');
+        return dispatch(command, { label: 'Remote edit' });
+      }
+    });
+    sync.start();
+    paint({ poll: true });
+    studio.render();
+    await session.start();
+    await afterOwnership();
+    paint({ poll: true });
+  })();
+
+  // ------------------------------------------------------------------ wiring
+  model.addEventListener('change', () => schedulePaint());
+  model.addEventListener('save-error', event => post(event.detail?.message ?? 'The rack could not be saved.', 'error', 'save-failed'));
+  session.addEventListener('change', () => { audio.checkOwnership(); schedulePaint({ poll: true }); afterOwnership().catch(() => {}); });
+  session.addEventListener('peers', () => schedulePaint({ poll: true }));
+  session.addEventListener('midi', () => studio?.render());
+  session.addEventListener('busy', () => schedulePaint());
+  session.addEventListener('notice', event => post(event.detail.message, event.detail.severity));
+  session.addEventListener('settled', event => {
+    if (event.detail.name === 'exportWav') exportInfo.state = event.detail.ok ? 'done' : 'error';
+  });
+  session.addEventListener('busy', () => { if (session.isPending('exportWav')) exportInfo.state = 'rendering'; });
+
+  undoButton.addEventListener('click', () => { undoRedo('undo'); });
+  redoButton.addEventListener('click', () => { undoRedo('redo'); });
+  studioButton.addEventListener('click', () => studio.open());
+  rackEl.addEventListener('focusin', event => { rackFocus = focusDomain(event.target, event.target.closest?.('.dwb-unit')?.dataset.side === 'rear'); });
+  doc.addEventListener('keydown', event => {
+    const key = event.key.toLowerCase();
+    if (event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.altKey || !['z', 'y'].includes(key)) return;
+    if (event.target?.closest?.('input, textarea, select, [contenteditable]') || doc.querySelector('dialog[open], .dwb-closeup')) return;
+    event.preventDefault();
+    undoRedo(key === 'y' || event.shiftKey ? 'redo' : 'undo');
+  });
+  const remember = event => { popOutKey = MODIFIERS.some(name => event[name]); };
+  doc.addEventListener('pointerdown', remember, true);
+  doc.addEventListener('keydown', remember, true);
+  doc.addEventListener('click', event => { popOutKey = MODIFIERS.some(name => event[name]); win.setTimeout(() => { popOutKey = false; }, 0); }, true);
+  for (const type of ['pointerdown', 'keydown', 'touchend']) doc.addEventListener(type, gesture, { capture: true, passive: true });
+
+  const startPolling = () => { win.clearInterval(timer); timer = win.setInterval(() => { paint({ poll: true }); }, POLL_MS); };
+  const onVisibility = () => {
+    if (doc.visibilityState === 'hidden') { win.clearInterval(timer); timer = 0; model.flush().catch(() => {}); } else { startPolling(); paint({ poll: true }); }
+  };
+  doc.addEventListener('visibilitychange', onVisibility);
+  if (doc.visibilityState !== 'hidden') startPolling();
+
+  win.addEventListener('beforeunload', event => {
+    if (session.hasUnsavedWork() || model.dirty) { event.preventDefault(); event.returnValue = ''; }
+  });
+  win.addEventListener('pagehide', () => {
+    destroyed = true;
+    win.clearInterval(timer);
+    win.clearInterval(sequenceTimer);
+    sync?.stop();
+    closeup?.destroy();
+    audio.dispose();
+    session.dispose();
+    model.close();
+  });
+  win.addEventListener('pageshow', event => { if (event.persisted) win.location.reload(); });
+
+  // ------------------------------------------------------------------ test API
+  const api = Object.freeze({
+    version: 1,
+    session: sessionId,
+    ready,
+    get state() { return model.state; },
+    get shown() { return current; },
+    get project() { return session.project; },
+    get owner() { return owner(); },
+    get writable() { return rackWritable(); },
+    get live() { return lastLive; },
+    get audio() { return { phase: audio.phase, context: audio.contextState, error: audio.error?.message ?? null, report: audio.report() }; },
+    get tray() { return tray.entries.map(({ code, severity, message }) => ({ code, severity, message })); },
+    get sync() { return rackTools.syncStats(); },
+    get undoDepth() { return { rack: model.undoDepth, project: session.controller.undoDepth }; },
+    get closeup() { return { open: Boolean(closeup?.isOpen), src: closeup?.iframe?.getAttribute('src') ?? null }; },
+    get studioOpen() { return Boolean(studio?.isOpen); },
+    stats: () => session.stats(),
+    /** Test seam: a project command as another tool page would send it (goes through the controller). */
+    editProject: (command, key = '') => session.edit(command, key),
+    actions: Object.freeze({
+      names: () => actions.names(),
+      collected: () => collectActionNames(),
+      run: (deviceId, name, payload) => {
+        const device = model.state.devices.find(d => d.id === deviceId);
+        return device ? actions.run(device, name, payload) : Promise.resolve(false);
+      }
+    }),
+    dispatch: (command, meta) => { try { return dispatch(command, meta); } catch (error) { return { ok: false, error: String(error?.message ?? error) }; } },
+    undo: () => undoRedo('undo'),
+    redo: () => undoRedo('redo'),
+    claim,
+    flush: () => model.flush(),
+    openStudio: section => studio.open(section),
+    openTool: (deviceId, popOut = false) => { const device = model.state.devices.find(d => d.id === deviceId); if (device) openTool(device, { popOut }); return Boolean(device); },
+    closeCloseup: () => closeup?.close()
+  });
+  win.__dawRack = api;
+  ready.catch(error => {
+    mount.replaceChildren(h('p', { class: 'dwb-fatal', role: 'alert', text: `The rack could not start: ${error?.message ?? error}. Reload the page; your saved rack and project are untouched.` }));
+  });
+  await ready.catch(() => {});
+  return api;
+}

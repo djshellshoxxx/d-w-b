@@ -5,6 +5,7 @@ import { encodePatternMidi } from './core/midi-export.js';
 import { renderTrackPreview } from './core/engine.js';
 import { bindWorkspaceLink, workspaceTarget } from './workspace-navigation.js';
 import { safeSession } from './core/session.js';
+import { MediaControlsView } from './media-controls.js';
 
 const kind = document.body.dataset.tool;
 const isPiano = kind === 'piano-roll';
@@ -27,14 +28,15 @@ let waveformKey = '';
 let waveformData = new Map();
 let mixerLayout = 'vertical';
 const pendingRanges = new Map();
-const textDrafts = new Set();
+const textDrafts = new Map();
 let pendingActions = 0;
 let unloadGuardActive = false;
 
 // A checkpoint is not durable until its transaction completes. Pending UI
 // commands, throttled sliders and uncommitted text also count as unsaved work.
 function needsUnloadWarning() {
-  return controller.mode === 'standalone' &&
+  // Connecting still owns unsaved local work until its checkpoint succeeds.
+  return ['standalone', 'connecting'].includes(controller.mode) &&
     (controller.dirty || pendingActions > 0 || pendingRanges.size > 0 || textDrafts.size > 0);
 }
 function warnBeforeUnload(event) {
@@ -67,10 +69,13 @@ function pianoMarkup() {
       <label class="field" for="piano-range">Visible keys<select id="piano-range"><option value="48">C3 to C5</option><option value="60">C4 to C6</option></select></label>
       <label class="field" for="note-duration">New note length<select id="note-duration"><option value="0.25">1/16 note</option><option value="0.5" selected>1/8 note</option><option value="1">1/4 note</option><option value="2">1/2 note</option><option value="4">Whole note</option></select></label>
       <label class="field note-velocity" for="note-velocity"><span>New note velocity <output id="velocity-value" class="control-readout mono">80%</output></span><input id="note-velocity" type="range" min="0.05" max="1" step="0.05" value="0.8"></label>
+      <div class="field piano-zoom" role="group" aria-label="Time zoom"><span>Zoom <output id="piano-zoom-value" class="control-readout mono">100%</output></span><div class="piano-zoom-keys"><button class="button" id="piano-zoom-out" aria-label="Zoom out">−</button><button class="button" id="piano-zoom-fit" aria-label="Fit pattern to screen">Fit</button><button class="button" id="piano-zoom-in" aria-label="Zoom in">+</button></div></div>
+      <div class="piano-edit-actions" role="group" aria-label="Pattern history"><button class="button" id="piano-undo" disabled>Undo</button><button class="button" id="piano-redo" disabled>Redo</button><button class="button" id="clear-notes">Clear notes</button></div>
     </div>
-    <p class="sr-only" id="grid-help">Use arrow keys to move between notes and steps. Press Space or Enter to add or remove a note. Use the keys at the left to audition notes.</p>
-    <div class="piano-monitor screen-housing"><div class="screen-header"><p id="pattern-meter">8 beats · 1/16 grid · meter 4/4</p><span class="mono" id="note-count"></span></div><div class="piano-scroll"><div class="piano-grid" id="piano-grid" role="grid" aria-label="Eight-beat piano roll" aria-describedby="grid-help"></div></div><div class="screen-footer"><span>NOTE MATRIX</span><span>TOUCH · MOUSE · KEYBOARD</span></div></div>
-    <div class="piano-footer"><span>Click to add or remove · arrow keys to navigate · Space to toggle</span><div class="piano-edit-actions" role="group" aria-label="Pattern history"><button class="button" id="piano-undo" disabled>Undo</button><button class="button" id="piano-redo" disabled>Redo</button><button class="button" id="clear-notes">Clear notes</button></div></div><p class="piano-save-state" id="piano-save-state" role="status">Local recovery not yet checked</p>
+    <p class="sr-only" id="grid-help">Use arrow keys to move between notes and steps. Press Space or Enter to add or remove a note. Press the context menu key, or long-press, for note actions. Use the keys at the left to audition notes.</p>
+    <div class="piano-monitor screen-housing"><div class="screen-header"><p id="pattern-meter">8 beats · 1/16 grid · meter 4/4</p><span class="mono" id="note-count"></span></div><div class="piano-scroll" id="piano-scroll"><div class="piano-grid" id="piano-grid" role="grid" aria-label="Eight-beat piano roll" aria-describedby="grid-help"></div></div><div class="screen-footer"><span>NOTE MATRIX</span><span>TOUCH · MOUSE · KEYBOARD</span></div></div>
+    <div class="piano-footer"><span>Click or tap to add or remove · long-press or right-click for note actions · pinch or Ctrl+wheel to zoom · arrow keys to navigate · Space to toggle</span></div><p class="piano-save-state" id="piano-save-state" role="status">Local recovery not yet checked</p>
+    <div class="piano-menu" id="piano-note-menu" role="menu" aria-label="Note actions" hidden></div>
   </section>`;
 }
 
@@ -100,10 +105,28 @@ app.innerHTML = `<div class="tool-shell">
   </section>
   <section class="panel telemetry-panel" aria-label="Audio system monitor"><div class="telemetry-engraving"><span>SYSTEM<br>MONITOR</span><small>ENGINE TELEMETRY</small></div><div class="screen-housing telemetry-housing"><dl class="tool-stats"><div class="tool-stat"><dt>Audio engine</dt><dd id="engine-state" class="mono">Idle</dd></div><div class="tool-stat"><dt>Active voices</dt><dd id="active-voices" class="mono">0</dd></div><div class="tool-stat"><dt>Sample rate</dt><dd id="sample-rate" class="mono">Not started</dd></div><div class="tool-stat"><dt>Project revision</dt><dd id="revision" class="mono">0</dd></div></dl></div></section>
   <div class="tool-notice" id="feedback" role="status" aria-live="polite">Opening your local workspace…</div>
-  <div class="tool-body">${isPiano ? pianoMarkup() : mixerMarkup()}<aside class="tool-sidebar">${soundControls()}<section class="panel"><h2>${isPiano ? 'A pattern of your own' : 'One mix, two views'}</h2><p>${isPiano ? 'Note length and velocity apply to newly placed notes. Click a piano key to audition it. This pattern is eight quarter-note beats long.' : 'Mute silences a track. Solo isolates selected tracks. The master fader controls their combined output. Meters report actual audio peaks.'}</p><p id="mode-description">Standalone mode owns its own audio and project. Connecting saves your local work before switching to the Bridge project.</p>${isPiano ? '<button class="button" id="starter-notes">Load starter notes</button>' : '<p>Audio-file channels and insert effects are planned. This prototype mixes its built-in synthesizer and drum sequence.</p>'}</section></aside></div>
+  ${isPiano ? '' : '<section class="panel media-controls" id="media-controls" hidden></section>'}
+  <div class="tool-body">${isPiano ? pianoMarkup() : mixerMarkup()}<aside class="tool-sidebar">${soundControls()}<section class="panel"><h2>${isPiano ? 'A pattern of your own' : 'One mix, two views'}</h2><p>${isPiano ? 'Note length and velocity apply to newly placed notes. Click a piano key to audition it. This pattern is eight quarter-note beats long.' : 'Mute silences a track. Solo isolates selected tracks. The master fader controls their combined output. Meters report actual audio peaks.'}</p><p id="mode-description">Standalone mode owns its own audio and project. Connecting saves your local work before switching to the Bridge project.</p>${isPiano ? '<button class="button" id="starter-notes">Load starter notes</button>' : '<p>Attach an imported mix in Bridge to control its stems here. Import WAVs in the separate Imported audio mixer. Insert effects for connected channels are planned.</p>'}</section></aside></div>
   </main><footer class="tool-footer"><span>Local audio · portable projects · optional Bridge connection</span><span>Session <span id="session-name" class="mono"></span></span></footer></div>`;
 
 window.name = workspaceTarget(kind, sessionId);
+const mediaView = isPiano ? null : new MediaControlsView($('media-controls'), {
+  read: () => ({
+    media: controller.mediaControls ?? null,
+    attached: controller.hasAttachedMix,
+    revision: controller.revision,
+    authority: controller.client,
+    epoch: controller.client?.epoch,
+    editable: controller.mode === 'connected',
+    reason: controller.mode === 'connecting' ? 'Connecting to Bridge. Stem controls will be available after the current mix arrives.' :
+      'Bridge disconnected. Reconnect to edit the attached stems.',
+  }),
+  dispatch: async command => {
+    flushRanges();
+    await commandChain;
+    await controller.dispatch(command);
+  },
+});
 for (const id of ['brand-link', 'bridge-link']) bindWorkspaceLink($(id), 'bridge', sessionId, message => feedback(message, true));
 bindWorkspaceLink($('other-tool-link'), isPiano ? 'mixer' : 'piano-roll', sessionId, message => feedback(message, true));
 $('session-name').textContent = sessionId;
@@ -124,10 +147,21 @@ async function run(action, success) {
   }
 }
 
-function enqueueAction(action, success) {
+// Bind queued edits to the authority that owned the visible control when
+// the edit was entered. Ordinary sequential edits within one authority
+// still compose without pinning their project revision.
+function editAuthority() {
+  return { mode: controller.mode, engine: controller.engine, client: controller.client, epoch: controller.client?.epoch };
+}
+function sameEditAuthority(a, b) {
+  return a.mode === b.mode && a.engine === b.engine && a.client === b.client && a.epoch === b.epoch;
+}
+function enqueueAction(action, success, authority = editAuthority()) {
   pendingActions++;
   syncUnloadGuard();
   commandChain = commandChain.then(async () => {
+    if (!['standalone', 'connected'].includes(authority.mode) || !sameEditAuthority(authority, editAuthority()))
+      throw new Error('Project ownership changed or is unavailable. Retry the edit in the current workspace.');
     await action();
     if (success) feedback(success);
   }).catch(error => { feedback(error?.message || 'This edit could not be applied.', true); syncProject(); })
@@ -135,8 +169,8 @@ function enqueueAction(action, success) {
   return commandChain;
 }
 
-function enqueue(commandOrFactory, success) {
-  return enqueueAction(() => controller.dispatch(typeof commandOrFactory === 'function' ? commandOrFactory() : commandOrFactory), success);
+function enqueue(commandOrFactory, success, authority = editAuthority()) {
+  return enqueueAction(() => controller.dispatch(typeof commandOrFactory === 'function' ? commandOrFactory() : commandOrFactory), success, authority);
 }
 
 function setInput(id, value) {
@@ -146,20 +180,95 @@ function setInput(id, value) {
   else input.value = value;
 }
 
-function queueRange(id, buildCommand) {
+function queueRange(id, buildCommand, readValue) {
   const input = $(id);
+  // A range change event can fire for each repeated keydown. Keep the
+  // gesture's authority until a new focus or explicit new adjustment begins.
+  let gestureAuthority = null;
+  let activePointer = null;
+  const clearPending = () => {
+    const pending = pendingRanges.get(id);
+    if (pending) clearTimeout(pending.timer);
+    pendingRanges.delete(id);
+  };
+  const restore = () => {
+    const value = readValue();
+    input.value = value;
+    updateRangeReadout(id, value);
+  };
+  const beginGesture = () => {
+    const live = editAuthority();
+    if (gestureAuthority && !sameEditAuthority(gestureAuthority, live)) {
+      clearPending();
+      restore();
+      syncUnloadGuard();
+    }
+    gestureAuthority = live;
+  };
+  const rejectStale = () => {
+    clearPending();
+    restore();
+    feedback('Project ownership changed or is unavailable. Retry the edit in the current workspace.', true);
+    syncUnloadGuard();
+  };
+  const valid = authority => ['standalone', 'connected'].includes(authority.mode) && sameEditAuthority(authority, editAuthority());
   const flush = () => {
     const pending = pendingRanges.get(id);
     if (!pending) return;
-    clearTimeout(pending.timer);
-    pendingRanges.delete(id);
-    enqueue(buildCommand(pending.value));
+    if (!valid(pending.authority)) { rejectStale(); return; }
+    clearPending();
+    enqueue(buildCommand(pending.value), undefined, pending.authority);
   };
+  const stalePointer = () => activePointer && !valid(activePointer.authority);
+  input.addEventListener('focus', () => {
+    if (stalePointer()) { rejectStale(); return; }
+    beginGesture();
+  });
+  input.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || event.isPrimary === false) return;
+    if (activePointer && activePointer.id !== event.pointerId) {
+      event.preventDefault();
+      return;
+    }
+    beginGesture();
+    activePointer = { id: event.pointerId, authority: gestureAuthority };
+  });
+  const endPointer = event => {
+    if (activePointer?.id === event.pointerId) activePointer = null;
+  };
+  // Window capture sees releases even when the pointer leaves the range.
+  window.addEventListener('pointerup', endPointer, true);
+  window.addEventListener('pointercancel', endPointer, true);
+  const keyAuthorities = new Map();
+  input.addEventListener('blur', () => keyAuthorities.clear());
+  input.addEventListener('keyup', event => keyAuthorities.delete(event.key));
+  input.addEventListener('keydown', event => {
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) return;
+    if (stalePointer()) { event.preventDefault(); rejectStale(); return; }
+    if (!event.repeat) {
+      beginGesture();
+      keyAuthorities.set(event.key, gestureAuthority);
+      return;
+    }
+    const origin = keyAuthorities.get(event.key);
+    if (!origin || !valid(origin)) {
+      // A later focus or different adjustment key must not renew this key.
+      event.preventDefault();
+      if (!gestureAuthority || !valid(gestureAuthority)) rejectStale();
+      else feedback('Project ownership changed or is unavailable. Retry the edit in the current workspace.', true);
+    }
+  });
   input.addEventListener('input', () => {
+    if (stalePointer()) { rejectStale(); return; }
+    const authority = gestureAuthority ??= editAuthority();
+    if (!valid(authority)) { rejectStale(); return; }
     const value = Number(input.value);
     const pending = pendingRanges.get(id);
-    if (pending) pending.value = value;
-    else pendingRanges.set(id, { value, timer: setTimeout(flush, 45), flush });
+    if (pending && sameEditAuthority(pending.authority, authority)) pending.value = value;
+    else {
+      clearPending();
+      pendingRanges.set(id, { value, authority, timer: setTimeout(flush, 45), flush });
+    }
     updateRangeReadout(id, value);
     syncUnloadGuard();
   });
@@ -185,15 +294,21 @@ function syncStatus() {
   const mode = controller.mode;
   $('connection-dot').className = `tool-state-dot ${mode}`;
   $('connection-state').textContent = { standalone: 'Standalone', connecting: 'Connecting…', connected: 'Bridge connected', disconnected: 'Bridge disconnected' }[mode] || mode;
-  $('connect').hidden = mode === 'connected';
-  $('connect').disabled = mode === 'connecting';
-  $('connect').textContent = mode === 'disconnected' ? 'Reconnect' : 'Connect to Bridge';
+  const connect = $('connect');
+  const connectHidden = mode === 'connected';
+  const connectDisabled = mode === 'connecting';
+  const connectLabel = mode === 'disconnected' ? 'Reconnect' : 'Connect to Bridge';
+  // Blur schedules syncProject during a native pointer gesture. Preserve the
+  // button's existing text node and attributes when its state is unchanged.
+  if (connect.hidden !== connectHidden) connect.hidden = connectHidden;
+  if (connect.disabled !== connectDisabled) connect.disabled = connectDisabled;
+  if (connect.textContent !== connectLabel) connect.textContent = connectLabel;
   $('detach').hidden = mode === 'standalone';
   const partial = controller.hasAttachedMix;
   $('detach').disabled = mode === 'connecting' || partial;
   $('save-project').disabled = mode === 'connecting' || partial;
   $('export-wav').disabled = exportingWav || mode === 'connecting' || partial;
-  $('loop').disabled = partial;
+  $('loop').disabled = mode === 'connecting' || mode === 'disconnected';
   if (isPiano) {
     $('piano-undo').disabled = mode !== 'standalone' || !controller.history.length;
     $('piano-redo').disabled = mode !== 'standalone' || !controller.future.length;
@@ -203,12 +318,13 @@ function syncStatus() {
   $('load-project').disabled = mode !== 'standalone';
   $('load-project').title = mode === 'standalone' ? '' : 'Load the connected project from the Bridge, or use standalone mode.';
   $('mode-description').textContent = partial
-    ? 'Audio is attached in Bridge. Save the complete bundle or export the mix WAV there. Detach the mix in Bridge to take a standalone copy.'
+    ? 'Audio follows the Bridge loop and transport. Save the complete bundle or export the complete mix once in Bridge. Detach the mix in Bridge to take a standalone copy.'
     : mode === 'connected'
     ? 'The Bridge owns audio, timing, and saving. Edits here update its project. Use standalone to take a stopped local copy with you.'
     : mode === 'disconnected'
       ? 'The Bridge stopped responding. Your last received project is kept here. Reconnect or use standalone to continue with a stopped local copy.'
       : 'Standalone mode owns its own audio and project. Connecting saves your local work before switching to the Bridge project.';
+  mediaView?.render();
 }
 
 function syncProject() {
@@ -279,7 +395,7 @@ function buildPianoGrid() {
     row.append(key);
     for (let step = 0; step < 32; step++) {
       const cell = document.createElement('button');
-      cell.className = `note-cell ${step % 4 === 0 ? 'beat-start' : ''}`;
+      cell.className = `note-cell ${step % 4 === 0 ? 'beat-start' : ''} ${Math.floor(step / 4) % 2 ? 'beat-alt' : ''}`;
       cell.dataset.pitch = String(pitch);
       cell.dataset.step = String(step);
       cell.tabIndex = pitch === 60 && step === 0 ? 0 : -1;
@@ -292,6 +408,16 @@ function buildPianoGrid() {
   }
   activeStep = -1;
   syncNotes();
+  centerPianoRows();
+}
+
+// Start with the middle of the visible range in view (the grid is taller than a phone screen).
+function centerPianoRows() {
+  const scroller = $('piano-scroll');
+  const row = $('piano-grid').querySelector(`[data-pitch="${pianoLow + 12}"]`)?.parentElement;
+  if (!scroller || !row) return;
+  const top = row.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+  scroller.scrollTop = Math.max(0, top - (scroller.clientHeight - row.offsetHeight) / 2);
 }
 
 function syncNotes() {
@@ -305,6 +431,7 @@ function syncNotes() {
     const sustain = !onset && notes.some(note => note.pitch === pitch && note.beat < beat && note.beat + note.duration > beat);
     cell.classList.toggle('note-on', Boolean(onset));
     cell.classList.toggle('sustain', sustain);
+    if (onset) cell.style.setProperty('--vel', String(onset.velocity));
     cell.setAttribute('aria-selected', String(Boolean(onset)));
     cell.setAttribute('aria-label', `${noteName(pitch)}, beat ${(beat + 1).toFixed(2)}, ${onset ? `${onset.duration} beat note, velocity ${Math.round(onset.velocity * 100)} percent` : sustain ? 'sustaining note' : 'empty'}`);
   }
@@ -322,6 +449,167 @@ function toggleNote(pitch, step) {
   });
 }
 
+// ---- piano roll touch layer: zoom (buttons, pinch, Ctrl+wheel), long-press / context menu for note actions
+const ZOOM_MAX_CELL = 160;
+let suppressClickUntil = 0;
+let pressTimer = 0;
+let menuCell = null;
+
+function keyColumnWidth() { return $('piano-grid').querySelector('.piano-key')?.getBoundingClientRect().width || 68; }
+function cellWidth() { return $('piano-grid').querySelector('.note-cell')?.getBoundingClientRect().width || 24; }
+function updateZoomReadout() {
+  const grid = $('piano-grid');
+  const base = parseFloat(getComputedStyle(grid).getPropertyValue('--cell-base')) || 24;
+  $('piano-zoom-value').textContent = grid.dataset.zoom === 'fit' ? 'FIT' : `${Math.round(cellWidth() / base * 100)}%`;
+}
+// Set the minimum column width (px). Anything at or below the width that exactly fits the screen becomes "fit".
+function setCellWidth(width, anchorX) {
+  const scroller = $('piano-scroll'), grid = $('piano-grid');
+  const keys = keyColumnWidth(), before = cellWidth();
+  const anchor = anchorX ?? (scroller.clientWidth + keys) / 2;
+  const cellsLeft = (scroller.scrollLeft + anchor - keys) / before;
+  const fit = Math.max(4, (scroller.clientWidth - keys) / 32);
+  if (width <= fit * 1.02) { grid.style.setProperty('--cell-w', '0px'); grid.dataset.zoom = 'fit'; }
+  else { grid.style.setProperty('--cell-w', `${Math.min(ZOOM_MAX_CELL, width).toFixed(1)}px`); grid.dataset.zoom = 'manual'; }
+  scroller.scrollLeft = Math.max(0, cellsLeft * cellWidth() + keys - anchor);
+  updateZoomReadout();
+}
+function bindPianoZoom() {
+  const scroller = $('piano-scroll');
+  $('piano-zoom-in').addEventListener('click', () => setCellWidth(cellWidth() * 1.25));
+  $('piano-zoom-out').addEventListener('click', () => setCellWidth(cellWidth() / 1.25));
+  $('piano-zoom-fit').addEventListener('click', () => setCellWidth(0));
+  scroller.addEventListener('wheel', event => {
+    if (!event.ctrlKey) return;
+    event.preventDefault();
+    setCellWidth(cellWidth() * Math.exp(-event.deltaY / 300), event.clientX - scroller.getBoundingClientRect().left);
+  }, { passive: false });
+  let pinch = null;
+  const spread = touches => Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY);
+  scroller.addEventListener('touchstart', event => {
+    if (event.touches.length !== 2) return;
+    event.preventDefault();
+    clearTimeout(pressTimer);
+    pinch = { spread: spread(event.touches) || 1, width: cellWidth() };
+    suppressClickUntil = Infinity;
+  }, { passive: false });
+  scroller.addEventListener('touchmove', event => {
+    if (!pinch || event.touches.length < 2) return;
+    event.preventDefault();
+    const mid = (event.touches[0].clientX + event.touches[1].clientX) / 2 - scroller.getBoundingClientRect().left;
+    setCellWidth(pinch.width * spread(event.touches) / pinch.spread, mid);
+  }, { passive: false });
+  const endPinch = event => {
+    if (!pinch || event.touches.length >= 2) return;
+    pinch = null;
+    suppressClickUntil = performance.now() + 450;
+  };
+  scroller.addEventListener('touchend', endPinch);
+  scroller.addEventListener('touchcancel', endPinch);
+  if (typeof ResizeObserver === 'function') new ResizeObserver(updateZoomReadout).observe(scroller);
+  updateZoomReadout();
+}
+
+function setNoteLength(pitch, step, duration) {
+  enqueue(() => {
+    const notes = controller.project.notes;
+    const existing = notes.find(note => note.pitch === pitch && note.beat === step / 4);
+    return { type: 'notes.set', notes: existing ? notes.map(note => note.id === existing.id ? { ...note, duration: Math.min(duration, 8 - note.beat) } : note) : notes };
+  }, 'Note length changed.');
+}
+const lengthNames = [[0.25, '1/16 note'], [0.5, '1/8 note'], [1, '1/4 note'], [2, '1/2 note'], [4, 'Whole note']];
+
+function closeNoteMenu(restoreFocus = true) {
+  const menu = $('piano-note-menu');
+  if (menu.hidden) return;
+  menu.hidden = true;
+  menu.replaceChildren();
+  const cell = menuCell;
+  menuCell = null;
+  if (restoreFocus && cell?.isConnected) cell.focus({ preventScroll: true });
+}
+function openNoteMenu(cell) {
+  const menu = $('piano-note-menu');
+  closeNoteMenu(false);
+  const pitch = Number(cell.dataset.pitch), step = Number(cell.dataset.step);
+  const note = controller.project?.notes.find(item => item.pitch === pitch && item.beat === step / 4);
+  const item = (label, act, extra = {}) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'button';
+    button.setAttribute('role', extra.checked === undefined ? 'menuitem' : 'menuitemradio');
+    if (extra.checked !== undefined) button.setAttribute('aria-checked', String(extra.checked));
+    button.dataset.act = act;
+    if (extra.duration) button.dataset.duration = String(extra.duration);
+    button.textContent = label;
+    return button;
+  };
+  const title = document.createElement('div');
+  title.className = 'piano-menu-title';
+  title.setAttribute('role', 'presentation');
+  title.textContent = `${noteName(pitch)} · beat ${(step / 4 + 1).toFixed(2)}`;
+  menu.setAttribute('aria-label', `Note actions, ${title.textContent}`);
+  menu.append(title, item('Audition', 'audition'), item(note ? 'Remove note' : 'Add note', 'toggle'));
+  if (note) for (const [duration, label] of lengthNames) menu.append(item(`Length ${label}`, 'length', { checked: note.duration === duration, duration }));
+  menuCell = cell;
+  menu.hidden = false;
+  const anchor = cell.getBoundingClientRect(), box = menu.getBoundingClientRect();
+  const left = Math.min(Math.max(8, anchor.left + anchor.width / 2 - box.width / 2), innerWidth - box.width - 8);
+  const top = anchor.bottom + box.height + 8 <= innerHeight ? anchor.bottom + 4 : Math.max(8, anchor.top - box.height - 4);
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+  menu.querySelector('button')?.focus({ preventScroll: true });
+}
+function bindNoteMenu() {
+  const grid = $('piano-grid'), menu = $('piano-note-menu');
+  let press = null;
+  const cancelPress = () => { clearTimeout(pressTimer); press = null; };
+  grid.addEventListener('pointerdown', event => {
+    suppressClickUntil = 0;
+    cancelPress();
+    const cell = event.target.closest?.('.note-cell');
+    if (!cell || event.pointerType === 'mouse' || !event.isPrimary) return;
+    press = { x: event.clientX, y: event.clientY };
+    pressTimer = setTimeout(() => {
+      press = null;
+      suppressClickUntil = performance.now() + 700;
+      navigator.vibrate?.(12);
+      openNoteMenu(cell);
+    }, 520);
+  });
+  grid.addEventListener('pointermove', event => { if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 10) cancelPress(); });
+  for (const type of ['pointerup', 'pointercancel']) grid.addEventListener(type, cancelPress);
+  grid.addEventListener('contextmenu', event => {
+    const cell = event.target.closest?.('.note-cell');
+    if (!cell) return;
+    event.preventDefault();
+    cancelPress();
+    suppressClickUntil = performance.now() + 700;
+    openNoteMenu(cell);
+  });
+  menu.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    const cell = menuCell;
+    if (!button || !cell) return;
+    const pitch = Number(cell.dataset.pitch), step = Number(cell.dataset.step);
+    closeNoteMenu(true);
+    if (button.dataset.act === 'audition') run(() => controller.preview(pitch));
+    else if (button.dataset.act === 'toggle') toggleNote(pitch, step);
+    else if (button.dataset.act === 'length') setNoteLength(pitch, step, Number(button.dataset.duration));
+  });
+  menu.addEventListener('keydown', event => {
+    const buttons = [...menu.querySelectorAll('button')];
+    const index = buttons.indexOf(document.activeElement);
+    const move = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: buttons.length - 1 }[event.key];
+    if (event.key === 'Escape') { event.preventDefault(); closeNoteMenu(true); }
+    else if (event.key === 'Tab') closeNoteMenu(false);
+    else if (move !== undefined) { event.preventDefault(); buttons[(move + buttons.length) % buttons.length]?.focus(); }
+  });
+  document.addEventListener('pointerdown', event => { if (!menu.hidden && !menu.contains(event.target)) closeNoteMenu(false); }, true);
+  $('piano-scroll').addEventListener('scroll', () => closeNoteMenu(false), { passive: true });
+  window.addEventListener('resize', () => closeNoteMenu(false));
+}
+
 function bindPiano() {
   buildPianoGrid();
   $('piano-range').addEventListener('change', event => { pianoLow = Number(event.target.value); buildPianoGrid(); });
@@ -331,10 +619,13 @@ function bindPiano() {
     if (audition) return run(() => controller.preview(Number(audition.dataset.audition)));
     const cell = event.target.closest('.note-cell');
     if (!cell) return;
+    if (performance.now() < suppressClickUntil) return;
     $('piano-grid').querySelector('.note-cell[tabindex="0"]')?.setAttribute('tabindex', '-1');
     cell.tabIndex = 0;
     toggleNote(Number(cell.dataset.pitch), Number(cell.dataset.step));
   });
+  bindPianoZoom();
+  bindNoteMenu();
   $('piano-grid').addEventListener('keydown', event => {
     const cell = event.target.closest('.note-cell');
     if (!cell) return;
@@ -430,11 +721,11 @@ async function renderWaveforms() {
 
 function bindMixer() {
   for (const id of ['keys', 'drums']) {
-    queueRange(`${id}-gain`, gain => ({ type: 'track.set', id, values: { gain } }));
-    queueRange(`${id}-pan`, pan => ({ type: 'track.set', id, values: { pan } }));
+    queueRange(`${id}-gain`, gain => ({ type: 'track.set', id, values: { gain } }), () => controller.project.tracks.find(track => track.id === id).gain);
+    queueRange(`${id}-pan`, pan => ({ type: 'track.set', id, values: { pan } }), () => controller.project.tracks.find(track => track.id === id).pan);
     for (const field of ['mute', 'solo']) $(`${id}-${field}`).addEventListener('click', () => enqueue(() => ({ type: 'track.set', id, values: { [field]: !controller.project.tracks.find(track => track.id === id)[field] } })));
   }
-  queueRange('master-gain', gain => ({ type: 'master.set', values: { gain } }));
+  queueRange('master-gain', gain => ({ type: 'master.set', values: { gain } }), () => controller.project.master.gain);
   $('layout-vertical').addEventListener('click', () => setMixerLayout('vertical'));
   $('layout-horizontal').addEventListener('click', () => setMixerLayout('horizontal'));
   setMixerLayout(mixerLayout);
@@ -477,21 +768,47 @@ function updateStats() {
 
 $('connect').addEventListener('click', () => run(async () => { flushRanges(); await commandChain; await controller.connect(sessionId); }));
 $('detach').addEventListener('click', () => run(async () => { flushRanges(); await commandChain; await controller.detach(); }, 'Working standalone with a stopped copy of the last project.'));
-$('project-name').addEventListener('change', event => enqueue({ type: 'project.rename', name: event.target.value }));
-$('bpm').addEventListener('change', event => enqueue({ type: 'transport.set', values: { bpm: Number(event.target.value) } }));
-for (const [id, current] of [['project-name', () => controller.project.name], ['bpm', () => String(controller.project.transport.bpm)]]) {
+for (const [id, current, command] of [
+  ['project-name', () => controller.project.name, value => ({ type: 'project.rename', name: value })],
+  ['bpm', () => String(controller.project.transport.bpm), value => ({ type: 'transport.set', values: { bpm: Number(value) } })],
+]) {
+  let focusedAuthority = null;
+  $(id).addEventListener('focus', () => { focusedAuthority = editAuthority(); });
   $(id).addEventListener('input', () => {
-    if ($(id).value === current()) textDrafts.delete(id);
-    else textDrafts.add(id);
+    const live = editAuthority();
+    const authority = focusedAuthority ?? live;
+    const draft = textDrafts.get(id);
+    // Keep the original authority for the lifetime of a draft, including
+    // further typing after the visible project has changed.
+    if (draft && !sameEditAuthority(draft, live)) { syncUnloadGuard(); return; }
+    if ($(id).value === current() && sameEditAuthority(authority, live)) textDrafts.delete(id);
+    else if (!draft) textDrafts.set(id, authority);
     syncUnloadGuard();
   });
-  // Existing change handlers enqueue the edit before this listener runs.
-  $(id).addEventListener('change', () => { textDrafts.delete(id); syncUnloadGuard(); });
+  $(id).addEventListener('change', event => {
+    const authority = textDrafts.get(id) ?? focusedAuthority ?? editAuthority();
+    const value = event.target.value;
+    textDrafts.delete(id);
+    if (!['standalone', 'connected'].includes(authority.mode) || !sameEditAuthority(authority, editAuthority())) {
+      event.target.value = current();
+      if (focusedAuthority) focusedAuthority = editAuthority();
+      feedback('Project ownership changed or is unavailable. Retry the edit in the current workspace.', true);
+      syncUnloadGuard();
+      return;
+    }
+    enqueue(command(value), undefined, authority);
+    syncUnloadGuard();
+  });
+  $(id).addEventListener('blur', () => {
+    focusedAuthority = null;
+    textDrafts.delete(id);
+    syncUnloadGuard();
+  });
 }
 for (const field of ['loop', 'metronome']) $(field).addEventListener('change', event => enqueue({ type: 'transport.set', values: { [field]: event.target.checked } }));
 for (const action of ['play', 'pause', 'stop', 'panic']) $(action).addEventListener('click', () => run(() => controller[action]()));
 $('waveform').addEventListener('change', event => enqueue({ type: 'instrument.set', values: { waveform: event.target.value } }));
-for (const field of ['attack', 'release', 'cutoff']) queueRange(field, value => ({ type: 'instrument.set', values: { [field]: value } }));
+for (const field of ['attack', 'release', 'cutoff']) queueRange(field, value => ({ type: 'instrument.set', values: { [field]: value } }), () => controller.project.instrument[field]);
 $('audition').addEventListener('click', () => run(() => controller.preview(60)));
 $('save-project').addEventListener('click', () => run(async () => { flushRanges(); await commandChain; await controller.save(); }, 'Project downloaded.'));
 $('load-project').addEventListener('click', () => $('project-file').click());
@@ -548,4 +865,4 @@ if (!initialized) {
 app.inert = false;
 app.removeAttribute('aria-busy');
 const statsTimer = initialized ? setInterval(updateStats, 100) : null;
-window.addEventListener('pagehide', () => { clearInterval(statsTimer); clearTimeout(waveformTimer); controller.close(); });
+window.addEventListener('pagehide', () => { clearInterval(statsTimer); clearTimeout(waveformTimer); mediaView?.close(); controller.close(); });

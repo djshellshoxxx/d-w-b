@@ -2,10 +2,14 @@ import { ProjectController } from './project-controller.js';
 import { validateProject } from './project.js';
 import { AudioEngine } from './engine.js';
 import { SessionClient, safeSession } from './session.js';
+import { isMediaControlCommand, validateMediaCommand, assertMediaRevision } from './media-controls.js';
 const emit = (target, type, detail) => target.dispatchEvent(new CustomEvent(type, { detail }));
 
 export class ToolController extends ProjectController {
   #mediaAttached = false;
+  #mediaControls = null;
+  #localAudioClosed = false;
+  #detachedAwaitingEdit = false;
   constructor(kind) {
     super(`tool:${kind}`);
     this.kind = kind;
@@ -34,8 +38,11 @@ export class ToolController extends ProjectController {
         this.standaloneProject = structuredClone(this.project);
       }
       closingEngine = true;
-      this.engine.stop();
-      await this.engine.close();
+      if (!this.#localAudioClosed) {
+        this.engine.stop();
+        await this.engine.close();
+        this.#localAudioClosed = true;
+      }
       if (this._closedTool) throw new Error('This tool has been closed.');
       const previousClient = this.client;
       this.client = null;
@@ -48,6 +55,7 @@ export class ToolController extends ProjectController {
         if (this.client !== client || this._closedTool) return;
         this.project = validateProject(event.detail.project);
         this.#mediaAttached = event.detail.mediaAttached !== false;
+        this.#mediaControls = client.mediaControls;
         this.revision = event.detail.revision;
         emit(this, 'change');
       });
@@ -80,26 +88,46 @@ export class ToolController extends ProjectController {
   async detach() {
     if (this.mode === 'standalone') return;
     if (this._closedTool || this._connection) throw new Error('Wait for the connection attempt to finish before detaching.');
+    if (!this.#localAudioClosed) throw new Error('Local audio cleanup did not complete. Reconnect after cleanup or reload the page before detaching.');
     this.assertCompleteProject();
     const snapshot = validateProject(this.project);
     const previousClient = this.client;
     this.client = null;
     previousClient?.close();
     this.engine = new AudioEngine();
+    this.#localAudioClosed = false;
     this.engine.addEventListener('midi', event => emit(this, 'midi', event.detail));
     this.engine.addEventListener('statechange', () => emit(this, 'status'));
     this.mode = 'standalone';
     this.project = snapshot;
+    // The last local checkpoint may belong to a different project. A detached
+    // copy is not saved merely because the pre-attachment checkpoint succeeded.
+    const saved = this.recoveryBaselineKnown ? this.snapshots.latest?.project : null;
+    this.#detachedAwaitingEdit = !saved || JSON.stringify(saved) !== JSON.stringify(snapshot);
+    if (this.#detachedAwaitingEdit) {
+      this.dirty = true;
+      this.saveStatus = 'Detached copy · unsaved changes';
+    }
     this.engine.setProject(snapshot);
     this.history = []; this.future = [];
-    this.report('Detached with a local copy. Playback is stopped. Previous standalone work remains in recovery.');
+    this.report(this.#detachedAwaitingEdit
+      ? 'Detached with an unsaved local copy. Playback is stopped. Previous standalone recovery is retained until you edit or checkpoint this copy. Download a portable backup before replacing saved work.'
+      : 'Detached with a local copy. Playback is stopped.');
     emit(this, 'change');
+  }
+  // Merely taking a stopped copy must not replace the pre-attach recovery
+  // when the tab is hidden. A real edit restores normal autosave behavior.
+  shouldAutosaveOnVisibility() { return !this.#detachedAwaitingEdit; }
+  queueSave() {
+    this.#detachedAwaitingEdit = false;
+    return super.queueSave();
   }
   assertWritable() {
     if (this._closedTool) throw new Error('This tool has been closed.');
     super.assertWritable();
   }
   get hasAttachedMix() { return this.#mediaAttached; }
+  get mediaControls() { return structuredClone(this.#mediaControls); }
 
   assertCompleteProject() {
     if (this.#mediaAttached || this.engine.hasMedia)
@@ -129,7 +157,18 @@ export class ToolController extends ProjectController {
   }
   async dispatch(command) {
     if (this._closedTool) throw new Error('This tool has been closed.');
-    if (this.mode === 'connected') return this.client.request('command', command);
+    if (this.mode === 'connected') {
+      if (isMediaControlCommand(command)) {
+        const checked = validateMediaCommand(command);
+        assertMediaRevision(checked.expectedRevision, this.revision);
+        if (this.#mediaControls === null)
+          throw new Error('Attached media controls are unavailable. Reload Bridge and reconnect to use a supporting host.');
+        // The command retains the gesture revision even if earlier queued
+        // requests update the envelope revision before this request sends.
+        return this.client.request('command', checked);
+      }
+      return this.client.request('command', command);
+    }
     if (this.mode !== 'standalone') throw new Error('Reconnect or detach to a local copy before editing.');
     return super.dispatch(command);
   }
@@ -157,7 +196,8 @@ export class ToolController extends ProjectController {
     this._closedTool = true;
     const client = this.client;
     this.client = null;
+    const cleanup = super.close();
     client?.close();
-    super.close();
+    return cleanup;
   }
 }

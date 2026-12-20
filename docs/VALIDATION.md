@@ -1,5 +1,36 @@
 # Release qualification
 
+## Physical audio acceptance kit — DW-012 / DW-024
+
+Run these tools outside the browser on an authorized test workstation with disposable synthetic audio. They never open a microphone, driver or network connection. Python 3.10+ is sufficient for the standard-library probe; use Python 3.11+ for the optional differential delay analyzer with NumPy 2.3.5 (local synthetic tests used Python 3.13.5). Keep device settings and recordings local unless explicitly sharing evidence.
+
+From the repository root:
+
+```sh
+python scripts/daw_hardware_probe.py self-test
+python scripts/daw_hardware_probe.py fixture-test
+python scripts/daw_hardware_probe.py generate hardware-fixtures
+python scripts/daw_hardware_probe.py inspect take.wav
+python scripts/daw_hardware_probe.py verify-fixture take.wav --offset-frames 0
+```
+
+The generated fixture is four seconds of 48 kHz PCM16, left 440 Hz and right 880 Hz at separate times, with quiet intervals and conservative peaks. Use the stereo fixture for channel checks. Import it into the DAW, export without processing, and inspect the output; if recording a physical loopback, route line outputs into suitable line inputs at low level and disable input monitoring/feedback paths. Do not connect powered speaker outputs directly to audio-interface inputs. Capture at 48 kHz stereo and align to the beginning of the reference fixture; pass the measured leading frame count as `--offset-frames`. Resampling and automatic alignment are not supported by the channel verifier. Its default isolation and quiet ratio thresholds are 20 dB; any full-scale sample within the four-second window fails. The final declared stereo PCM16 frame must also be present, even when the selected four-second fixture is complete; truncated declared capture tails fail. This payload check does not extend the signal measurements beyond the fixture window. This does not prove absence of analog clipping or quantify distortion. Do not mark a failed or unsupported test as passed. Generation never overwrites an existing output; if a concurrent collision leaves a partial generated set, choose a new empty directory.
+
+For differential latency, create an isolated Python environment and install NumPy using the platform's normal package manager, then run:
+
+```sh
+python -m pip install numpy==2.3.5
+python scripts/daw_loopback_delay.py self-test
+python scripts/daw_loopback_delay.py generate stimulus.wav
+python scripts/daw_loopback_delay.py measure capture.wav --start 0.5 --start 1.3 --start 2.1
+```
+
+Split the mono stimulus into a reference and a test path, then capture both simultaneously as one stereo PCM16 file. Channel 1 is reference; channel 2 is return. The example start times assume the reference begins exactly at capture time zero; adjust them for the actual captured reference and retain the complete signed search window. The analyzer measures relative integer-sample delay, rejects weak/ambiguous or rail-clipped matches, and reports median and peak-to-peak variation. Default search radius is 100 ms. Calibrate the reference and test paths independently before interpreting results as absolute DAW round-trip latency. Repeated markers do not establish sustained scheduling jitter or sub-sample accuracy.
+
+Fixture verification checks the worst 100 ms RMS window in each channel's expected quiet regions, excluding 100 ms around each tone's onset and end. This catches inter-tone noise and brief off-channel bursts that long-window averages can conceal. Active-tone continuity is also checked over overlapping 50 ms RMS windows (25 ms hop) within each interior 0.8 s tone: the minimum must be at least 32 PCM codes and half the overall active RMS (approximately -6 dB). This rejects substantial interior dropouts without imposing an absolute loudness target beyond the existing signal floor. The same windows must also retain at least 32 PCM codes and half the aggregate expected-frequency quadrature amplitude (`active_tone_continuity`; `minimum_active_50ms_tone_pcm` in the JSON report). This rejects substantial tone interruptions concealed by noise while preserving the RMS check. Both tests are fixture-specific; they do not establish absence of shorter dropouts, distortion, frequency drift, or physical hardware defects.
+
+For every hardware run record commit SHA, browser/OS versions, interface/driver, routing, sample rate, input/output settings, fixture and captured SHA-256, exact command, JSON result, permission/reconnect behavior and any limitation. Use the Recorder to capture, stop, save, reopen, and export a disposable take. Independently verify stereo/mono, expected sound, preserved audio, permission denial/regrant and device disconnect/reconnect where supported. Touch and screen-reader acceptance require separate physical/browser checks. The synthetic script self-tests are not physical acceptance evidence.
+
 ## December 2 browser DAW
 
 The combined app incorporated PR #56 and the Circuit Drift Labs styling on `8bb2962`. PR #56 merged at `f923bef` after independent local checks on the same tree as the GitHub merge.

@@ -4,6 +4,7 @@ Requires Playwright (see .github/workflows/qualification.yml) and its browser.
 Does not bypass managed browser policies or claim physical audio acceptance.
 """
 import argparse
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -16,7 +17,14 @@ import wave
 
 from playwright.sync_api import expect, sync_playwright
 
+from smoke_launch import launch_browser
 from workstation_checks import check_workstation_files
+from media_loop_checks import check_media_loop_engine
+from bridge_loop_checks import check_bridge_media_loop
+from bridge_stem_checks import check_bridge_stem_controls
+from bridge_transport_checks import check_bridge_urgent_transport
+from text_authority_probe import check_text_authority_probe
+from recovery_checks import check_recovery_regressions
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -38,6 +46,198 @@ def serve():
     return child, lines
 
 
+# --- The rack home page (/bridge/ and its alias /studio/) -------------------------------------------------------
+# The Bridge is a unit of the rack. Transport keys live on its faceplate; everything else the old Bridge page
+# offered (project name, files, checkpoints, recovery, mix, export, session, monitor, MIDI log) sits in the one
+# Studio dialog (dialog#studio) under the ids the old page used. The dialog is modal, so the rack is inert while
+# it is open, and its fields are refreshed only while it is open: open it before reading its ids, close it before
+# using the rack.
+BRIDGE_UNIT = '.dwb-unit[data-device="bridge"]'
+RACK_UNIT_COUNT = 16
+# A recovery-state / ownership expectation polls asynchronous IndexedDB and Web Locks writes; WebKit under load
+# needs far more than the 5 s Playwright default (observed failing at 5 s).
+SLOW = 15000
+
+
+def bridge_key(page, action):
+    """A key of the Bridge faceplate: play, pause, stop, loop, click, panic, ..."""
+    return page.locator(f'{BRIDGE_UNIT} .dwb-btn[data-action="{action}"]')
+
+
+def bridge_lamp(page, action):
+    """The lamp next to a transport key (`data-on` is 1 while lit): play = playing, pause, stop."""
+    return page.locator(f'{BRIDGE_UNIT} .dwb-cell:has(> .dwb-btn[data-action="{action}"]) > .dwb-led')
+
+
+def unit_open_key(page, device):
+    """The key that opens a unit's tool: its accessible name starts with "Open" (Open, Open mixer, ...)."""
+    return page.locator(f'.dwb-unit[data-device="{device}"]').get_by_role('button', name=re.compile(r'^Open( |$)'))
+
+
+def open_rack(page, origin, path='/bridge/', session=None, owner=True):
+    """Open the rack home page and wait until the app finished booting (rack loaded, ownership decided)."""
+    page.goto(origin + path + (f'?session={session}' if session else ''), wait_until='domcontentloaded')
+    page.evaluate('window.__dawRack.ready')
+    if owner:
+        expect(page.locator('#owner-badge')).to_have_text('Session owner', timeout=SLOW)
+
+
+def open_studio(page):
+    """Open the Studio dialog (idempotent) and wait until it is shown."""
+    dialog = page.locator('dialog#studio')
+    if not dialog.evaluate('(element) => element.open'):
+        page.locator('#studio-open').click()
+    expect(dialog).to_be_visible(timeout=SLOW)
+
+
+def close_studio(page):
+    """Close the Studio dialog (idempotent) so the rack can be used again."""
+    dialog = page.locator('dialog#studio')
+    if dialog.evaluate('(element) => element.open'):
+        page.locator('#studio-close').click()
+    expect(dialog).to_be_hidden()
+
+
+def expect_notice(page, text, timeout=SLOW):
+    """The status tray (the old page's #notice) tells the user `text`.
+
+    The tray strip shows only its most severe message, and a standing warning (a read-only viewer) outranks a
+    session notice, so look at the full list of standing messages. The tray itself must be on screen.
+    """
+    expect(page.locator('.dwb-tray')).to_be_visible(timeout=timeout)
+    expect(page.locator('.dwb-tray__list li').filter(has_text=re.compile(re.escape(text))).first).to_be_attached(timeout=timeout)
+
+
+
+def watch_problems(page):
+    """Collect everything that must not happen while a page boots: uncaught errors, console errors, failed or
+    erroring script/style/data requests. Returns the live list."""
+    problems = []
+
+    def on_console(message):
+        if message.type == 'error':
+            problems.append(f'console error: {message.text}')
+
+    def on_failed(request):
+        if request.resource_type not in ('script', 'stylesheet', 'fetch', 'xhr'):
+            return
+        try:
+            if request.frame.is_detached:  # a close-up frame removed while still loading is not a failure
+                return
+        except Exception:  # noqa: BLE001 - the frame is already gone
+            return
+        problems.append(f'request failed: {request.url} ({request.failure})')
+
+    def on_response(response):
+        if response.status >= 400:
+            problems.append(f'HTTP {response.status}: {response.url}')
+
+    page.on('pageerror', lambda error: problems.append(f'uncaught: {error}'))
+    page.on('console', on_console)
+    page.on('requestfailed', on_failed)
+    page.on('response', on_response)
+    return problems
+
+
+def check_rack_home(browser, origin):
+    """The rack is the home page: /bridge/ and its /studio/ alias boot the same 16-unit chassis without errors,
+    the Studio dialog opens and closes, tempo and transport reach the real project and engine, and a close-up
+    opens a tool page as an embedded iframe (?embed=1)."""
+    for path in ('/bridge/', '/studio/'):
+        context = browser.new_context()
+        try:
+            page = context.new_page()
+            problems = watch_problems(page)
+            session = 'rack-home-' + path.strip('/')
+            open_rack(page, origin, path, session=session)
+            expect(page.locator('.dwb-unit')).to_have_count(RACK_UNIT_COUNT, timeout=SLOW)
+            assert page.evaluate('window.__dawRack.state.devices.length') == RACK_UNIT_COUNT
+            assert page.evaluate('window.__dawRack.owner') is True and page.evaluate('window.__dawRack.writable') is True
+
+            # Studio dialog: opens from the bar (keyboard, so focus is deterministic in every engine), shows the
+            # session facts, closes on Escape and gives focus back; the Bridge Chkpt key opens it too.
+            studio = page.locator('dialog#studio')
+            expect(studio).to_be_hidden()
+            studio_open = page.locator('#studio-open')
+            studio_open.focus()
+            studio_open.press('Enter')
+            expect(studio).to_be_visible(timeout=SLOW)
+            assert page.evaluate('window.__dawRack.studioOpen') is True
+            expect(page.locator('#owner-label')).to_have_text('Session owner', timeout=SLOW)
+            expect(page.locator('#session-id')).to_have_text(session)
+            page.keyboard.press('Escape')
+            expect(studio).to_be_hidden()
+            assert page.evaluate('window.__dawRack.studioOpen') is False
+            expect(studio_open).to_be_focused()
+            bridge_key(page, 'checkpoints').click()
+            expect(studio).to_be_visible(timeout=SLOW)
+            expect(page.locator('#latest-time')).to_be_visible()
+            page.locator('#studio-close').click()
+            expect(studio).to_be_hidden()
+
+            # Tempo is a knob on the Bridge; one arrow-key step is 2 bpm and lands in the real project.
+            tempo = page.locator(f'{BRIDGE_UNIT} [role="slider"][data-param="tempo"]')
+            before = page.evaluate('window.__dawRack.project.transport.bpm')
+            tempo.focus()
+            tempo.press('ArrowUp')
+            expect(tempo).to_have_attribute('aria-valuenow', str(before + 2), timeout=SLOW)
+            assert page.evaluate('window.__dawRack.project.transport.bpm') == before + 2
+
+            if path == '/bridge/':
+                # Transport keys drive the real engine; the lamps report what the engine really does.
+                bridge_key(page, 'play').click()
+                expect(bridge_lamp(page, 'play')).to_have_attribute('data-on', '1', timeout=SLOW)
+                assert page.evaluate('window.__dawRack.stats().playing') is True
+                bridge_key(page, 'stop').click()
+                expect(bridge_lamp(page, 'play')).to_have_attribute('data-on', '0', timeout=SLOW)
+                expect(bridge_lamp(page, 'stop')).to_have_attribute('data-on', '1', timeout=SLOW)
+                assert page.evaluate('window.__dawRack.stats().playing') is False
+
+            # Close-up: the Mixer unit opens the tool page inside the rack as an embedded iframe.
+            closeup = page.locator('.dwb-closeup')
+            expect(closeup).to_have_count(0)
+            unit_open_key(page, 'mixer').click()
+            expect(closeup).to_be_visible(timeout=SLOW)
+            frame_element = closeup.locator('iframe')
+            expect(frame_element).to_have_attribute('src', re.compile(r'^/mixer/\?(?=.*\bembed=1\b)(?=.*\bsession=' + session + r'\b)'))
+            opened = page.evaluate('window.__dawRack.closeup')
+            assert opened['open'] is True and 'embed=1' in opened['src'], opened
+            # The loading state clears when the frame's load event (all module scripts included) has fired.
+            expect(closeup.locator('.dwb-closeup__state')).to_be_hidden(timeout=SLOW)
+            embedded = page.frame_locator('.dwb-closeup iframe')
+            expect(embedded.locator('html.dwb-embed')).to_have_count(1, timeout=SLOW)
+            expect(embedded.locator('#mixer-workspace')).to_be_visible(timeout=SLOW)
+            # The embedded tool finished its own startup (local recovery read) when its project name is filled.
+            expect(embedded.locator('#project-name')).not_to_have_value('', timeout=SLOW)
+            closeup.get_by_role('button', name=re.compile(r'^Close')).click()
+            expect(closeup).to_have_count(0)
+            assert page.evaluate('window.__dawRack.closeup') == {'open': False, 'src': None}
+            unit_open_key(page, 'mixer').click()
+            expect(closeup).to_be_visible(timeout=SLOW)
+            expect(closeup.locator('.dwb-closeup__state')).to_be_hidden(timeout=SLOW)
+            expect(page.frame_locator('.dwb-closeup iframe').locator('html.dwb-embed')).to_have_count(1, timeout=SLOW)
+            expect(page.frame_locator('.dwb-closeup iframe').locator('#project-name')).not_to_have_value('', timeout=SLOW)
+            page.keyboard.press('Escape')
+            expect(closeup).to_have_count(0, timeout=SLOW)
+
+            expect(page.locator('#owner-badge')).to_have_text('Session owner')
+            assert not problems, problems
+            print(f'Rack home {path}: {RACK_UNIT_COUNT} units, no console errors, Studio dialog, tempo, transport, embedded close-up: passed', flush=True)
+        finally:
+            context.close()
+
+
+def check_rack_signal_routing(browser, origin):
+    """Reuse the existing native Rack cable proof in the mandatory matrix."""
+    spec = importlib.util.spec_from_file_location('rack_signal_qa', ROOT / 'scripts/rack-app-qa.py')
+    qa = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(qa)
+    report = qa.Report()
+    qa.scenario_cable(browser, origin, report)
+    assert report.count('FAIL') == 0 and report.count('SKIP') == 0, report.rows
+    assert report.count('PASS') == 6, report.rows
+    print('Rack native routing: patched sound, cable-cut/audition silence and Undo restoration passed', flush=True)
+
 
 def check_attachment(browser, origin):
     """Native Web Locks, BroadcastChannel and IndexedDB in two actual pages."""
@@ -45,8 +245,11 @@ def check_attachment(browser, origin):
     try:
         bridge = context.new_page()
         mixer = context.new_page()
-        bridge.goto(origin + '/bridge/?session=qualification', wait_until='domcontentloaded')
-        expect(bridge.locator('#owner-label')).to_have_text('Session owner', timeout=15000)
+        open_rack(bridge, origin, session='qualification')
+        open_studio(bridge)
+        expect(bridge.locator('#owner-label')).to_have_text('Session owner', timeout=SLOW)
+        # The dialog fills its fields on the next rack paint when its first render found the name field focused.
+        expect(bridge.locator('#project-name')).not_to_have_value('', timeout=SLOW)
         bridge_name = bridge.locator('#project-name').input_value()
         mixer.goto(origin + '/mixer/?session=qualification', wait_until='domcontentloaded')
         expect(mixer.locator('#connection-state')).to_have_text('Standalone', timeout=15000)
@@ -59,7 +262,7 @@ def check_attachment(browser, origin):
         expect(mixer.locator('#project-name')).to_have_value(bridge_name)
         mixer.locator('#project-name').fill('Connected fixture')
         mixer.locator('#project-name').press('Tab')
-        expect(bridge.locator('#project-name')).to_have_value('Connected fixture')
+        expect(bridge.locator('#project-name')).to_have_value('Connected fixture', timeout=SLOW)
         bridge.close()
         expect(mixer.locator('#connection-state')).to_have_text('Bridge disconnected', timeout=25000)
         expect(mixer.locator('#project-name')).to_have_value('Connected fixture')
@@ -687,10 +890,10 @@ def check_audio_editor(browser, origin):
         page = context.new_page()
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))
-        page.goto(origin + '/bridge/', wait_until='domcontentloaded')
-        editor_link = page.get_by_role('link', name='Open Audio editor in a new tab')
+        open_rack(page, origin)
+        # A modifier-click on a unit's Open key pops the standalone tool out into its named session window.
         with page.expect_popup() as opened:
-            editor_link.click()
+            unit_open_key(page, 'editor').click(modifiers=['Shift'])
         page = opened.value
         page.on('pageerror', lambda error: errors.append(str(error)))
         expect(page.locator('#editor-file')).to_be_visible()
@@ -2102,8 +2305,9 @@ def check_bridge_portable_bundle(browser, origin):
         errors = []
         page = context.new_page()
         page.on('pageerror', lambda error: errors.append(str(error)))
-        page.goto(origin + '/bridge/?session=portable-bundle', wait_until='domcontentloaded')
-        expect(page.locator('#owner-label')).to_have_text('Session owner', timeout=15000)
+        open_rack(page, origin, session='portable-bundle')
+        open_studio(page)
+        expect(page.locator('#owner-label')).to_have_text('Session owner', timeout=SLOW)
         page.locator('#project-name').fill('Portable bundle fixture')
         page.locator('#project-name').press('Tab')
         with page.expect_download() as saved:
@@ -2116,7 +2320,7 @@ def check_bridge_portable_bundle(browser, origin):
         page.locator('#project-name').press('Tab')
         page.locator('#bundle-file').set_input_files({
             'name':'backup.daewaeb-bridge', 'mimeType':'application/octet-stream', 'buffer':original})
-        expect(page.locator('#notice')).to_contain_text('Project-only bundle loaded.')
+        expect_notice(page, 'Project-only bundle loaded.')
         expect(page.locator('#project-name')).to_have_value('Portable bundle fixture')
         with page.expect_download() as reopened:
             page.locator('#save-bundle').click()
@@ -2131,13 +2335,16 @@ def check_bridge_portable_bundle(browser, origin):
         for invalid, message in [(media, 'contains audio media'), (original[:-1], 'Invalid Bridge bundle')]:
             page.locator('#bundle-file').set_input_files({
                 'name':'unsupported.daewaeb-bridge', 'mimeType':'application/octet-stream', 'buffer':invalid})
-            expect(page.locator('#notice')).to_contain_text(message)
+            expect_notice(page, message)
             expect(page.locator('#project-name')).to_have_value('Portable bundle fixture')
         with page.expect_download() as preserved:
             page.locator('#save-bundle').click()
         assert preserved.value.path().read_bytes() == original
-        page.locator('#undo').click()
-        expect(page.locator('#project-name')).to_have_value('Later project edit')
+        # Undo is the rack bar's one affordance; the modal dialog keeps the rack inert, so close it first.
+        close_studio(page)
+        page.locator('#rack-undo').click()
+        open_studio(page)
+        expect(page.locator('#project-name')).to_have_value('Later project edit', timeout=SLOW)
         assert not errors, errors
         print('Bridge project-only bundle UI: exact portable roundtrip, media/corruption rejection, preserved undo: passed', flush=True)
         page.locator('#checkpoint').click()
@@ -2147,24 +2354,41 @@ def check_bridge_portable_bundle(browser, origin):
         expect(page.locator('#migrate-recovery')).to_be_enabled()
         page.once('dialog', lambda dialog: dialog.accept())
         page.locator('#migrate-recovery').click()
-        expect(page.locator('#notice')).to_contain_text('Recovery migrated.')
+        expect_notice(page, 'Recovery migrated.')
         expect(page.locator('#migrate-recovery')).to_be_hidden()
         expect(page.locator('#project-name')).to_have_value('Later project edit')
-        expect(page.locator('#latest-time')).to_contain_text('time unavailable')
+        expect(page.locator('#latest-time')).to_contain_text('time unavailable', timeout=SLOW)
         assert not errors, errors
         print('Bridge migration UI: cancel, confirm and combined authority indicator: passed', flush=True)
 
-        page.locator('#loop').click()
-        expect(page.locator('#attach-mix')).to_be_enabled()
+        # Loop is a toggle key on the Bridge faceplate (aria-pressed); a mix can only attach with loop off.
+        close_studio(page)
+        expect(bridge_key(page, 'loop')).to_have_attribute('aria-pressed', 'true')
+        bridge_key(page, 'loop').click()
+        expect(bridge_key(page, 'loop')).to_have_attribute('aria-pressed', 'false')
+        open_studio(page)
+        expect(page.locator('#attach-mix')).to_be_enabled(timeout=SLOW)
         mix = bytes(page.evaluate("""async () => {
             const {bridgeMediaFixture} = await import('/tests/bridge-media-fixture.js');
             return Array.from(new Uint8Array(await bridgeMediaFixture()));
         }"""))
         page.locator('#mix-file').set_input_files({
             'name':'Imported.daewaeb-mix', 'mimeType':'application/octet-stream','buffer':mix})
-        expect(page.locator('#notice')).to_contain_text('Mix attached.')
-        expect(page.locator('#save')).to_be_disabled()
-        expect(page.locator('#loop')).to_be_disabled()
+        expect_notice(page, 'Mix attached.')
+        expect(page.locator('#save')).to_be_disabled(timeout=SLOW)
+        close_studio(page)
+        # The cumulative media-loop implementation supports native-speed looping
+        # with attached media. Prove that the real Rack key reaches that contract,
+        # then restore the original state for the byte-exact bundle checks below.
+        loop_key = bridge_key(page, 'loop')
+        expect(loop_key).not_to_have_attribute('aria-disabled', 'true', timeout=SLOW)
+        loop_key.click()
+        expect(loop_key).to_have_attribute('aria-pressed', 'true')
+        assert page.evaluate('window.__dawRack.project.transport.loop') is True
+        loop_key.click()
+        expect(loop_key).to_have_attribute('aria-pressed', 'false')
+        assert page.evaluate('window.__dawRack.project.transport.loop') is False
+        open_studio(page)
         peer = context.new_page()
         peer.goto(origin + '/mixer/?session=portable-bundle', wait_until='domcontentloaded')
         expect(peer.locator('#connection-state')).to_have_text('Standalone')
@@ -2201,23 +2425,25 @@ def check_bridge_portable_bundle(browser, origin):
                 return result;
             };
         }""")
-        page.locator('#play').click()
+        # Transport lives on the Bridge faceplate; the modal Studio dialog would keep the rack inert.
+        close_studio(page)
+        bridge_key(page, 'play').click()
         try:
-            expect(page.locator('#play')).to_have_attribute('aria-pressed','true')
+            expect(bridge_lamp(page, 'play')).to_have_attribute('data-on', '1', timeout=SLOW)
         except AssertionError:
             diagnostics = page.evaluate("""() => ({
                 visibility:document.visibilityState, focused:document.hasFocus(),
-                fields:Object.fromEntries(['notice','owner-label','transport-state','engine-state',
-                    'sample-rate','active-voices','scheduled-events','late-ticks'].map(id =>
-                        [id,document.getElementById(id)?.textContent])),
-                play:{pressed:document.getElementById('play').getAttribute('aria-pressed'),
-                    disabled:document.getElementById('play').disabled},
+                tray:window.__dawRack.tray, badge:document.getElementById('owner-badge')?.textContent,
+                audio:window.__dawRack.audio, rackStats:window.__dawRack.stats(),
+                lamps:Object.fromEntries(['play','pause','stop'].map(action => [action,
+                    document.querySelector('.dwb-unit[data-device="bridge"] .dwb-cell:has(> .dwb-btn[data-action="' + action + '"]) > .dwb-led')?.dataset.on])),
                 stats:window.bridgePlaybackEngine?.getStats(),
                 events:window.bridgePlaybackEvents ?? []
             })""")
             print('Bridge native playback failure diagnostics: ' + json.dumps(diagnostics), flush=True)
             raise
-        page.locator('#stop').click()
+        bridge_key(page, 'stop').click()
+        open_studio(page)
         with page.expect_download() as backup:
             page.locator('#save-bundle').click()
         attached = backup.value.path().read_bytes()
@@ -2230,9 +2456,12 @@ def check_bridge_portable_bundle(browser, origin):
         assert current_wav.value.path().read_bytes() == bundle_wav.value.path().read_bytes()
 
         page.reload(wait_until='domcontentloaded')
-        expect(page.locator('#owner-label')).to_have_text('Session owner')
-        expect(page.locator('#detach-mix')).to_be_enabled()
-        expect(page.locator('#play')).to_have_attribute('aria-pressed','false')
+        page.evaluate('window.__dawRack.ready')
+        expect(page.locator('#owner-badge')).to_have_text('Session owner', timeout=SLOW)
+        open_studio(page)
+        expect(page.locator('#owner-label')).to_have_text('Session owner', timeout=SLOW)
+        expect(page.locator('#detach-mix')).to_be_enabled(timeout=SLOW)
+        expect(bridge_lamp(page, 'play')).to_have_attribute('data-on', '0')
         with page.expect_download() as recovered:
             page.locator('#save-bundle').click()
         assert recovered.value.path().read_bytes() == attached
@@ -2247,17 +2476,19 @@ def check_bridge_portable_bundle(browser, origin):
         peer.locator('#connect').click()
         expect(peer.locator('#connection-state')).to_have_text('Bridge connected')
         page.locator('#detach-mix').click()
-        expect(page.locator('#notice')).to_contain_text('Mix detached.')
+        expect_notice(page, 'Mix detached.')
         expect(peer.locator('#detach')).to_be_enabled()
-        page.locator('#undo').click()
+        close_studio(page)
+        page.locator('#rack-undo').click()
         expect(peer.locator('#detach')).to_be_disabled()
-        page.locator('#redo').click()
+        page.locator('#rack-redo').click()
         expect(peer.locator('#detach')).to_be_enabled()
         peer.locator('#detach').click()
         expect(peer.locator('#connection-state')).to_have_text('Standalone')
+        open_studio(page)
         page.locator('#bundle-file').set_input_files({
             'name':'Saved.daewaeb-bridge', 'mimeType':'application/octet-stream','buffer':attached})
-        expect(page.locator('#notice')).to_contain_text('Media bundle loaded.')
+        expect_notice(page, 'Media bundle loaded.')
         with page.expect_download() as reopened:
             page.locator('#save-bundle').click()
         assert reopened.value.path().read_bytes() == attached
@@ -2555,9 +2786,12 @@ def check_bridge_recovery_rescue(browser, origin):
                 return {token,latest:Array.from(new Uint8Array(latest)),previous:Array.from(new Uint8Array(previous))};
             } finally { await store.close(); }
         }""")
-        page.goto(origin + '/bridge/?session=rescue-media', wait_until='domcontentloaded')
-        expect(page.locator('#notice')).to_contain_text('contains audio media', timeout=15000)
-        expect(page.locator('#owner-label')).to_have_text('Session unavailable')
+        # Recovery holds audio media, so this page cannot take ownership: it boots as a read-only viewer.
+        open_rack(page, origin, session='rescue-media', owner=False)
+        expect(page.locator('#owner-badge')).to_have_text('Viewer (read-only)', timeout=SLOW)
+        expect_notice(page, 'contains audio media')
+        open_studio(page)
+        expect(page.locator('#owner-label')).to_have_text('Session unavailable', timeout=SLOW)
         expect(page.locator('#save-bundle')).to_be_disabled()
         for which in ['latest','previous']:
             with page.expect_download() as downloaded:
@@ -2609,12 +2843,12 @@ def check_bridge_recovery_rescue(browser, origin):
             assert 0.060 < sample(second,0) < 0.065, sample(second,0)
             assert abs(sample(second,1)) < 0.001, sample(second,1)
         assert max(abs(sample(2.05 + n / 44100,1)) for n in range(4000)) > 0.01
-        expect(page.locator('#notice')).to_contain_text('Current project and recovery are unchanged')
+        expect_notice(page, 'Current project and recovery are unchanged')
         expect(page.locator('#owner-label')).to_have_text('Session unavailable')
         expect(page.locator('#save-bundle')).to_be_disabled()
         page.locator('#render-bundle-file').set_input_files({
             'name':'invalid.daewaeb-bridge','mimeType':'application/octet-stream','buffer':bundle[:-1]})
-        expect(page.locator('#notice')).to_contain_text('Invalid Bridge bundle')
+        expect_notice(page, 'Invalid Bridge bundle')
         print('Bridge bundle offline render: real mixed WAV, resampling, gains, pan, solo/mute, full duration, no adoption: passed', flush=True)
         assert page.evaluate("""async token => {
             const {BridgeCombinedStore} = await import('/src/core/bridge-combined-store.js');
@@ -2631,7 +2865,7 @@ def check_bridge_recovery_rescue(browser, origin):
         })""")
         try:
             page.locator('#claim').click()
-            expect(page.locator('#notice')).to_contain_text('Another Bridge controls')
+            expect_notice(page, 'Another Bridge controls')
             expect(page.locator('#rescue-latest')).to_be_hidden()
             expect(page.locator('#rescue-previous')).to_be_hidden()
         finally:
@@ -2651,16 +2885,21 @@ def run(browser_name):
             raise RuntimeError(f'Server did not announce its listening port: {line!r}')
         origin = f'http://127.0.0.1:{match.group(1)}'
         with sync_playwright() as playwright:
-            browser = getattr(playwright, browser_name).launch()
+            browser = launch_browser(playwright, browser_name)
             context = browser.new_context()
             try:
                 errors = []
                 page = context.new_page()
                 page.on('pageerror', lambda error: errors.append(str(error)))
-                page.goto(origin + '/bridge/', wait_until='domcontentloaded')
-                expect(page.locator('#owner-label')).to_have_text('Session owner', timeout=15000)
-                expect(page.locator('#module-piano-roll')).to_be_visible()
+                open_rack(page, origin)
+                open_studio(page)
+                expect(page.locator('#owner-label')).to_have_text('Session owner', timeout=SLOW)
+                close_studio(page)
+                # The piano roll module of the old page is the sequencer unit of the rack.
+                expect(page.locator('.dwb-unit[data-kind="sequencer"]')).to_be_visible()
                 print('Bridge owner and rack: passed', flush=True)
+                check_rack_home(browser, origin)
+                check_rack_signal_routing(browser, origin)
                 for route, selector in [('mixer', '#mixer-workspace'), ('piano-roll', '#piano-grid')]:
                     page.goto(origin + '/' + route + '/', wait_until='domcontentloaded')
                     expect(page.locator('#connection-state')).to_have_text('Standalone', timeout=15000)
@@ -2971,6 +3210,11 @@ def run(browser_name):
                 check_standalone_effects(browser, origin)
                 check_workstation_files(browser, origin)
                 check_live_media_engine(browser, origin)
+                check_media_loop_engine(browser, origin)
+                check_bridge_media_loop(browser, origin)
+                check_bridge_stem_controls(browser, origin)
+                check_bridge_urgent_transport(browser, origin)
+                check_text_authority_probe(browser, origin)
                 check_attachment(browser, origin)
                 check_piano_export(browser, origin)
                 check_tool_startup_gate(browser, origin)
@@ -2986,6 +3230,7 @@ def run(browser_name):
                 check_editor_recovery(browser, origin)
                 check_editor_effects(browser, origin)
                 check_recorder(browser, origin)
+                check_recovery_regressions(browser, origin)
                 check_recorder_preview_interruption(browser, origin)
                 check_arranger(browser, origin)
                 check_arranger_preview_interruption(browser, origin)

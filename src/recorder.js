@@ -8,11 +8,30 @@ let active=null,last=null,dirty=false,preview=null,previewSource=null,previewGen
 const recovery=new RecorderRecoveryStore();
 const drafts=new RecorderDraftStore();
 let draftAvailable=false,draftToken=null,draftTake=null;
-const draftStatus=text=>$('draft-status').textContent=text;
+const draftStatus=(text,t)=>{$('draft-status').textContent=text;$('draft-status').dataset.tone=t||'';};
 let restoring=true,saving=false,knownBaseline=false,recoveryToken=null;
-const recoveryStatus=text=>$('recovery').textContent=text;
-const state=text=>$('state').textContent=text;
-const feedback=text=>$('feedback').textContent=text;
+const tone=(el,t)=>{el.dataset.tone=t||'';};
+const recoveryStatus=(text,t)=>{$('recovery').textContent=text;tone($('recovery'),t);};
+// Panel-lamp phase for the stylesheet only (REC lamp / key latch); the status text stays the source of truth.
+const deck=document.querySelector('.rec-deck');
+const PHASES=[[/^Recording$/,'rec'],[/^Requesting/,'arm'],[/^Finalizing/,'busy']];
+const state=text=>{$('state').textContent=text;if(deck)deck.dataset.phase=(PHASES.find(([re])=>re.test(text))||[0,''])[1];};
+const feedback=(text,t)=>{$('feedback').textContent=text;tone($('feedback'),t);};
+// Display-only meter ladder + clock (the <meter> stays the accessible readout): dB-mapped, 30 segments, short peak hold.
+const SEGS=30,FLOOR_DB=60;let hold=0,holdAge=0;
+function meter(peak,reset){
+  if(reset){hold=0;holdAge=0;}
+  const db=peak>1e-5?20*Math.log10(peak):-Infinity;
+  const lv=Math.round(Math.max(0,Math.min(1,(db+FLOOR_DB)/FLOOR_DB))*SEGS)/SEGS;
+  if(lv>=hold){hold=lv;holdAge=0;}else if(++holdAge>14)hold=Math.max(lv,hold-1/SEGS);
+  const el=$('ladder');el.style.setProperty('--lv',lv);el.style.setProperty('--hold',hold);
+  $('db').textContent=db===-Infinity?'-INF dB':db.toFixed(1)+' dB';
+}
+function clock(seconds,fill){
+  const t=Math.max(0,seconds),p=n=>String(Math.floor(n)).padStart(2,'0');
+  $('clock').textContent=p(t/60)+':'+p(t%60)+'.'+p((t*100)%100);
+  $('clock').parentElement.style.setProperty('--t',Math.max(0,Math.min(1,fill)));
+}
 function controls(){
   $('start').disabled=restoring||saving||!!active||!!draftTake; $('stop').disabled=!active;
   $('draft-download').disabled=!draftTake;
@@ -31,7 +50,7 @@ async function devices(){
     for(const d of list.filter(d=>d.kind==='audioinput'&&d.deviceId&&d.deviceId!=='default'))
       $('input').add(new Option(d.label||'Input '+$('input').length,d.deviceId));
     if([...$('input').options].some(o=>o.value===previous))$('input').value=previous;
-  }catch(e){feedback('Input list unavailable: '+e.message);}
+  }catch(e){feedback('Input list unavailable: '+e.message,'error');}
 }
 function release(s){
   clearTimeout(s.timer);
@@ -42,18 +61,18 @@ function release(s){
   if(s.context){s.context.onstatechange=null;s.context.close().catch(()=>{});}
 }
 function showTake(take){
-  last=take;dirty=true;
+  last=take;dirty=true;$('take').dataset.has='1';clock(take.frames/take.sampleRate,take.frames/(60*take.sampleRate));
   $('take').textContent=take.frames+' frames · '+take.sampleRate+' Hz · '+take.channels.length+' channel(s)';
 }
 async function checkpoint(take){
-  if(!knownBaseline){recoveryStatus('Local recovery unavailable. Download this take; stored audio has not been overwritten.');return false;}
+  if(!knownBaseline){recoveryStatus('Local recovery unavailable. Download this take; stored audio has not been overwritten.','warn');return false;}
   recoveryStatus('Saving local recovery…');
   try{
     recoveryToken=await recovery.save(await take.wav.arrayBuffer(),recoveryToken);
     return true;
   }catch(error){
     knownBaseline=false;
-    recoveryStatus('Recovery not saved: '+error.message+' Download WAV to preserve this take.');
+    recoveryStatus('Recovery not saved: '+error.message+' Download WAV to preserve this take.','warn');
     return false;
   }
 }
@@ -68,7 +87,7 @@ function checkpointDraft(s){
       draftStatus('Active recovery saved: '+take.frames+' frames. Newer samples may not survive a crash.');
     }catch(error){
       draftAvailable=false;
-      draftStatus('Active recovery not updated: '+error.message+' Recording continues; download the finalized WAV.');
+      draftStatus('Active recovery not updated: '+error.message+' Recording continues; download the finalized WAV.','warn');
     }
   })().finally(()=>{s.pendingDraft=null;});
 }
@@ -90,7 +109,7 @@ async function persistFinished(s,take){
           draftStatus('No active recovery pending.');
         }catch(error){
           draftAvailable=false;showDraft(s.savedDraft);
-          draftStatus('Active recovery could not be cleared: '+error.message+' Download if needed, then reload.');
+          draftStatus('Active recovery could not be cleared: '+error.message+' Download if needed, then reload.','warn');
         }
       }else showDraft(s.savedDraft);
     }
@@ -108,7 +127,7 @@ async function discardDraft(){
     draftTake=null;draftStatus('No active recovery pending.');
   }catch(error){
     draftAvailable=false;
-    draftStatus('Active recovery not discarded: '+error.message+' Download if needed, then reload.');
+    draftStatus('Active recovery not discarded: '+error.message+' Download if needed, then reload.','warn');
   }finally{saving=false;controls();}
 }
 async function restore(){
@@ -120,13 +139,13 @@ async function restore(){
       showTake(result.take);
       recoveryStatus(result.recoveredPrevious?'Recovered previous valid take; latest snapshot was invalid. Download a backup.':'Recovered last locally saved take. Download a backup.');
     }else recoveryStatus('No local take saved yet.');
-  }catch(error){recoveryStatus('Local recovery unavailable: '+error.message+' Record and download manually.');}
+  }catch(error){recoveryStatus('Local recovery unavailable: '+error.message+' Record and download manually.','warn');}
   try{
     const result=await drafts.read();
     draftToken=result.token;draftAvailable=true;
     if(result.take)showDraft(result.take);
     else draftStatus('No active recovery pending.');
-  }catch(error){draftStatus('Active recovery unavailable: '+error.message+' Recording and WAV download remain available.');}
+  }catch(error){draftStatus('Active recovery unavailable: '+error.message+' Recording and WAV download remain available.','warn');}
   finally{restoring=false;state('Ready. Microphone permission is requested only when starting.');controls();devices();}
 }
 // Finalization can fail after a partial checkpoint has been queued. Keep the
@@ -143,17 +162,17 @@ async function retainFailedDraft(s){
 function finish(s,reason,keep=true){
   if(active!==s)return;
   active=null;release(s);
-  $('level').value=0;
+  $('level').value=0;meter(0,true);
   if(keep&&s.take?.frames){
     try{
       const take=s.take.finish(); showTake(take);
       state(reason==='limit'?'Recording reached the 60 second limit.':reason==='stopped'?'Recording stopped.':'Recording interrupted; captured portion retained.');
-      feedback((reason==='stopped'||reason==='limit'?'':reason+'. ')+'Download WAV to keep this take.');
+      feedback((reason==='stopped'||reason==='limit'?'':reason+'. ')+'Download WAV to keep this take.',reason==='stopped'||reason==='limit'?'':'warn');
       void persistFinished(s,take);
-    }catch(e){state('Recording could not be finalized.');feedback(e.message);void retainFailedDraft(s);}
+    }catch(e){state('Recording could not be finalized.');feedback(e.message,'error');void retainFailedDraft(s);}
   }else{
     state(reason==='stopped'?'Recording canceled.':'Recording unavailable or interrupted.');
-    feedback(reason==='stopped'?'Previous take preserved.':reason+' Previous take preserved.');
+    feedback(reason==='stopped'?'Previous take preserved.':reason+' Previous take preserved.',reason==='stopped'?'':'error');
   }
   controls();devices();
 }
@@ -175,7 +194,7 @@ async function start(){
   if(dirty&&!confirm('Replace the unsaved take if this recording succeeds?'))return;
   stopPreview();
   const s={};active=s;++deviceGeneration;controls();feedback('');
-  $('progress').textContent='0 frames';state('Requesting microphone access…');
+  $('progress').textContent='0 frames';clock(0,0);meter(0,true);state('Requesting microphone access…');
   try{
     if(!AudioContextClass||!globalThis.AudioWorkletNode||!navigator.mediaDevices?.getUserMedia)
       throw new Error('Recording requires a secure origin and AudioWorklet support.');
@@ -206,10 +225,15 @@ async function start(){
       try{
         if(e.data.type==='pcm'){
           s.take.append(e.data.channels);
-          $('level').value=s.take.peak;
+          $('level').value=s.take.peak;meter(s.take.peak);clock(s.take.frames/s.take.sampleRate,s.take.frames/s.take.limit);
           $('progress').textContent=s.take.frames+' frames · '+(s.take.frames/s.take.sampleRate).toFixed(2)+' s';
           checkpointDraft(s);
-        }else if(e.data.type==='end')finish(s,s.reason||e.data.reason,true);
+        }else if(e.data.type==='end'){
+          // A terminal message may already be queued when the user presses Stop.
+          // Preserve interruption/limit reasons; only a stop acknowledgement may
+          // inherit the requested device/page stop reason.
+          finish(s,e.data.reason==='stopped'?(s.reason||e.data.reason):e.data.reason,true);
+        }
       }catch(error){finish(s,error.message,true);}
     };
     s.node.onprocessorerror=()=>finish(s,'Audio processor interrupted',true);
@@ -247,12 +271,12 @@ async function play(){
     source.connect(c.destination);source.onended=()=>{if(token===previewGeneration)stopPreview();};
     const checkPreviewContext=()=>{
       if(token!==previewGeneration||preview!==c||c.state==='running')return;
-      stopPreview();feedback('Audio preview interrupted. Press Play again when the device is available.');
+      stopPreview();feedback('Audio preview interrupted. Press Play again when the device is available.','warn');
     };
     c.onstatechange=checkPreviewContext;
     source.start();feedback('Auditioning last take.');
     checkPreviewContext();
-  }catch(e){if(token===previewGeneration){stopPreview();feedback(e.message);}}
+  }catch(e){if(token===previewGeneration){stopPreview();feedback(e.message,'error');}}
 }
 $('devices').onclick=devices;$('start').onclick=start;$('stop').onclick=()=>stopCapture();
 $('play').onclick=play;$('pause').onclick=stopPreview;

@@ -1,7 +1,86 @@
 /** Shared audio synthesis for live playback and offline export. */
 const noiseBuffers = new WeakMap();
 
-export function createGraph(context, project, meter = false) {
+// Opt-in routing seam (rack). With `options.routed === true` nothing is wired to
+// the destination or to the master bus: voices land on per-source buses
+// (`graph.sources`: one per project track plus 'click' and 'media') and the
+// channel strips / master are exposed through `graph.routing` so a router can
+// patch them. Without the option the graph is exactly the historical one.
+export const ROUTED_BUS_NAMES = Object.freeze(['click', 'media']);
+
+/** Node a voice for `trackId` should connect to ('keys', 'drums', ...). */
+export function voiceBus(graph, trackId) {
+  return graph.sources ? graph.sources.get(trackId) : graph.channels.get(trackId).input;
+}
+
+/** Node the metronome click connects to. */
+export function clickBus(graph) {
+  return graph.sources ? graph.sources.get('click') : graph.master;
+}
+
+/** Node media-mix playback connects to. */
+export function mediaBus(graph) {
+  return graph.sources ? graph.sources.get('media') : graph.master;
+}
+
+function createRoutedGraph(context, project, meter) {
+  const master = context.createGain();
+  let analyser = null;
+  if (meter) {
+    analyser = context.createAnalyser();
+    analyser.fftSize = 1024;
+    master.connect(analyser);
+  }
+  const channels = new Map();
+  const sources = new Map();
+  const strips = new Map();
+  for (const track of project.tracks) {
+    const gain = context.createGain();
+    const pan = context.createStereoPanner();
+    gain.connect(pan);
+    let channelAnalyser = null;
+    if (meter) {
+      channelAnalyser = context.createAnalyser();
+      channelAnalyser.fftSize = 1024;
+      pan.connect(channelAnalyser);
+    }
+    const output = channelAnalyser ?? pan;
+    channels.set(track.id, { input: gain, gain, pan, analyser: channelAnalyser, output });
+    strips.set(track.id, { input: gain, output });
+    sources.set(track.id, context.createGain());
+  }
+  for (const name of ROUTED_BUS_NAMES) sources.set(name, context.createGain());
+  const graph = { master, channels, analyser, routed: true, sources, externalSolo: false };
+  graph.routing = {
+    context,
+    sources,
+    strips,
+    master: { input: master, output: analyser ?? master },
+    // A router that owns extra channels reports their solo state here so solo
+    // stays global; `refreshMix` is assigned by the engine.
+    setExternalSolo(value) {
+      graph.externalSolo = value === true;
+      graph.routing.refreshMix?.();
+    },
+    refreshMix: null,
+  };
+  updateMix(context, graph, project, false);
+  return graph;
+}
+
+/** Release every connection of a graph (used when the engine swaps graphs). */
+export function disposeGraph(graph) {
+  if (!graph) return;
+  const nodes = [graph.master, graph.analyser];
+  for (const channel of graph.channels.values()) nodes.push(channel.gain, channel.pan, channel.analyser);
+  for (const node of graph.sources?.values() ?? []) nodes.push(node);
+  for (const node of nodes) {
+    try { node?.disconnect(); } catch { /* Already disconnected. */ }
+  }
+}
+
+export function createGraph(context, project, meter = false, options = undefined) {
+  if (options?.routed === true) return createRoutedGraph(context, project, meter);
   const master = context.createGain();
   const channels = new Map();
   let analyser = null;
@@ -36,7 +115,7 @@ export function updateMix(context, graph, project, smooth = true) {
     if (smooth) parameter.setTargetAtTime(value, now, 0.008);
     else parameter.setValueAtTime(value, now);
   };
-  const anySolo = project.tracks.some(track => track.solo);
+  const anySolo = graph.externalSolo === true || project.tracks.some(track => track.solo);
   set(graph.master.gain, project.master.gain);
   for (const track of project.tracks) {
     const channel = graph.channels.get(track.id);
@@ -201,7 +280,9 @@ export function encodeWav(buffer, { pcm16Input = false } = {}) {
   let offset = 44;
   for (let sample = 0; sample < buffer.length; sample++) {
     for (let channel = 0; channel < channels; channel++) {
-      const value = Math.max(-1, Math.min(1, channelData[channel][sample]));
+      const input = channelData[channel][sample];
+      if (!Number.isFinite(input)) throw new Error(`WAV export received a non-finite sample at frame ${sample}, channel ${channel}.`);
+      const value = Math.max(-1, Math.min(1, input));
       // Decoded PCM16 already uses 1/32768 units, including positive samples.
       const code = pcm16Input ? Math.min(32767, Math.round(value * 32768)) : value < 0 ? value * 0x8000 : value * 0x7fff;
       view.setInt16(offset, code, true);

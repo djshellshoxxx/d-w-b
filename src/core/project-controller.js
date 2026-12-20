@@ -36,7 +36,7 @@ export class ProjectController extends EventTarget {
     this.engine.addEventListener('midi', event => this.forwardEngineEvent('midi', event.detail));
     this.engine.addEventListener('statechange', () => this.forwardEngineEvent('status', this.statusText));
     this.onVisibility = () => {
-      if (document.hidden && ['standalone', 'bridge'].includes(this.mode) && this.dirty && this.project.settings.autosave && this.writable) {
+      if (document.hidden && ['standalone', 'bridge'].includes(this.mode) && this.dirty && this.project.settings.autosave && this.writable && this.shouldAutosaveOnVisibility()) {
         this.checkpoint().catch(error => this.report(error.message));
       }
     };
@@ -83,15 +83,19 @@ export class ProjectController extends EventTarget {
   }
 
   commitEdit(project, { stop = false } = {}) {
-    if (stop) this.engine.stop();
-    this.rememberProject();
-    this.future = [];
-    this.adopt(project);
+    const history = [...this.history, copy(this.project)].slice(-50);
+    this.adopt(project, { history, future: [], stop });
   }
 
-  adopt(project) {
-    this.project = validateProject(project);
-    this.engine.setProject(this.project);
+  adopt(project, { history = this.history, future = this.future, stop = false } = {}) {
+    const next = validateProject(project);
+    if (stop) this.engine.stop();
+    // Keep the authoritative project and both history stacks unchanged until
+    // the engine accepts the candidate. A failed audio update is not an edit.
+    this.engine.setProject(next);
+    this.project = next;
+    this.history = history;
+    this.future = future;
     this.revision++;
     this.dirty = true;
     this.queueSave();
@@ -102,16 +106,20 @@ export class ProjectController extends EventTarget {
   async undo() {
     this.assertWritable();
     if (!this.history.length) return;
-    this.future.push(copy(this.project));
-    this.adopt(this.history.pop());
+    const history = this.history.slice(0, -1);
+    const future = [...this.future, copy(this.project)];
+    this.adopt(this.history.at(-1), { history, future });
   }
 
   async redo() {
     this.assertWritable();
     if (!this.future.length) return;
-    this.rememberProject();
-    this.adopt(this.future.pop());
+    const history = [...this.history, copy(this.project)].slice(-50);
+    const future = this.future.slice(0, -1);
+    this.adopt(this.future.at(-1), { history, future });
   }
+
+  shouldAutosaveOnVisibility() { return true; }
 
   queueSave() {
     if (!this.project.settings.autosave) {
@@ -266,6 +274,15 @@ export class ProjectController extends EventTarget {
     this.writable = false;
     clearTimeout(this.saveTimer);
     document.removeEventListener('visibilitychange', this.onVisibility);
-    this.engine.close();
+    if (!this._engineClose) {
+      // Pagehide callers intentionally do not await cleanup. Observe failures
+      // without swallowing the rejection for callers that do await it.
+      // Install the shared promise before the engine emits synchronous events.
+      let resolve, reject;
+      this._engineClose = new Promise((accept, fail) => { resolve = accept; reject = fail; });
+      this._engineClose.catch(error => this.report(`Audio cleanup failed: ${error.message}`));
+      try { resolve(this.engine.close()); } catch (error) { reject(error); }
+    }
+    return this._engineClose;
   }
 }
