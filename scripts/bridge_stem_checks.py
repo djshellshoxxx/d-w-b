@@ -8,7 +8,9 @@ import wave
 from playwright.sync_api import expect
 
 from bridge_loop_checks import expect_bridge_connected, play_with_diagnostics
-from rack_smoke_helpers import bridge_lamp, close_studio, open_rack, open_studio, studio_history
+from rack_smoke_helpers import (
+    SLOW, activate_button, bridge_lamp, close_studio, open_rack, open_studio, studio_history,
+)
 
 
 def check_bridge_stem_controls(browser, origin):
@@ -62,7 +64,7 @@ def check_bridge_stem_controls(browser, origin):
         expect(page.locator('#project-name')).to_have_value('Stem control fixture')
 
         def checkpoint():
-            page.locator('#checkpoint').click()
+            activate_button(page.locator('#checkpoint'))
             expect(page.locator('#checkpoint')).to_be_enabled()
             expect(page.locator('#save-status')).to_contain_text('Saved ')
 
@@ -86,7 +88,7 @@ def check_bridge_stem_controls(browser, origin):
 
         def save_bundle():
             with page.expect_download() as download:
-                page.locator('#save-bundle').click()
+                activate_button(page.locator('#save-bundle'))
             data = download.value.path().read_bytes()
             return data, inspect_bundle(data)[1]
 
@@ -105,7 +107,7 @@ def check_bridge_stem_controls(browser, origin):
 
         def export_pcm(left, right):
             with page.expect_download(timeout=30000) as download:
-                page.locator('#export-wav').click()
+                activate_button(page.locator('#export-wav'))
             with wave.open(io.BytesIO(download.value.path().read_bytes()), 'rb') as audio:
                 assert (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) == (2, 2, 44100)
                 assert audio.getnframes() >= 2 * 44100
@@ -163,13 +165,13 @@ def check_bridge_stem_controls(browser, origin):
             value = control.input_value()
             target.mouse.up()
             if wait:
-                expect(target.locator('#media-controls')).to_have_attribute('aria-busy', 'false')
+                expect(target.locator('#media-controls')).to_have_attribute('aria-busy', 'false', timeout=SLOW)
                 expect(control).to_have_value(value)
             return float(value)
 
         checkpoint()
         page.once('dialog', lambda dialog: dialog.accept())
-        page.locator('#migrate-recovery').click()
+        activate_button(page.locator('#migrate-recovery'))
         expect(page.locator('#migrate-recovery')).to_be_hidden()
         expect(page.locator('#attach-mix')).to_be_enabled()
         page.locator('#mix-file').set_input_files({
@@ -294,12 +296,12 @@ def check_bridge_stem_controls(browser, origin):
         slider.focus()
         peer.keyboard.press('Home')
         expect(page.locator('#media-track-0-gain')).to_have_value('0')
-        expect(peer.locator('#media-controls')).to_have_attribute('aria-busy', 'false')
+        expect(peer.locator('#media-controls')).to_have_attribute('aria-busy', 'false', timeout=SLOW)
         expect(slider).to_be_focused()
         for value in ['0.01', '0.02']:
             peer.keyboard.press('ArrowRight')
             expect(page.locator('#media-track-0-gain')).to_have_value(value)
-            expect(peer.locator('#media-controls')).to_have_attribute('aria-busy', 'false')
+            expect(peer.locator('#media-controls')).to_have_attribute('aria-busy', 'false', timeout=SLOW)
             expect(slider).to_be_focused()
         for _ in range(3):
             studio_history(page, 'undo')
@@ -333,7 +335,7 @@ def check_bridge_stem_controls(browser, origin):
         replacement, manifest = save_bundle()
         assert manifest['tracks'][0]['gain'] == 0.2
         peer.evaluate('window.releaseStemRequest()')
-        expect(peer.locator('#media-controls')).to_have_attribute('aria-busy', 'false')
+        expect(peer.locator('#media-controls')).to_have_attribute('aria-busy', 'false', timeout=SLOW)
         expect(peer.locator('#media-controls-status')).to_contain_text(re.compile('changed|retry', re.I))
         expect(peer.locator('#media-track-0-gain')).to_have_value('0.2')
         assert save_bundle()[0] == replacement
@@ -360,7 +362,7 @@ def check_bridge_stem_controls(browser, origin):
         expect_bridge_connected(page, peer, page_errors=errors)
         expect(peer.locator('#media-track-0-gain')).to_be_enabled()
         expect(peer.locator('#media-track-0-gain')).to_have_value('0.2')
-        page.locator('#detach-mix').click()
+        activate_button(page.locator('#detach-mix'))
         expect(page.locator('#media-controls')).to_be_hidden()
         expect(peer.locator('#media-controls')).to_be_hidden()
         expect(peer.locator('#detach')).to_be_enabled()

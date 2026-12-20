@@ -31,6 +31,7 @@ GATE = """async kind => {
 }"""
 
 def set_knob_value(knob, value):
+    knob.page.bring_to_front()
     knob.press('Enter')
     entry = knob.get_by_role('textbox')
     entry.fill(value)
@@ -83,6 +84,7 @@ def run_case(browser, origin, kind, field, before, source):
           for (const type of ['focus','input','change','blur'])
             control.addEventListener(type, event => window.r235Events.push([type,event.isTrusted]));
         }""", field)
+        tool.bring_to_front()
         tool.locator('#connect').click()
         tool.wait_for_function('window.r235.entered === true', timeout=10000)
         expect(tool.locator('#connection-state')).to_have_text('Connecting…')
@@ -172,6 +174,7 @@ def check_held_range_case(browser, origin, kind, source):
               value:Number(control.value)
             }));
         }""")
+        tool.bring_to_front()
         tool.locator('#connect').click()
         tool.wait_for_function('window.r235.entered === true', timeout=10000)
         expect(tool.locator('#connection-state')).to_have_text('Connecting…')
@@ -208,7 +211,7 @@ def check_held_range_case(browser, origin, kind, source):
         with tool.expect_download() as info:
             tool.locator('#save-project').click()
         observed = float(json.loads(Path(info.value.path()).read_text(encoding='utf-8'))['instrument']['attack'])
-        host_value = float(host.input_value())
+        host_value = float(host.get_attribute('aria-valuenow'))
         assert abs(observed - host_value) < 1e-8, (observed, host_value)
         assert reached, (kind, reason, events)
         assert not any(e['type'] == 'input' and e['trusted'] and
@@ -270,6 +273,7 @@ def check_keyboard_boundary_case(browser, origin, kind, source, variant):
               value:Number(control.value)
             }));
         }""")
+        tool.bring_to_front()
         tool.locator('#connect').click()
         tool.wait_for_function('window.r235.entered === true', timeout=10000)
         expect(tool.locator('#connection-state')).to_have_text('Connecting…')
@@ -375,6 +379,7 @@ def check_pointer_boundary_case(browser, origin, kind, source, transition, mixed
               pointerType:e.pointerType || null, phase:document.getElementById('connection-state').textContent,
               value:Number(el.value)}));
         }""")
+        tool.bring_to_front()
         tool.locator('#connect').click()
         if transition == 'attach':
             tool.wait_for_function('window.r235.entered === true', timeout=10000)
@@ -425,6 +430,7 @@ def check_pointer_boundary_case(browser, origin, kind, source, transition, mixed
         with tool.expect_download() as info:
             tool.locator('#save-project').click()
         observed = float(json.loads(Path(info.value.path()).read_text(encoding='utf-8'))['instrument']['attack'])
+        bridge.bring_to_front()
         if transition == 'attach':
             expect(host).to_have_attribute('aria-valuenow', format(observed, 'g'), timeout=10000)
         else:
@@ -449,6 +455,7 @@ def check_pointer_boundary_case(browser, origin, kind, source, transition, mixed
             assert not key_inputs, ('stale mixed key generated trusted input', key_inputs, events)
         assert abs(float(control.input_value()) - baseline) < 1e-8, ('range display not restored', events)
         # Positive control after the original pointer is released.
+        tool.bring_to_front()
         control.focus()
         fresh = '1' if observed != 1 else '0.005'
         control.press('End' if observed != 1 else 'Home')
@@ -456,6 +463,7 @@ def check_pointer_boundary_case(browser, origin, kind, source, transition, mixed
         with tool.expect_download() as info:
             tool.locator('#save-project').click()
         assert abs(float(json.loads(Path(info.value.path()).read_text(encoding='utf-8'))['instrument']['attack']) - float(fresh)) < 1e-8
+        bridge.bring_to_front()
         if transition == 'attach':
             expect(host).to_have_attribute('aria-valuenow', fresh, timeout=10000)
         else:

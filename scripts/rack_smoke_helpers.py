@@ -18,22 +18,30 @@ def bridge_lamp(page, action):
 
 def open_rack(page, origin, path='/bridge/', session=None, owner=True):
     page.goto(origin + path + (f'?session={session}' if session else ''), wait_until='domcontentloaded')
-    page.evaluate('window.__dawRack.ready')
-    if owner:
-        expect(page.locator('#owner-badge')).to_have_text('Session owner', timeout=SLOW)
+    ready = 'Session owner' if owner else re.compile(r'^(Session owner|Viewer \(read-only\))$')
+    expect(page.locator('#owner-badge')).to_have_text(ready, timeout=SLOW)
+
+
+def activate_button(button):
+    """Use a real keyboard activation for a visible, enabled button."""
+    button.page.bring_to_front()
+    expect(button).to_be_visible(timeout=SLOW)
+    expect(button).to_be_enabled(timeout=SLOW)
+    button.press('Enter')
 
 
 def open_studio(page):
     dialog = page.locator('dialog#studio')
     if not dialog.evaluate('element => element.open'):
-        page.locator('#studio-open').click()
+        activate_button(page.locator('#studio-open'))
     expect(dialog).to_be_visible(timeout=SLOW)
 
 
 def close_studio(page):
     dialog = page.locator('dialog#studio')
     if dialog.evaluate('element => element.open'):
-        page.locator('#studio-close').click()
+        page.bring_to_front()
+        page.keyboard.press('Escape')
     expect(dialog).to_be_hidden()
 
 
@@ -46,5 +54,5 @@ def expect_notice(page, text, timeout=SLOW):
 def studio_history(page, action):
     """Use the Rack history button, then reopen Studio to inspect project fields."""
     close_studio(page)
-    page.locator(f'#rack-{action}').click()
+    activate_button(page.locator(f'#rack-{action}'))
     open_studio(page)

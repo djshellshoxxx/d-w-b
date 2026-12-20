@@ -1,5 +1,19 @@
 # Roadmap and engineering ledger
 
+## Reviewed recovery and Rack successor — 2026-12-19
+
+[Draft #79](https://github.com/djshellshoxxx/d-w-b/pull/79) consolidates #62/#78
+and retains #60/#61 ancestry. It fixes editor backups (#63), queued Recorder
+terminal status (#68), Rack ownership/closure/start races and plugin editor
+lifecycle; restores loop/stem UI parity; and excludes uncertain plugin assets
+from public packaging. See [qualification evidence](INTEGRATION_QUALIFICATION.md)
+and [independent review](INTEGRATION_REVIEW.md). This supersedes the historical
+source-work freeze for the authorized successor, while keeping the old heads
+intact. The milestone's full Node suite passed 1,006 tests; native recovery and
+Rack cable behavior were demonstrated on explicitly identified cached browsers.
+Mandatory pinned browser/Pages gates and #77 delay correction remain pre-merge
+requirements. No main merge or production publication is claimed.
+
 ## Release inventory
 
 The [user manual](wiki/Home.md) describes the workflows available in this tree. “Implemented” below means the named workflow has code, a user entry point, and automated coverage. “In progress” marks a broader deliverable with an outstanding capability or acceptance gate. GitHub Actions records browser and Pages results for individual commits. Physical audio devices and touch hardware require separate acceptance.

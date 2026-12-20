@@ -60,6 +60,15 @@ def check_package(parent):
     site = parent / 'd-w-b'
     assert (site / 'index.html').is_file(), 'Missing packaged root'
     assert (site / '.nojekyll').is_file(), 'Missing .nojekyll'
+    assert (site / 'THIRD-PARTY-NOTICES.md').is_file(), 'Missing redistribution notices'
+    for quarantined in (
+        'src/plugins/assets/wam',
+        'src/plugins/assets/wclap/clack',
+        'src/plugins/assets/wclap/signalsmith-basics',
+        'src/plugins/assets/wclap/signalsmith-clap-cpp',
+    ):
+        assert not (site / quarantined).exists(), f'Unqualified redistribution input in package: {quarantined}'
+    assert (site / 'src/plugins/assets/wclap/daewaeb-basics/basics.wclap.wasm').is_file()
     server = ThreadingHTTPServer(
         ('127.0.0.1', 0), partial(SimpleHTTPRequestHandler, directory=str(parent))
     )

@@ -8,7 +8,7 @@ import wave
 from playwright.sync_api import expect
 
 from rack_smoke_helpers import (
-    bridge_key, bridge_lamp, close_studio, expect_notice, open_rack, open_studio, studio_history,
+    activate_button, bridge_key, bridge_lamp, close_studio, expect_notice, open_rack, open_studio, studio_history,
 )
 
 
@@ -215,13 +215,13 @@ def check_bridge_media_loop(browser, origin):
         expect(page.locator('#project-name')).to_have_value('Looping media fixture')
 
         def checkpoint():
-            page.locator('#checkpoint').click()
+            activate_button(page.locator('#checkpoint'))
             expect(page.locator('#checkpoint')).to_be_enabled()
             expect(page.locator('#save-status')).to_contain_text('Saved ')
 
         def save_bundle():
             with page.expect_download() as downloaded:
-                page.locator('#save-bundle').click()
+                activate_button(page.locator('#save-bundle'))
             data = downloaded.value.path().read_bytes()
             assert data.startswith(b'DWBRG001')
             project_length, media_length = struct.unpack_from('<II', data, 8)
@@ -231,13 +231,13 @@ def check_bridge_media_loop(browser, origin):
 
         def export_wav():
             with page.expect_download(timeout=30000) as downloaded:
-                page.locator('#export-wav').click()
+                activate_button(page.locator('#export-wav'))
             return downloaded.value.path().read_bytes()
 
         checkpoint()
         expect(page.locator('#migrate-recovery')).to_be_enabled()
         page.once('dialog', lambda dialog: dialog.accept())
-        page.locator('#migrate-recovery').click()
+        activate_button(page.locator('#migrate-recovery'))
         expect(page.locator('#migrate-recovery')).to_be_hidden()
         expect(bridge_key(page, 'loop')).to_have_attribute('aria-pressed', 'true')
         expect(page.locator('#attach-mix')).to_be_enabled()
@@ -384,7 +384,7 @@ def check_bridge_media_loop(browser, origin):
             target.evaluate('window.__dawReconnectTrace = false')
         expect(peer.locator('#loop')).to_be_enabled()
         expect(peer.locator('#loop')).to_be_checked()
-        page.locator('#detach-mix').click()
+        activate_button(page.locator('#detach-mix'))
         expect(peer.locator('#detach')).to_be_enabled()
         studio_history(page, 'undo')
         expect(peer.locator('#detach')).to_be_disabled()

@@ -40,3 +40,22 @@ test('media-loop controls retain recovery, replacement and ownership restriction
   c.store = c.combinedStore;
   assert.equal(availability(c, { ready: true, pending: new Set(['attachMix']) }).attachMix, false);
 });
+
+test('urgent cancellation stays available to the active owner during recovery work', () => {
+  const c = controller();
+  c.migrating = true;
+  const flags = { ready: true, replacing: true, pending: new Set(['play', 'open', 'checkpoint']) };
+  assert.equal(availability(c, flags).edit, false);
+  assert.equal(availability(c, flags).play, false);
+  assert.equal(availability(c, flags).panic, true);
+  c.host.active = false;
+  assert.equal(availability(c, flags).panic, false);
+  c.host.active = true;
+  c.writable = false;
+  assert.equal(availability(c, flags).panic, false);
+  c.writable = true;
+  c.bridgeClosed = true;
+  assert.equal(availability(c, flags).panic, false);
+  c.bridgeClosed = false;
+  assert.equal(availability(c, { ready: false }).panic, false);
+});

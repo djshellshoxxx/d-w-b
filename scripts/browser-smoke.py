@@ -4,6 +4,7 @@ Requires Playwright (see .github/workflows/qualification.yml) and its browser.
 Does not bypass managed browser policies or claim physical audio acceptance.
 """
 import argparse
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -224,6 +225,18 @@ def check_rack_home(browser, origin):
             print(f'Rack home {path}: {RACK_UNIT_COUNT} units, no console errors, Studio dialog, tempo, transport, embedded close-up: passed', flush=True)
         finally:
             context.close()
+
+
+def check_rack_signal_routing(browser, origin):
+    """Reuse the existing native Rack cable proof in the mandatory matrix."""
+    spec = importlib.util.spec_from_file_location('rack_signal_qa', ROOT / 'scripts/rack-app-qa.py')
+    qa = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(qa)
+    report = qa.Report()
+    qa.scenario_cable(browser, origin, report)
+    assert report.count('FAIL') == 0 and report.count('SKIP') == 0, report.rows
+    assert report.count('PASS') == 6, report.rows
+    print('Rack native routing: patched sound, cable-cut/audition silence and Undo restoration passed', flush=True)
 
 
 def check_attachment(browser, origin):
@@ -2886,6 +2899,7 @@ def run(browser_name):
                 expect(page.locator('.dwb-unit[data-kind="sequencer"]')).to_be_visible()
                 print('Bridge owner and rack: passed', flush=True)
                 check_rack_home(browser, origin)
+                check_rack_signal_routing(browser, origin)
                 for route, selector in [('mixer', '#mixer-workspace'), ('piano-roll', '#piano-grid')]:
                     page.goto(origin + '/' + route + '/', wait_until='domcontentloaded')
                     expect(page.locator('#connection-state')).to_have_text('Standalone', timeout=15000)
