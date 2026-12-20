@@ -105,6 +105,16 @@ def check_package(parent):
                             # Chromium may probe the origin's optional favicon.
                             if urlsplit(response.url).path == '/favicon.ico' and response.request.resource_type == 'other':
                                 return
+                            # Tool close-ups create local audio previews. WebKit
+                            # reports their object URLs as responses; they have no
+                            # project-path prefix. Permit successful same-origin
+                            # media/images only, never blob scripts or remote origins.
+                            if response.url.startswith('blob:'):
+                                embedded = urlsplit(response.url[5:])
+                                source = urlsplit(origin)
+                                if (embedded.scheme, embedded.netloc) == (source.scheme, source.netloc) and \
+                                        response.request.resource_type in ('media', 'image') and response.status == 200:
+                                    return
                             if not response.url.startswith(prefix) or response.status >= 400:
                                 errors.append(f'{response.status} {response.url}')
 

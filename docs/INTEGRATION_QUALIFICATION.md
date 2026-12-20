@@ -23,6 +23,7 @@ reachable during owner recovery work while refusing inactive/viewer/closed pages
 | --- | --- | --- |
 | Full Node suite on the first remote milestone tree | 1,006 passed, zero failures/skips | Production modules with existing test boundaries; not native browser audio |
 | Later cancellation-availability/actions checks | 22 passed | Owner cancellation during migration/replacement, viewer refusal and stale-start fences |
+| Full Node suite with the cancellation fix | 1,007 passed, zero failures/skips | Final product source in remote milestone `b14e863` |
 | Independent adoption/start/ownership checks | 15 passed after demonstrated baseline failures | Actual controllers/engine/actions with bounded context/runtime test seams |
 | Audio diagnostic self/fixture checks | All three required commands passed | Synthetic WAV/latency diagnostic correctness; no physical hardware |
 | Editor recovery browser helper | Passed on cached WebKit and Firefox | Real IndexedDB, original bytes, editable history/redo, invalid-name rejection before read, reload and subsequent checkpoint |
@@ -32,6 +33,7 @@ reachable during owner recovery work while refusing inactive/viewer/closed pages
 | Attached-media loop helper | Passed on cached WebKit | Real playback/peer Stop, one-pass nonzero WAV, exact bundle/history/recovery generations, stopped reload/reconnect, detach/undo/redo and reopened original bytes |
 | Stem/authority local browser matrix | Partial | Positive native PCM/drag/edit cases passed; longer runs encountered browser content/process crashes. Uncompleted cases remain required in hosted CI |
 | Pinned Chromium/Firefox/WebKit and Pages package | Pending exact-head hosted result | Local results cannot substitute for mandatory gates |
+| Deployable package at `/d-w-b/`, cached WebKit | All 12 route checks passed | All eight real embedded tool close-ups, mobile widths, prefix resources, branding, standalone readiness and quarantine/notices checks |
 
 Local native tests used Python Playwright 1.57 with explicit cached WebKit 26.0
 or Firefox 153.0 executables; those are not CI's pinned browser builds. The
@@ -40,6 +42,13 @@ and the local PulseAudio socket was denied. These are recorded limitations;
 assertions and browser policies were not bypassed. The native Recorder helper
 retains the original production callback for duplicate delivery after teardown
 clears `port.onmessage`; it does not keep capture resources alive.
+
+The prefix-package check initially rejected successful local blob audio previews
+reported by WebKit. Its reviewed exception permits only HTTP-200 media/image
+blob responses with exactly the server's embedded scheme/host/port; script,
+fetch/XHR, opaque and foreign-origin blobs remain rejected. The complete package
+rerun passed after that test-contract correction. This does not claim a hosted
+Chromium Pages pass.
 
 ## Public package and publication
 
