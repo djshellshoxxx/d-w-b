@@ -35,6 +35,7 @@ from rack_controls_checks import check_rack_controls
 from rack_mix_checks import check_rack_mix
 from plugin_persistence_checks import check_plugin_persistence
 from closeup_guard_checks import check_closeup_guard
+from media_autosave_checks import check_media_autosave, check_media_rescue
 from plugin_midi_checks import check_plugin_midi
 from rack_idle_checks import check_rack_idle
 from rack_ownership_checks import check_rack_ownership
@@ -3293,6 +3294,8 @@ CHECKS = SLOW_CHECKS + (
     check_closeup_guard,
     check_rack_ownership,
     check_rack_idle,
+    check_media_autosave,
+    check_media_rescue,
     check_unsaved_work,
     check_rack_signal_routing,
     check_bridge_portable_bundle,

@@ -95,6 +95,7 @@ export class BridgeCombinedStore extends SnapshotRecoveryStore {
   #held = new Map();
   #known = new WeakMap(); // media key (see BridgeStateHistory.captureMedia) -> id
   #inspectPair;
+  #unreadable = new Set(); // ids of mixes the browser failed to read, see #readAround
 
   constructor(session, { projectOnly = false, requireValidLatest = false } = {}) {
     // A session never contains '/', so these keys cannot meet the key of a record or those of another session.
@@ -115,8 +116,10 @@ export class BridgeCombinedStore extends SnapshotRecoveryStore {
               if (keys.includes(mediaKey(id))) mixes.set(id, held);
               continue;
             }
+            if (this.#unreadable.has(id)) continue;
             waiting++;
             const request = store.get(mediaKey(id));
+            request.onerror = () => { this.#unreadable.add(id); };
             request.onsuccess = () => {
               const { result } = request;
               const mix = held && result instanceof ArrayBuffer && sameBytes(held.bytes, result) ? held : readMix(id, result);
@@ -156,8 +159,10 @@ export class BridgeCombinedStore extends SnapshotRecoveryStore {
         if (result.token === null) return result;
         const { withoutMix } = result;
         if (!result.snapshot || ((projectOnly || requireValidLatest) && result.recoveredPrevious))
-          throw new MediaRecoveryError(!result.snapshot || withoutMix.latest
+          throw new MediaRecoveryError(withoutMix.latest
             ? 'The audio mix attached to the saved project could not be read from browser storage. The project itself is intact and nothing was changed.'
+            : !result.snapshot
+            ? 'The saved project and the audio mix of the previous one could not be read from browser storage. The previous project itself is intact and nothing was changed.'
             : 'Combined recovery requires explicit review of the previous bundle.', 'review-required');
         if (projectOnly && [result.latest, result.previous, withoutMix.latest, withoutMix.previous].some(item => item && item.mix !== null))
           throw new MediaRecoveryError('Combined recovery contains audio media. This Bridge cannot open it yet; all stored bytes are preserved.', 'media-unsupported');
@@ -209,12 +214,24 @@ export class BridgeCombinedStore extends SnapshotRecoveryStore {
     return mix ? new Generation(this.key, project, encodeBridgeBundle(project, null), mix) : null;
   }
 
+  // Chromium keeps a large value in a file of its own. When that file is gone or cut, the request fails, the transaction
+  // aborts and the database closes, which would hide the intact projects too. Read again without the mix that failed.
+  async #readAround(read) {
+    this.#unreadable.clear();
+    for (;;) {
+      const known = this.#unreadable.size;
+      try { return await read(); } catch (error) {
+        if (this.#unreadable.size === known) throw error;
+        await this.close().catch(() => {});
+      }
+    }
+  }
   async readPair() {
-    const { token, latest = null, previous = null, recoveredPrevious, withoutMix = { latest: null, previous: null } } = await super.read(this.#inspectPair);
+    const { token, latest = null, previous = null, recoveredPrevious, withoutMix = { latest: null, previous: null } } = await this.#readAround(() => super.read(this.#inspectPair));
     return { token, latest, previous, recoveredPrevious, withoutMix };
   }
   async read() {
-    const { token, snapshot, bundle, recoveredPrevious } = await super.read();
+    const { token, snapshot, bundle, recoveredPrevious } = await this.#readAround(() => super.read());
     return { token, bytes: snapshot?.bytes ?? null, bundle, recoveredPrevious };
   }
 }

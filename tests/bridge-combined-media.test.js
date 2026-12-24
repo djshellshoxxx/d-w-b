@@ -383,6 +383,10 @@ test('a project whose mix cannot be read is offered without it, is not opened an
     missing: (data, key) => data.delete(key),
     cut: (data, key) => data.set(key, data.get(key).slice(0, -1)),
     'of another type': (data, key) => data.set(key, 'text'),
+    // Chromium, when the file it keeps the mix in has gone: the request fails and takes its transaction with it.
+    unreadable: (data, key, storage) => {
+      storage.onOperation = (name, asked) => { if (name === 'get' && asked === key) throw new DOMException('Data lost due to missing file.', 'NotReadableError'); };
+    },
   };
   const offered = async () => {
     const pair = await new BridgeCombinedStore(session).readPair(), of = entry => entry && decodeBridgeBundle(entry.snapshot.bytes);
@@ -393,12 +397,14 @@ test('a project whose mix cannot be read is offered without it, is not opened an
     let h = await setup(t, { latest: bundle(named('A'), media) }), { page } = h;
     page.rename('B'); await page.save();
     assert.equal(h.mixes().length, 1);
-    damage(h.data(), h.mixes()[0]);
+    damage(h.data(), h.mixes()[0], h.storage);
     let before = h.freeze();
     await assert.rejects(fresh(), { code: 'review-required', message: /mix.*could not be read.*project.*intact/i }, name);
     for (const store of [new BridgeCombinedStore(session), new BridgeProjectRecoveryStore(session)])
       await assert.rejects(store.read(), { code: 'review-required' }, name);
-    await assert.rejects(new BridgeCombinedStore(session).save(bundle(named('Repair'), null), h.record().token), { code: 'review-required' }, name);
+    // Only a read looks further when the browser itself fails to deliver the mix.
+    await assert.rejects(new BridgeCombinedStore(session).save(bundle(named('Repair'), null), h.record().token),
+      { code: name === 'unreadable' ? 'storage-failed' : 'review-required' }, name);
     await assert.rejects(new BridgeRecoveryAuthority(session).inspect(() => {}), { code: 'review-required' }, name);
     assert.deepEqual(await offered(), [null, null, ['B', null], ['A', null]], name);
     assert.deepEqual(h.data(), before, name);
@@ -409,11 +415,27 @@ test('a project whose mix cannot be read is offered without it, is not opened an
 
     // With another mix in the previous generation both are offered: that one complete, the latest without its mix.
     h = await setup(t, { latest: bundle(named('B'), media), previous: bundle(named('A'), other) });
-    damage(h.data(), session + '/' + h.record().latest.media);
+    damage(h.data(), session + '/' + h.record().latest.media, h.storage);
     before = h.freeze();
     await assert.rejects(fresh(), { code: 'review-required', message: /mix.*could not be read/i }, name);
     assert.deepEqual(await offered(), [null, ['A', other], ['B', null], null], name);
     assert.deepEqual(h.data(), before, name);
+
+    // Only the previous generation lost its mix: the latest opens, and its next save works.
+    h = await setup(t, { latest: bundle(named('B'), null), previous: bundle(named('A'), media) });
+    damage(h.data(), h.mixes()[0], h.storage);
+    const opened = await openPage(h.storage);
+    assert.deepEqual([state(opened.snapshots.latest), state(opened.snapshots.previous)], [['B', null], null], name);
+    opened.rename('C'); await opened.save();
+    assert.deepEqual(await generations(new BridgeWholeStateRecoveryStore(session)), [['C', null], ['B', null]], name);
+    assert.deepEqual(h.mixes(), [], name);
+
+    // The latest project itself is damaged too: the message must not call it intact.
+    h = await setup(t, { latest: bundle(named('B'), null), previous: bundle(named('A'), media) });
+    h.record().latest.bytes = new ArrayBuffer(1);
+    damage(h.data(), h.mixes()[0], h.storage);
+    await assert.rejects(fresh(), { code: 'review-required', message: /saved project and.*previous.*previous project itself is intact/i }, name);
+    assert.deepEqual(await offered(), [null, null, null, ['A', null]], name);
   }
   // Without an intact project there is nothing to offer, and a lost mix is still no reason to open a record for projects only.
   const h = await setup(t, { latest: bundle(named('B'), null), previous: bundle(named('A'), media) });
