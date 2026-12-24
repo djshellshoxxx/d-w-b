@@ -172,3 +172,35 @@ export class FakeIndexedDB {
   /** @returns {Map} the raw key/value map of a database (tests) */
   data(name) { return this.databases.get(name)?.data; }
 }
+
+/** Web Locks stand-in with a queue and abort signals, as `navigator.locks.request` behaves for exclusive locks. */
+export function queueLocks() {
+  const held = new Set(), queue = [];
+  const run = async (name, callback) => {
+    held.add(name);
+    try { await Promise.resolve(); return await callback({ name }); } finally {
+      held.delete(name);
+      const at = queue.findIndex(job => job.name === name);
+      if (at >= 0) queue.splice(at, 1)[0].start();
+    }
+  };
+  return {
+    held,
+    get queued() { return queue.length; },
+    request(name, { ifAvailable, signal } = {}, callback) {
+      if (ifAvailable && signal) return Promise.reject(new DOMException('signal and ifAvailable', 'NotSupportedError'));
+      if (!held.has(name)) return run(name, callback);
+      if (ifAvailable) return Promise.resolve(callback(null));
+      return new Promise((resolve, reject) => {
+        const job = { name, start: () => run(name, callback).then(resolve, reject) };
+        queue.push(job);
+        signal?.addEventListener('abort', () => {
+          const at = queue.indexOf(job);
+          if (at < 0) return;
+          queue.splice(at, 1);
+          reject(new DOMException('aborted', 'AbortError'));
+        });
+      });
+    }
+  };
+}

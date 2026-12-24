@@ -13,7 +13,7 @@ const FILE_KINDS = Object.freeze({
   mix: { id: 'mix-file', accept: '.daewaeb-mix', name: 'attachMix' },
   bundle: { id: 'bundle-file', accept: '.daewaeb-bridge', name: 'openBundle' },
   render: { id: 'render-bundle-file', accept: '.daewaeb-bridge', name: 'renderBundle' },
-  rack: { id: 'rack-file', accept: '.daewaeb-rack,application/json', name: 'rackImport' }
+  rack: { id: 'rack-file', accept: '.daewaeb-rack,application/json,.txt', name: 'rackImport' }
 });
 
 const percentOf = value => `${Math.round(value * 100)}%`;

@@ -8,7 +8,7 @@ import { BridgeController } from '../core/controller.js';
 import { safeSession } from '../core/session.js';
 import { openWorkspace, workspaceTarget } from '../workspace-navigation.js';
 import { scheduleDrum, voiceBus } from '../core/synthesis.js';
-import { RackStore, downloadRackFile } from './store.js';
+import { RackStore, downloadRackFile, rackBackupDownload } from './store.js';
 import { RackView } from './ui/chassis.js';
 import { CloseupManager } from './ui/closeup.js';
 import { h } from './ui/kit.js';
@@ -27,6 +27,8 @@ import { getKind } from './core/device-kinds.js';
 const POLL_MS = 100;
 const SEQUENCE_STEP_MS = 140;
 const INFO_MS = 8000;
+const RACK_WAIT_NOTICE_MS = 1500;
+const RACK_RETRY_MS = 2000;
 const MODIFIERS = ['shiftKey', 'metaKey', 'ctrlKey', 'altKey'];
 
 /** localStorage when the browser allows it (it can throw), else null. */
@@ -35,8 +37,8 @@ function safeLocalStorage(win) {
 }
 
 /** Offer text as a download. */
-function downloadText(doc, text, filename) {
-  const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+function downloadText(doc, { text, filename, type }) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
   const link = h('a', { href: url, download: filename, hidden: '' });
   doc.body.append(link);
   link.click();
@@ -83,7 +85,13 @@ export async function bootRack(options = {}) {
   let queued = false;
   let timer = 0;
   let sequenceTimer = 0;
-  let reloading = false;
+  // Rack write access follows session ownership. Without Web Locks there is nothing to follow.
+  const locks = Boolean(win.navigator?.locks);
+  let taking = null;
+  let slowTake = false;
+  let releasing = false;
+  let handingBack = false;
+  let retryTimer = 0;
   let popOutKey = false;
   let noticeTimer = 0;
   const standing = { viewer: false };
@@ -163,7 +171,8 @@ export async function bootRack(options = {}) {
     undoButton.disabled = undoState('undo') === null;
     redoButton.disabled = undoState('redo') === null;
     studioButton.disabled = false;
-    const label = !session.ready ? 'Starting' : owner() ? 'Session owner' : 'Viewer (read-only)';
+    // An owner is not ready until its rack is, except when the wait is long enough to be reported.
+    const label = !session.ready || (owner() && taking && !slowTake) ? 'Starting' : owner() ? 'Session owner' : 'Viewer (read-only)';
     if (ownerBadge.textContent !== label) ownerBadge.textContent = label;
     mount.dataset.owner = owner() ? '1' : '0';
     mount.dataset.readonly = session.ready && !(owner() && rackWritable()) ? '1' : '0';
@@ -355,7 +364,7 @@ export async function bootRack(options = {}) {
     downloadBackup: async slot => {
       const backup = await store.readBackup(slot);
       if (!backup) throw new Error('That backup is no longer available.');
-      downloadText(doc, backup.text, `daewaeb-rack-backup-${slot + 1}.txt`);
+      downloadText(doc, rackBackupDownload(slot, backup.text));
     },
     status: () => `${store.status.state}${rackWritable() ? '' : ' (read-only)'}`,
     syncStats: () => ({ running: Boolean(sync?.running), ...(sync?.stats ?? { peers: 0, commands: 0 }) })
@@ -368,23 +377,58 @@ export async function bootRack(options = {}) {
   }
 
   async function afterOwnership() {
-    if (!owner()) return;
-    if (!rackWritable() && !reloading) {
-      reloading = true;
-      try { await model.reload(); } catch (error) { post(error?.message ?? 'The rack could not be reloaded.', 'error', 'rack-reload'); } finally { reloading = false; }
-    }
+    if (!owner()) { handRackBack(); return; }
+    if (!rackWritable()) await takeRack();
     if (win.navigator?.userActivation?.hasBeenActive) gesture();
     paint({ poll: true });
   }
 
+  /** Wait for the rack lock and load what its previous holder saved. Concurrent callers share one wait. */
+  function takeRack() {
+    if (taking) return taking;
+    releasing = false; // taking over supersedes a handover that is still saving
+    const notice = win.setTimeout(() => {
+      slowTake = true;
+      post('Another page of this session still holds the rack. Close it to edit the rack here.', 'warning', 'rack-wait');
+      schedulePaint();
+    }, RACK_WAIT_NOTICE_MS);
+    const attempt = taking = model.takeOver()
+      .catch(error => { if (!destroyed) post(error?.message ?? 'The rack could not be reloaded.', 'error', 'rack-reload'); })
+      .finally(() => {
+        win.clearTimeout(notice);
+        tray.clear('rack-wait');
+        slowTake = false;
+        if (taking === attempt) taking = null;
+      });
+    return attempt;
+  }
+
+  /** A page that does not own the session must not keep the rack lock: the owner is waiting for it. */
+  function handRackBack() {
+    if (!locks || !session.ready || destroyed || releasing || !(store.writer || taking)) return;
+    releasing = true;
+    taking = null;
+    // The last thing each plugin reported goes into the rack while this page can still write it.
+    handingBack = true;
+    try { plugins?.persistNow(); } finally { handingBack = false; }
+    model.release()
+      .catch(error => {
+        post(`${error?.message ?? 'The rack could not be saved.'} The rack has not been handed over.`, 'error', 'rack-release');
+        win.clearTimeout(retryTimer);
+        retryTimer = win.setTimeout(() => { if (!owner()) handRackBack(); }, RACK_RETRY_MS);
+      })
+      .finally(() => { releasing = false; });
+  }
+
   // ------------------------------------------------------------------ boot sequence
   const ready = (async () => {
-    await Promise.all([model.load(), preloadFronts().catch(() => {})]);
+    // Read only: the lock is taken after the session lock is won, so two pages cannot split the two.
+    await Promise.all([model.load({ write: !locks }), preloadFronts().catch(() => {})]);
     try {
       const host = await import('./devices/plugin-controller.js');
       plugins = new host.PluginController({
         runtime: null, getState: () => model.state, dispatch: (command, meta) => dispatch(command, meta),
-        services: { confirm: async message => win.confirm(String(message)), canStore: () => owner() && rackWritable(), applyRack: () => paint(), onStored: () => { model.flush().catch(() => {}); } }
+        services: { confirm: async message => win.confirm(String(message)), canStore: () => (owner() || handingBack) && rackWritable(), applyRack: () => paint(), onStored: () => { model.flush().catch(() => {}); } }
       });
       plugins.on?.('status', () => schedulePaint({ poll: true }));
     } catch {
@@ -468,6 +512,7 @@ export async function bootRack(options = {}) {
     destroyed = true;
     win.clearInterval(timer);
     win.clearInterval(sequenceTimer);
+    win.clearTimeout(retryTimer);
     sync?.stop();
     closeup?.destroy();
     plugins?.dispose(); // stores the plugin settings, so before the audio, the session and the rack store go

@@ -3,12 +3,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  RackStore, MemoryBackend, IdbBackend, RackStoreError, inspectRecord, backupText, pickBackupSlot,
+  RackStore, MemoryBackend, IdbBackend, RackStoreError, inspectRecord, backupText, pickBackupSlot, rackBackupDownload,
   encodeRackFile, decodeRackFile, readRackFile, rackFileName, downloadRackFile,
   RACK_STORE_DB, RACK_STORE_OBJECT_STORE, RACK_RECORD_FORMAT, RACK_FILE_MAGIC, RACK_FILE_MAX_BYTES, MAX_BACKUPS, MAX_BACKUP_CHARS, LEGACY_EFFECTS_KEY
 } from '../src/rack/store.js';
 import { createDefaultRack, setParam, bypass, RackError, serializeRack, validateRack } from '../src/rack/core/rack-state.js';
-import { FakeIndexedDB } from './rack-store-fake.js';
+import { FakeIndexedDB, queueLocks } from './rack-store-fake.js';
 
 const T0 = Date.UTC(2026, 11, 16, 10, 0, 0);
 
@@ -35,6 +35,8 @@ function fakeLocks() {
     }
   };
 }
+
+const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
 function counterTokens() {
   let n = 0;
@@ -761,6 +763,98 @@ test('close still releases everything and reports the failure when the final flu
   backend.failWrites(quota());
   await assert.rejects(store.close(), error => error.code === 'quota-exceeded');
   await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(locks.held.size, 0);
+});
+
+// ---------------------------------------------------------------- downloaded backups
+
+test('a downloaded backup is a rack file that imports back; data that is no rack is downloaded as it is', async () => {
+  const { store } = await ready();
+  const original = variant(createDefaultRack(), 7);
+  await store.save(original, { immediate: true });
+  const { backups } = await store.save(createDefaultRack(), { immediate: true, backup: 'pre-import' });
+  const { text } = await store.readBackup(backups[0].slot);
+  const file = rackBackupDownload(backups[0].slot, text, { now: () => T0 });
+  assert.equal(file.filename, `daewaeb-rack-backup-${backups[0].slot + 1}.daewaeb-rack`);
+  assert.equal(file.type, 'application/json');
+  assert.equal(serializeRack(decodeRackFile(file.text).rack), serializeRack(original));
+  // Backups downloaded before this build are the bare text.
+  const bare = decodeRackFile(text);
+  assert.equal(serializeRack(bare.rack), serializeRack(original));
+  assert.equal(bare.exportedAt, null);
+
+  for (const unreadable of ['{not json', '{"format":"daewaeb.rack-store","version":1}', text.slice(0, -1), '', '{"version":2,"cabinets":[]}']) {
+    assert.deepEqual(rackBackupDownload(0, unreadable), { filename: 'daewaeb-rack-backup-1.txt', text: unreadable, type: 'text/plain' });
+  }
+});
+
+test('a backup too large for the file envelope downloads as raw text, which still imports', () => {
+  const { over } = rackNearFileCap(0);
+  const text = serializeRack(over);
+  const file = rackBackupDownload(1, text, { now: () => T0 });
+  assert.deepEqual(file, { filename: 'daewaeb-rack-backup-2.txt', text, type: 'text/plain' });
+  assert.equal(serializeRack(decodeRackFile(text).rack), text);
+});
+
+test('the bare rack form is checked as strictly as a rack file', () => {
+  const rack = JSON.parse(serializeRack(createDefaultRack()));
+  const text = value => JSON.stringify(value);
+  const cases = [
+    [text({ ...rack, extra: 1 }), 'unknown-key'], [text({ ...rack, devices: rack.devices.map((d, i) => (i ? d : { ...d, extra: 1 })) }), 'unknown-key'],
+    [`${text(rack).slice(0, -1)},"__proto__":{"x":1}}`, 'forbidden-key'], [text({ ...rack, version: 2 }), 'unsupported-version'],
+    [text({ ...rack, version: 0 }), 'unsupported-version'], [text({ ...rack, devices: [] }), 'invalid-slot'],
+    [text({ ...rack, magic: 'NOPE' }), 'unknown-key'], [text({ ...rack, cabinets: 'x' }), 'unknown-key'],
+    [`${text(rack)} `.padEnd(RACK_FILE_MAX_BYTES + 1, ' '), 'too-large']
+  ];
+  for (const [input, code] of cases) {
+    assert.throws(() => decodeRackFile(input), error => error instanceof RackError && error.code === code, `${input.slice(-60)} -> ${code}`);
+  }
+  assert.equal(Object.prototype.polluted, undefined);
+});
+
+// ---------------------------------------------------------------- waiting for the writer lock
+
+test('a waiting acquireWriter gets the lock when its holder lets go', async () => {
+  const locks = queueLocks();
+  const holder = new RackStore({ backend: new MemoryBackend(), locks, timers: manualTimers() });
+  const next = new RackStore({ backend: new MemoryBackend(), locks, timers: manualTimers() });
+  await holder.acquireWriter();
+  let got = null;
+  const waiting = next.acquireWriter({ wait: true }).then(value => (got = value));
+  await tick();
+  assert.equal(got, null);
+  assert.equal(next.writer, false);
+  holder.releaseWriter();
+  assert.equal(await waiting, true);
+  assert.equal(next.writer, true);
+  await next.close();
+});
+
+test('close and releaseWriter abort a waiting request, so it never takes the lock later', async () => {
+  for (const leave of ['close', 'releaseWriter']) {
+    const locks = queueLocks();
+    const holder = new RackStore({ backend: new MemoryBackend(), locks, timers: manualTimers() });
+    const next = new RackStore({ backend: new MemoryBackend(), locks, timers: manualTimers() });
+    await holder.acquireWriter();
+    const waiting = next.acquireWriter({ wait: true });
+    await next[leave]();
+    assert.equal(await waiting, false, leave);
+    assert.equal(locks.queued, 0, leave);
+    holder.releaseWriter();
+    await tick();
+    assert.equal(locks.held.size, 0, leave);
+    assert.equal(next.writer, false, leave);
+  }
+});
+
+test('a lock granted just as it is given up is freed, not claimed', async () => {
+  const locks = queueLocks();
+  const store = new RackStore({ backend: new MemoryBackend(), locks, timers: manualTimers() });
+  const asking = store.acquireWriter({ wait: true });
+  store.releaseWriter();
+  assert.equal(await asking, false);
+  await tick();
+  assert.equal(store.writer, false);
   assert.equal(locks.held.size, 0);
 });
 

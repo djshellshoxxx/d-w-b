@@ -49,6 +49,22 @@ for (const step of [50, 3600000, -3000, -20000]) {
   });
 }
 
+// The other order: the Bridge was loaded before the step and keeps its old origin; the tool page is current.
+for (const step of [3600000, -20000]) {
+  test(`Play works when the Bridge loaded before a ${step} ms clock step`, async t => {
+    const { client, calls } = await fixture(t);
+    const toolOrigin = performance.timeOrigin;
+    let origin = toolOrigin;
+    Object.defineProperty(performance, 'timeOrigin', { configurable: true, get: () => origin });
+    t.after(() => { delete performance.timeOrigin; });
+    const send = client.send.bind(client);
+    client.send = (type, values) => { send(type, values); if (type === 'request') origin = toolOrigin - step; };
+    origin = toolOrigin;
+    await client.request('play');
+    assert.deepEqual(calls, ['play']);
+  });
+}
+
 test('the host still refuses a start whose deadline has passed or lies beyond the request window', async t => {
   const { host, client, calls } = await fixture(t);
   const answers = [];

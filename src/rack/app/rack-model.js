@@ -57,6 +57,9 @@ export class RackModel extends EventTarget {
   #history = null;
   #loaded = null;
   #closed = false;
+  // Holding the lock is not enough to write: not while the stored rack is being read, nor while handing it back.
+  #held = false;
+  #handover = 0;
 
   /**
    * @param {{store: import('../store.js').RackStore}} options
@@ -76,8 +79,8 @@ export class RackModel extends EventTarget {
   /** What the last load found: `{source, needsSave, persistence, warnings}` (null before load). */
   get loaded() { return this.#loaded; }
 
-  /** True when this page may change the rack (it holds the store's write lock). */
-  get writable() { return !this.#closed && this.#store.writer; }
+  /** True when this page may change the rack (it holds the store's write lock and the rack it shows is current). */
+  get writable() { return !this.#closed && !this.#held && this.#store.writer; }
 
   get canUndo() { return Boolean(this.#history?.canUndo) && this.writable; }
   get canRedo() { return Boolean(this.#history?.canRedo) && this.writable; }
@@ -101,20 +104,49 @@ export class RackModel extends EventTarget {
   /**
    * Take the write lock (when free) and read the saved rack. A rack that is shown but not yet saved (migration,
    * recovery, default after corruption) is saved at once, which also keeps the unreadable copy as a labelled backup.
+   * @param {{write?:boolean}} [options] `write: false` only reads: no lock, nothing saved
    * @returns {Promise<object>} the store's load result
    */
-  async load() {
-    await this.#store.acquireWriter();
+  async load({ write = true } = {}) {
+    if (write) await this.#store.acquireWriter();
     return this.#adopt(await this.#store.load());
   }
 
   /**
-   * Reload after the page claimed ownership, dropping unsaved changes of the viewer it was.
-   * @returns {Promise<object>}
+   * Become the writer, once this page owns the session: wait for the previous writer to let go, then read what it
+   * saved before anything here may write. A page that still holds the lock keeps its own, newer rack.
+   * @returns {Promise<object|null>} the load result, or null when the wait was ended by `release` or `close`
    */
-  async reload() {
-    await this.#store.acquireWriter();
-    return this.#adopt(await this.#store.load({ discardPending: true }));
+  async takeOver() {
+    this.#handover++;
+    if (this.#store.writer) {
+      this.#held = false;
+      return this.#loaded;
+    }
+    this.#held = true;
+    if (!(await this.#store.acquireWriter({ wait: true }))) return null;
+    const result = await this.#store.load({ discardPending: true });
+    if (!this.#store.writer) return null;
+    this.#held = false;
+    return this.#adopt(result);
+  }
+
+  /**
+   * Stop writing, save what is pending and free the lock (this page no longer owns the session). Ends a wait too.
+   * @returns {Promise<void>} rejects when the pending rack could not be saved; the lock and the rack are then kept
+   */
+  async release() {
+    const handover = ++this.#handover;
+    this.#held = true;
+    if (this.#store.writer) {
+      try { await this.#store.flush(); } catch (error) {
+        // A newer saved rack wins: retrying can never succeed, so let go. The pending rack stays in this page.
+        if (error?.code !== 'conflict') throw error;
+        if (handover === this.#handover) this.#store.releaseWriter();
+        throw error;
+      }
+    }
+    if (handover === this.#handover) this.#store.releaseWriter();
   }
 
   #adopt(result) {

@@ -239,8 +239,9 @@ function bytesOf(input) {
 }
 
 /**
- * Strictly decode a portable rack file. Accepts a v1 `.daewaeb-rack` envelope, and (migration) a legacy
- * Effects preset (`format: "daewaeb.effects"`). Never mutates its input; throws only RackError.
+ * Strictly decode a portable rack file. Accepts a v1 `.daewaeb-rack` envelope, the bare rack state that earlier
+ * builds offered as a backup download, and (migration) a legacy Effects preset (`format: "daewaeb.effects"`).
+ * Never mutates its input; throws only RackError.
  * @param {string|ArrayBuffer|ArrayBufferView} input file contents
  * @returns {{rack:object, exportedAt:string|null, migrated:boolean}} validated deep-frozen rack
  * @throws {RackError} codes: too-large, invalid-shape, encoding, parse, bad-magic, unsupported-version, ...
@@ -254,6 +255,7 @@ export function decodeRackFile(input) {
     try { parsed = JSON.parse(text.replace(/^﻿/u, '')); } catch { throw new RackError('parse', 'The rack file is not valid JSON.'); }
     const value = cloneData(parsed);
     if (isPlainObject(value) && value.format === 'daewaeb.effects') return { rack: migrateRack(value), exportedAt: null, migrated: true };
+    if (isPlainObject(value) && !Object.hasOwn(value, 'magic') && Array.isArray(value.cabinets)) return { rack: migrateRack(value), exportedAt: null, migrated: false };
     strictKeys(value, ['magic', 'version', 'rack'], ['exportedAt'], 'rack file');
     if (value.magic !== RACK_FILE_MAGIC) throw new RackError('bad-magic', 'This is not a dæwæb rack file.');
     if (typeof value.version !== 'number') throw new RackError('invalid-shape', 'Rack file version must be a number.');
@@ -291,6 +293,23 @@ export async function readRackFile(file) {
  */
 export function rackFileName(date = new Date()) {
   return `daewaeb-rack-${date.toISOString().slice(0, 10).replace(/-/g, '')}${RACK_FILE_EXTENSION}`;
+}
+
+/**
+ * The file a backup slot is downloaded as: an importable rack file, or the stored text as it is when it holds no
+ * readable rack (or one too large for the file envelope).
+ * @param {number} slot
+ * @param {string} text backup text
+ * @param {{now?:()=>number}} [options] clock seam
+ * @returns {{filename:string, text:string, type:string}}
+ */
+export function rackBackupDownload(slot, text, options = {}) {
+  const name = `daewaeb-rack-backup-${slot + 1}`;
+  try {
+    return { filename: `${name}${RACK_FILE_EXTENSION}`, text: encodeRackFile(parseRack(text), options), type: 'application/json' };
+  } catch {
+    return { filename: `${name}.txt`, text, type: 'text/plain' };
+  }
 }
 
 /**
@@ -517,6 +536,9 @@ export class RackStore extends EventTarget {
   #running = null;
   #writer = false;
   #release = null;
+  #acquiring = null;
+  #abort = null;
+  #lockEpoch = 0;
   #closed = false;
   #state = 'idle';
   #error = null;
@@ -589,9 +611,10 @@ export class RackStore extends EventTarget {
   /**
    * Take write ownership of this session's rack through a Web Lock (`daewaeb:rack:<session>`). Without the
    * Web Locks API the compare-and-swap still prevents silent overwrites and a warning is recorded.
-   * @returns {Promise<boolean>} false when another page owns the session (this store stays read-only)
+   * @param {{wait?:boolean}} [options] `wait`: queue behind the current holder; `releaseWriter` and `close` end the wait
+   * @returns {Promise<boolean>} false when another page holds the lock, or the wait was ended
    */
-  async acquireWriter() {
+  async acquireWriter({ wait = false } = {}) {
     this.#assertOpen();
     if (this.#writer) return true;
     if (!this.#locks || typeof this.#locks.request !== 'function') {
@@ -600,20 +623,33 @@ export class RackStore extends EventTarget {
       this.#setState(this.#state);
       return true;
     }
-    const acquired = await new Promise((resolve, reject) => {
-      this.#locks.request(`daewaeb:rack:${this.#session}`, { ifAvailable: true }, async lock => {
-        if (!lock || this.#closed) { resolve(false); return; }
+    if (this.#acquiring) return this.#acquiring;
+    const epoch = this.#lockEpoch;
+    const given = () => this.#closed || epoch !== this.#lockEpoch;
+    const abort = wait ? new AbortController() : null;
+    this.#abort = abort;
+    const request = new Promise((resolve, reject) => {
+      this.#locks.request(`daewaeb:rack:${this.#session}`, wait ? { signal: abort.signal } : { ifAvailable: true }, async lock => {
+        if (!lock || given()) { resolve(false); return; }
         await new Promise(release => { this.#release = release; resolve(true); });
-      }).catch(reject);
-    });
-    this.#writer = acquired && !this.#closed;
-    if (!this.#writer && this.#release) this.#release();
-    this.#setState(this.#state);
-    return this.#writer;
+      }).catch(error => (abort?.signal.aborted ? resolve(false) : reject(error)));
+    }).then(acquired => {
+      // Given up between the grant and here: releaseWriter has already freed the lock.
+      if (given()) return false;
+      this.#writer = acquired;
+      this.#setState(this.#state);
+      return acquired;
+    }).finally(() => { if (this.#acquiring === request) this.#acquiring = null; });
+    this.#acquiring = request;
+    return request;
   }
 
-  /** Give up write ownership (pending changes stay in memory; export them if needed). */
+  /** Give up write ownership, or the wait for it (pending changes stay in memory; export them if needed). */
   releaseWriter() {
+    this.#lockEpoch++;
+    this.#acquiring = null;
+    this.#abort?.abort();
+    this.#abort = null;
     this.#writer = false;
     const release = this.#release;
     this.#release = null;

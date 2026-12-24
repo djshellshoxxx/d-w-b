@@ -197,7 +197,11 @@ export class CloseupManager {
       await Promise.race([Promise.allSettled(saves), new Promise(resolve => { timer = setTimeout(resolve, this.#opts.flushMs); })]);
       clearTimeout(timer);
     }
-    const stay = this.#hasUnsavedWork() && !window.confirm(`${this.#current.title} has unsaved work or a running recording. If you close it now, you may lose it.\n\nClose anyway?`);
+    const question = () => {
+      const work = this.#current.tool === 'recorder' ? 'unsaved work or a running recording' : 'unsaved work';
+      return `${this.#current.title} has ${work}. If you close it now, you may lose it.\n\nClose anyway?`;
+    };
+    const stay = this.#hasUnsavedWork() && !window.confirm(question());
     if (this.#iframe !== frame) return true; // already torn down by destroy()
     if (stay) {
       this.#setState('ready');

@@ -159,9 +159,36 @@ test('closing again during the wait joins it: one flush, one prompt', async t =>
   await settle();
   assert.equal(page.flushes, 1);
   assert.equal(h.log.confirms.length, 1);
+});
+
+test('a held Escape key does not ask again', async t => {
+  // No flush to wait for, so every close asks at once: a repeat that got through would be seen.
+  const h = setup(t), page = toolPage({ pending: true });
+  h.open(page);
+  h.escape();
+  await settle();
+  assert.equal(h.log.confirms.length, 1);
   assert.equal(h.escape({ repeat: true }).defaultPrevented, true);
   await settle();
-  assert.equal(h.log.confirms.length, 1, 'a held Escape key does not ask again');
+  assert.equal(h.log.confirms.length, 1);
+  h.escape();
+  await settle();
+  assert.equal(h.log.confirms.length, 2, 'a second press asks again');
+});
+
+test('only a tool that records is said to have a running recording', async t => {
+  const h = setup(t);
+  for (const tool of ['recorder', 'piano-roll']) {
+    h.open(toolPage({ pending: true }), tool);
+    assert.equal(await h.manager.close(), false);
+    h.setAnswer(true);
+    assert.equal(await h.manager.close(), true);
+    h.setAnswer(false);
+  }
+  const [recorder, , pianoRoll] = h.log.confirms;
+  assert.match(recorder, /recorder has unsaved work or a running recording\./);
+  assert.match(pianoRoll, /piano-roll has unsaved work\. /);
+  assert.doesNotMatch(pianoRoll, /recording/);
 });
 
 test('events that run while the question is open neither ask twice nor break it', async t => {

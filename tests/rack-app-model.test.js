@@ -2,8 +2,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { RackStore, MemoryBackend, encodeRackFile } from '../src/rack/store.js';
-import { createDefaultRack, applyCommand } from '../src/rack/core/rack-state.js';
+import { createDefaultRack, applyCommand, serializeRack } from '../src/rack/core/rack-state.js';
 import { RackModel, chooseDomain, focusDomain, READ_ONLY_MESSAGE } from '../src/rack/app/rack-model.js';
+import { queueLocks } from './rack-store-fake.js';
 
 const makeStore = (backend = new MemoryBackend(), options = {}) => new RackStore({ session: 'qa', backend, locks: null, debounceMs: 0, ...options });
 const eq = state => state.devices.find(d => d.kind === 'contour-eq');
@@ -139,4 +140,122 @@ test('the coalescing time window reaches the history', async t => {
   model.apply({ type: 'setParam', id: target.id, param, value: 2 }, meta);
   assert.equal(model.undoDepth, 2);
   await model.close();
+});
+
+// ---------------------------------------------------------------- write access follows session ownership
+
+const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+const bypassed = model => eq(model.state).bypassed === true;
+
+async function pair() {
+  const backend = new MemoryBackend(), locks = queueLocks();
+  const one = () => new RackModel({ store: makeStore(backend, { locks, debounceMs: 60000, maxWaitMs: 60000 }) });
+  return { backend, locks, first: one(), second: one() };
+}
+
+test('a rack loaded without write access takes no lock and writes nothing', async () => {
+  const { backend, locks, first } = await pair();
+  await first.load({ write: false });
+  assert.equal(first.writable, false);
+  assert.equal(locks.held.size, 0);
+  assert.equal(backend.snapshot().size, 0);
+  await first.close();
+});
+
+test('taking over waits for the holder and loads its last edits before this page may write', async () => {
+  const { first, second } = await pair();
+  await first.load();
+  await second.load({ write: false });
+  const taking = second.takeOver();
+  await tick();
+  assert.equal(second.writable, false);
+  first.apply({ type: 'bypass', id: eq(first.state).id }); // still pending: the save is debounced
+  const writableOnLoad = [];
+  second.addEventListener('change', () => writableOnLoad.push([bypassed(second), second.writable]));
+  await first.release();
+  assert.ok(await taking);
+  assert.equal(bypassed(second), true);
+  assert.equal(second.writable, true);
+  assert.deepEqual(writableOnLoad, [[true, true]]);
+  await first.close(); await second.close();
+});
+
+test('the lock is held but edits are refused until the stored rack has been read', async () => {
+  const { backend, first } = await pair();
+  await first.load({ write: false });
+  const run = backend.run.bind(backend);
+  let open;
+  const gate = new Promise(resolve => { open = resolve; });
+  backend.run = async (mode, work) => { await gate; return run(mode, work); };
+  const taking = first.takeOver();
+  await tick();
+  assert.equal(first.store.writer, true);
+  assert.equal(first.writable, false);
+  assert.throws(() => first.apply({ type: 'bypass', id: eq(first.state).id }), error => error.code === 'read-only');
+  open();
+  await taking;
+  assert.equal(first.writable, true);
+  await first.close();
+});
+
+test('release refuses further edits, saves the pending ones and then frees the lock', async () => {
+  const { backend, locks, first } = await pair();
+  await first.load();
+  first.apply({ type: 'bypass', id: eq(first.state).id });
+  const releasing = first.release();
+  assert.equal(first.writable, false);
+  await releasing;
+  await tick();
+  assert.equal(locks.held.size, 0);
+  assert.equal(first.dirty, false);
+  assert.equal(JSON.parse(backend.snapshot().get('rack:qa').latest.json).devices.find(d => d.kind === 'contour-eq').bypassed, true);
+  await first.close();
+});
+
+test('a release that cannot save keeps the lock and the edit, and a page that takes over again still has it', async () => {
+  const { backend, locks, first } = await pair();
+  await first.load();
+  await first.flush();
+  first.apply({ type: 'bypass', id: eq(first.state).id });
+  const edited = serializeRack(first.state);
+  backend.failWrites(new DOMException('full', 'QuotaExceededError'));
+  await assert.rejects(first.release(), error => error.code === 'quota-exceeded');
+  assert.equal(locks.held.size, 1);
+  assert.equal(first.dirty, true);
+  assert.equal(first.writable, false);
+  await first.takeOver();
+  assert.equal(first.writable, true);
+  assert.equal(serializeRack(first.state), edited, 'nothing was reloaded over the unsaved edit');
+  await first.flush();
+  assert.equal(first.dirty, false);
+  await first.close();
+});
+
+test('taking over while a release is still saving keeps the lock', async () => {
+  const { locks, first } = await pair();
+  await first.load();
+  first.apply({ type: 'bypass', id: eq(first.state).id });
+  const releasing = first.release();
+  await first.takeOver();
+  await releasing;
+  await tick();
+  assert.equal(first.writable, true);
+  assert.equal(locks.held.size, 1);
+  await first.close();
+});
+
+test('release or close while waiting ends the wait', async () => {
+  for (const leave of ['release', 'close']) {
+    const { locks, first, second } = await pair();
+    await first.load();
+    await second.load({ write: false });
+    const taking = second.takeOver();
+    await second[leave]();
+    assert.equal(await taking, null, leave);
+    assert.equal(second.writable, false, leave);
+    assert.equal(locks.queued, 0, leave);
+    await first.close();
+    await tick();
+    assert.equal(locks.held.size, 0, leave);
+  }
 });

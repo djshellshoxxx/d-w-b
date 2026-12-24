@@ -14,13 +14,15 @@ const settings = values => ({ type: 'settings.set', values });
 
 // SnapshotStore validation, comparison and rotation run unchanged on this one-record transaction stand-in.
 function storage() {
-  const records = new Map(), state = { fail: false, writes: 0 };
+  // `hold` is a promise that keeps writes from completing, so a test can see who waits for them.
+  const records = new Map(), state = { fail: false, writes: 0, hold: null };
   const db = { transaction() {
     let staged = null, aborted = false;
     const tx = { abort() { aborted = true; queueMicrotask(() => tx.onabort()); }, objectStore: () => ({
       get(key) {
         const request = {};
-        queueMicrotask(() => {
+        queueMicrotask(async () => {
+          await state.hold;
           request.result = structuredClone(records.get(key));
           request.onsuccess();
           if (aborted) return;
@@ -119,12 +121,21 @@ test('flushAutosave saves now, and only what autosave would save', async t => {
 });
 
 test('flushAutosave during a connection waits for the save that connecting makes', async t => {
-  const { tool, names } = await setup(t);
+  const { tool, state, names } = await setup(t);
   await tool.dispatch(rename('Edited, then Connect'));
+  let finishWrite;
+  state.hold = new Promise(resolve => { finishWrite = resolve; });
   const connecting = tool.connect();
   await Promise.resolve(); await Promise.resolve();
   assert.equal(tool.mode, 'connecting');
-  await tool.flushAutosave();
+  let flushed = false;
+  const flushing = tool.flushAutosave().then(() => { flushed = true; });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(flushed, false, 'the write that connecting makes is still running');
+  assert.equal(state.writes, 0);
+  finishWrite();
+  await flushing;
+  assert.equal(state.writes, 1);
   assert.deepEqual(await names(), ['Edited, then Connect', null]);
   await connecting;
   assert.equal(tool.mode, 'connected');

@@ -76,7 +76,9 @@ The live region announces what was undone or redone and which history it was.
 `RackModel` loads through `RackStore.load()`. A damaged record gives the default rack plus a tray warning
 (`corrupt-fallback`, `recovered-previous`, `legacy-migrated`, `storage-unavailable`); the unreadable data is kept as a
 labelled backup. Saves are debounced; `flush` runs on hidden-visibility, `pagehide` and the unload guard. Import writes a
-`pre-import` backup first. The writer lock (`daewaeb:rack:<session>`) is held by the owner only.
+`pre-import` backup first. The writer lock (`daewaeb:rack:<session>`) is held by the owner only: a page loads the rack
+read-only, takes the lock (waiting for it) after it has won the session lock, and saves and frees it if it loses the
+session.
 
 The unload guard (`beforeunload`) fires when the project has unsaved work (`SessionHost.hasUnsavedWork()`) or the rack
 model is dirty and not yet flushed. It stays quiet otherwise. The page is bfcache-friendly: `pagehide` disposes, and a
