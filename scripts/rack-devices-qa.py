@@ -28,6 +28,7 @@ import queue
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 
 from playwright.sync_api import sync_playwright
@@ -39,9 +40,8 @@ KINDS = ['power', 'bridge', 'sequencer', 'synth', 'drums', 'mixer', 'monitor', '
 AXE_CANDIDATES = [
     os.environ.get('AXE_CORE', ''),
     str(ROOT / 'node_modules/axe-core/axe.min.js'),
-    '/tmp/claude-0/s/754520404339/scratchpad/qa/node_modules/axe-core/axe.min.js',
 ]
-DEFAULT_SHOTS = '/tmp/claude-0/s/754520404339/scratchpad/shots/devices'
+DEFAULT_SHOTS = str(Path(tempfile.gettempdir()) / 'dwb-qa-shots' / 'devices')
 
 # kind -> param ids that must be reachable (and change the rack state from the keyboard / a click)
 PARAMS = {
@@ -102,6 +102,10 @@ EMPTY = {
     'monitor': ("u => u.querySelector('[aria-label=\"Left level\"]')?.getAttribute('aria-valuenow')", r'^0$'),
     'recorder': ("u => u.querySelector('.dwb-seg[aria-label=\"Elapsed time\"] .dwb-sr')?.textContent", r'^-- -- --\.-$'),
 }
+
+
+# The Bridge keys are off until its session owner reports what it can do.
+OWNER_READY = {key: True for key in ('owner', 'canPlay', 'canCancel', 'canLoop', 'canEdit', 'canSave', 'canAttachMix', 'canExportWav')}
 
 
 def serve():
@@ -171,6 +175,12 @@ class Unit:
         self.page.wait_for_selector('html[data-ready="1"]', timeout=15000)
         self.page.wait_for_timeout(350)
         self.unit = self.page.locator(f'.dwb-unit[data-device="{kind}"]')
+        if kind == 'bridge' and 'live=none' not in query:
+            self.page.evaluate("""allowed => {
+                const live = structuredClone(window.__devices.live);
+                Object.assign(live.telemetry.bridge, allowed);
+                window.__devices.setLive(live);
+            }""", OWNER_READY)
 
     def close(self):
         self.context.close()

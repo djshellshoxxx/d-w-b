@@ -184,7 +184,7 @@ Every component fires bubbling `CustomEvent`s on its element:
 * `input` while the value changes, `change` when a gesture ends. `detail = { param, value, norm, source }`
   (`action` is present for buttons declared with `action`).
 * The chassis listens on the root: `input` with a `param` declared in the kind -> `setParam`
-  (`meta = {label, coalesce:'param:<id>:<param>', coalesceMs:600}`, so a whole drag is one undo step and a later gesture is another);
+  (`meta = {label, coalesce:'param:<id>:<param>', coalesceMs:600}`, so a drag without a pause of 600 ms is one undo step and a later gesture is another);
   `param:'power'` -> `bypass`; `action` -> `opts.onAction(device, action, value)` and a `dwb-action`
   `CustomEvent {id, action, value}` on the root.
 

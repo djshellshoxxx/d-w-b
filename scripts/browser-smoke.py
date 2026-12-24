@@ -26,6 +26,7 @@ from bridge_transport_checks import check_bridge_urgent_transport
 from text_authority_probe import check_text_authority_probe
 from recovery_checks import check_recovery_regressions
 from rack_faceplate_checks import check_rack_faceplates
+from rack_controls_checks import check_rack_controls
 from piano_focus_checks import check_piano_focus
 from effects_timing_checks import check_effects_timing
 
@@ -2924,6 +2925,7 @@ def run(browser_name):
                 print('Bridge owner and rack: passed', flush=True)
                 check_rack_home(browser, origin)
                 check_rack_faceplates(browser, origin)
+                check_rack_controls(browser, origin)
                 check_rack_signal_routing(browser, origin)
                 for route, selector in [('mixer', '#mixer-workspace'), ('piano-roll', '#piano-grid')]:
                     page.goto(origin + '/' + route + '/', wait_until='domcontentloaded')

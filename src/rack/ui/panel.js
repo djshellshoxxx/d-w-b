@@ -30,7 +30,7 @@ function buildItem(item, ctx) {
     case 'vents': c = { el: vents({ w: item.w, h: item.h }), kind: 'vents', destroy() {} }; break;
     default: c = { el: h('span', { class: 'dwb-spacer', style: { '--w': item.w ?? 4, '--h': item.h ?? 4 }, 'aria-hidden': 'true' }), kind: 'spacer', destroy() {} };
   }
-  if (item.title) c.el.title = item.title;
+  if (item.title) (c.jack ?? c.el).title = item.title;
   if (item.disabled && c.control) setControlDisabled(c, true, item.disabled);
   return c;
 }
