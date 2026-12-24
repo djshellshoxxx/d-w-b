@@ -141,12 +141,10 @@ def check_plugin_persistence(browser, origin):
 
     try:
         def leave(page):
-            """Close the tab as a user does: the page may ask first, and the answer is yes. Returns the next tab with the same rack."""
-            with page.expect_event('close', timeout=SLOW):
-                page.close(run_before_unload=True)
-            page = watch(context.new_page())
-            open_rack(page, origin, session='plugin-persistence')
-            return page
+            """Reload from inside the page: it may ask first, and the answer is yes."""
+            page.evaluate("() => { window.leaving = true; setTimeout(() => location.reload(), 0); }")
+            page.wait_for_function('() => !window.leaving && window.__dawRack', timeout=SLOW)
+            expect(page.locator('#owner-badge')).to_have_text('Session owner', timeout=SLOW)
 
         page = watch(context.new_page())
         open_rack(page, origin, session='plugin-persistence')
@@ -298,7 +296,7 @@ def check_plugin_persistence(browser, origin):
             raise AssertionError(f'a page that goes to the background does not store the edit at once (edit, before, after, ms): {tries}')
         saved(page)
         page.evaluate(HOLD, [-50, -55])
-        page = leave(page)
+        leave(page)
         assert prompts == ['beforeunload'], f'leaving with an unstored edit must ask once, got {prompts}'
         start_audio(page)
         assert_running(page, stored(page), 'after leaving in the middle of an edit')
@@ -321,7 +319,7 @@ def check_plugin_persistence(browser, origin):
               window.__dawRack.actions.run('wclap', 'plugin-param', { id: '0', value: db });
               setTimeout(done, wait);
             })""", [db, wait])
-            page = leave(page)
+            leave(page)
             assert prompts or stored(page) == db, f'an edit was lost without a warning {wait} ms after it was made'
             start_audio(page)
 
