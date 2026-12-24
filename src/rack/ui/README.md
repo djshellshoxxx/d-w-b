@@ -97,7 +97,7 @@ change a value, `param`. A control with a `param` emits `input` events (section 
 | `spacer` | `w` `h` mm | Empty space. |
 
 `bind` connects an item to live data: `meter.peak`, `meter.rms`, `telemetry.<key>`, `status.<key>`.
-The chassis passes `live` to `el.dwbLive(live, deviceId)` on every `RackView.update(state, live)`.
+The chassis passes `live` to `el.dwbLive(live, deviceId)` when the unit's own readings changed (see section 4).
 
 ## 3. Two complete examples
 
@@ -194,8 +194,11 @@ Element protocol of what `renderFront` returns (`panel()` implements all of it f
 | --- | --- |
 | `el.dwb = { model, controls, byId, set(param, value), setMany(params), update(device, live), live(live, id), destroy() }` | Handle for your code. |
 | `el.dwbUpdate(device, live)` | Called when `device.params`, `bypassed` or `name` changed (keyed diff, only for that unit). |
-| `el.dwbLive(live, id)` | Called on every `RackView.update(state, live)` for the `bind` items. |
+| `el.dwbLive(live, id)` | Called by `RackView.update(state, live)` when `live.telemetry[id]`, `live.meters[id]` or `live.status[id]` changed. A unit also gets it for 2 s after its last change or input, and at least once a second. |
 | `ctx` passed to `renderFront(device, ctx)` | `{state, device, descriptor, dispatch(cmd, meta), setParam(param, value), compact, live}` |
+
+`RackView.update` runs ten times a second, so nothing may be written that did not change: the kit's `set()` methods
+compare first, and `dom.js` has `setText`, `setAttr`, `setProp` and `setStyle` for your own elements.
 
 If `renderFront` returns something that is not a `.dwb-panel`, the chassis wraps it in a black panel
 with ears. If it returns `null` or throws, `placeholderPanel` is shown and the error is logged and
@@ -261,7 +264,7 @@ captioned "(front)", so every cable end is reachable in the rear view. `el.dwbJa
 
 | Member | |
 | --- | --- |
-| `update(state, live?)` | Keyed diff. Unchanged devices keep their DOM; param-only changes call `dwbUpdate`. |
+| `update(state, live?)` | Keyed diff. Unchanged devices keep their DOM; param-only changes call `dwbUpdate`. The same `state` object again only updates the units whose readings changed. |
 | `setView('front'|'rear')`, `toggleView()`, `flipUnit(id)` | Global view (clears per-unit flips) / one unit. |
 | `openMenu(id, anchor)`, `closeMenu(restoreFocus)`, `startKeyboardMove(id)` | |
 | `toggleConnections(force?)`, `focusUnit(id)`, `announce(text)`, `setTheme(theme)` | |

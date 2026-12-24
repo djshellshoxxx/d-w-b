@@ -12,6 +12,7 @@ import {
   logSpace, signed, readLive
 } from './c2-common.js';
 import { h } from '../ui/kit.js';
+import { setAttr } from '../ui/dom.js';
 
 export const KIND = 'contour-eq';
 /** Actions this front can emit. */
@@ -231,8 +232,8 @@ export function front(ctx) {
   function paint(live) {
     screenApi.draw(eqScene(params));
     const text = describeEq(params);
-    hotspot.setAttribute('aria-label', text);
-    hotspot.title = text;
+    setAttr(hotspot, 'aria-label', text);
+    setAttr(hotspot, 'title', text);
     paintMeters(live);
   }
   paint(ctx.live);

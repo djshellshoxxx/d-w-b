@@ -5,6 +5,8 @@
 // No markup is ever parsed from input: paths are built from clamped numbers, text goes through textContent
 // (or is escaped in `sceneToSvg`). MIT licence.
 
+import { setAttr, setProp, setText } from '../../ui/dom.js';
+
 /** The "no reading" glyph for every text readout that has no data. */
 export const EM_DASH = '—';
 
@@ -132,9 +134,9 @@ export function mountScene(host, sc, o = {}) {
   const nodes = new Map();
   let signature = '';
   const apply = next => {
-    svg.setAttribute('viewBox', `0 0 ${num(next.w)} ${num(next.h)}`);
-    svg.setAttribute('aria-label', next.label);
-    svg.dataset.empty = next.empty ? '1' : '0';
+    setAttr(svg, 'viewBox', `0 0 ${num(next.w)} ${num(next.h)}`);
+    setAttr(svg, 'aria-label', next.label);
+    setProp(svg.dataset, 'empty', next.empty ? '1' : '0');
     const sig = next.layers.map(l => l.key).join(',') + '|' + next.texts.map(t => t.key).join(',');
     if (sig !== signature) {
       signature = sig;
@@ -145,16 +147,15 @@ export function mountScene(host, sc, o = {}) {
     }
     for (const l of next.layers) {
       const n = nodes.get(l.key);
-      if (n.getAttribute('d') !== l.d) n.setAttribute('d', l.d);
-      const cls = `l-${l.cls}`;
-      if (n.getAttribute('class') !== cls) n.setAttribute('class', cls);
+      setAttr(n, 'd', l.d);
+      setAttr(n, 'class', `l-${l.cls}`);
     }
     for (const t of next.texts) {
       const n = nodes.get(t.key);
-      if (n.textContent !== t.text) n.textContent = t.text;
-      n.setAttribute('x', num(t.x)); n.setAttribute('y', num(t.y)); n.setAttribute('font-size', num(t.size));
-      n.setAttribute('text-anchor', t.anchor);
-      if (n.getAttribute('class') !== t.cls) n.setAttribute('class', t.cls);
+      setText(n, t.text);
+      setAttr(n, 'x', num(t.x)); setAttr(n, 'y', num(t.y)); setAttr(n, 'font-size', num(t.size));
+      setAttr(n, 'text-anchor', t.anchor);
+      setAttr(n, 'class', t.cls);
     }
   };
   apply(sc);

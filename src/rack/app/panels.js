@@ -3,7 +3,8 @@
 // advanced timing settings and the rack's own file/backup tools. It is a native <dialog> opened from the Bridge unit
 // (Chkpt key or the unit's screen); the page keeps working behind it. All state comes from the SessionHost, the
 // RackModel and real engine statistics. MIT licence.
-import { h } from '../ui/kit.js';
+import { h, setControlDisabled } from '../ui/kit.js';
+import { sameReading, setProp, setText } from '../ui/dom.js';
 import { formatPosition } from '../../core/project.js';
 import { formatMidi } from './session-host.js';
 import { MediaControlsView } from '../../media-controls.js';
@@ -19,6 +20,34 @@ const FILE_KINDS = Object.freeze({
 const percentOf = value => `${Math.round(value * 100)}%`;
 const peerLabels = Object.freeze({ 'piano-roll': 'Piano roll', mixer: 'Mixer' });
 const dbfs = peak => (peak > 0.000001 ? `${(20 * Math.log10(peak)).toFixed(1)} dBFS` : '−∞ dBFS');
+
+/**
+ * A list with one row per key. A row stays the same element for as long as its key is listed, so a button in it gets the
+ * click that began on it and keeps the keyboard focus.
+ * @param {HTMLElement} list
+ * @param {string} empty text shown when there are no items
+ * @param {(item:any)=>any} keyOf
+ * @param {(item:any)=>{el:HTMLElement, update?:(item:any)=>void}} build
+ * @returns {(items:any[])=>void}
+ */
+function keyedList(list, empty, keyOf, build) {
+  const rows = new Map();
+  const none = h('li', { class: 'dwb-dim', text: empty });
+  return items => {
+    const keys = new Set(items.map(keyOf));
+    for (const [key, row] of rows) if (!keys.has(key)) { row.el.remove(); rows.delete(key); }
+    let last = null;
+    for (const item of items) {
+      const key = keyOf(item);
+      if (!rows.has(key)) rows.set(key, build(item));
+      const row = rows.get(key), place = last ? last.nextSibling : list.firstChild;
+      row.update?.(item);
+      if (place !== row.el) list.insertBefore(row.el, place);
+      last = row.el;
+    }
+    if (last) none.remove(); else if (none.parentNode !== list) list.append(none);
+  };
+}
 
 /** Time label of a recovery snapshot. */
 function snapshotLabel(item, which) {
@@ -36,10 +65,12 @@ export class StudioDialog {
   #dialog;
   #updaters = [];
   #inputs = new Map();
-  #peerList;
-  #midiList;
-  #backupList;
+  #peerRows;
+  #midiRows;
+  #backupRows;
   #mediaView;
+  #mediaRead;
+  #mediaSeen = null;
   #lastFocus = null;
 
   /**
@@ -99,7 +130,7 @@ export class StudioDialog {
   #button(id, label, run, { name = '', exclusive = false, can = null, danger = false } = {}) {
     const button = h('button', { type: 'button', id, text: label, ...(danger ? { 'data-danger': '' } : {}) });
     button.addEventListener('click', () => this.#opts.session.perform(run, { name: name || id, exclusive }));
-    if (can) this.#updaters.push(() => { button.disabled = !this.#opts.session.can()[can]; });
+    if (can) this.#updaters.push(() => setProp(button, 'disabled', !this.#opts.session.can()[can]));
     return button;
   }
 
@@ -129,8 +160,8 @@ export class StudioDialog {
       set(input.valueAsNumber * scale);
     });
     this.#updaters.push(() => {
-      if (document.activeElement !== input) input.value = String(value(this.#opts.session.project));
-      input.disabled = !this.#opts.session.can().edit;
+      if (document.activeElement !== input) setProp(input, 'value', String(value(this.#opts.session.project)));
+      setProp(input, 'disabled', !this.#opts.session.can().edit);
     });
     return h('label', { class: 'dwb-field' }, h('span', { text: label }), input);
   }
@@ -146,9 +177,9 @@ export class StudioDialog {
       if (!name.checkValidity()) return;
       session.perform(() => controller().dispatch({ type: 'project.rename', name: name.value }), { name: 'rename' });
     });
-    this.#updaters.push(() => { if (document.activeElement !== name) name.value = session.project.name; name.disabled = !session.can().edit; });
+    this.#updaters.push(() => { if (document.activeElement !== name) setProp(name, 'value', session.project.name); setProp(name, 'disabled', !session.can().edit); });
     const saveStatus = this.#text('save-status');
-    this.#updaters.push(() => { saveStatus.textContent = controller().saveStatus ?? ''; });
+    this.#updaters.push(() => setText(saveStatus, controller().saveStatus));
 
     const project = this.#section('project', 'Project',
       h('label', { class: 'dwb-field' }, h('span', { text: 'Name' }), name),
@@ -184,11 +215,11 @@ export class StudioDialog {
       const c = controller();
       const [lt, ln] = snapshotLabel(c.snapshots?.latest, 'latest');
       const [pt, pn] = snapshotLabel(c.snapshots?.previous, 'previous');
-      latest[0].textContent = lt; latest[1].textContent = ln; previous[0].textContent = pt; previous[1].textContent = pn;
-      migrate.hidden = !session.ready || c.store !== c.legacyStore;
+      setText(latest[0], lt); setText(latest[1], ln); setText(previous[0], pt); setText(previous[1], pn);
+      setProp(migrate, 'hidden', !session.ready || c.store !== c.legacyStore);
       const can = session.can();
-      rescue.forEach((button, i) => { button.hidden = !can[`rescue-${['latest', 'previous'][i]}`]; });
-      rescueNote.hidden = rescue.every(button => button.hidden);
+      rescue.forEach((button, i) => setProp(button, 'hidden', !can[`rescue-${['latest', 'previous'][i]}`]));
+      setProp(rescueNote, 'hidden', rescue.every(button => button.hidden));
     });
     const recovery = this.#section('checkpoints', 'Checkpoints and recovery',
       h('dl', { class: 'dwb-pairs' }, h('dt', { text: 'Latest' }), h('dd', {}, latest[0], ' · ', latest[1]), h('dt', { text: 'Previous' }), h('dd', {}, previous[0], ' · ', previous[1])),
@@ -198,23 +229,23 @@ export class StudioDialog {
     const mixStatus = this.#text('mix-status');
     this.#updaters.push(() => {
       const c = controller();
-      mixStatus.textContent = c.hasAttachedMix ? `Mix attached · ${c.project.transport.loop ? 'Loop region repeats at original audio speed' : 'Single-pass playback'}. Save bundle includes audio. WAV export plays the complete mix once.`
+      setText(mixStatus, c.hasAttachedMix ? `Mix attached · ${c.project.transport.loop ? 'Loop region repeats at original audio speed' : 'Single-pass playback'}. Save bundle includes audio. WAV export plays the complete mix once.`
         : c.store !== c.combinedStore ? 'To attach a mixer file, save a checkpoint and choose Migrate recovery.'
-          : 'Choose a .daewaeb-mix file from the imported-audio mixer.';
+          : 'Choose a .daewaeb-mix file from the imported-audio mixer.');
     });
     const stems = h('section', { id: 'media-controls', class: 'media-controls panel', hidden: '' });
-    this.#mediaView = new MediaControlsView(stems, {
-      read: () => ({
-        media: controller().mediaControls ?? null,
-        attached: Boolean(controller().hasAttachedMix),
-        revision: controller().revision,
-        authority: controller().host,
-        epoch: controller().host?.epoch,
-        editable: Boolean(session.owner && session.can().edit && !session.disposed),
-        reason: 'Stem controls are available on the active Bridge owner after pending recovery or file operations finish.',
-      }),
-      dispatch: command => controller().dispatch(command),
+    this.#mediaRead = () => ({
+      media: controller().mediaControls ?? null,
+      attached: Boolean(controller().hasAttachedMix),
+      revision: controller().revision,
+      authority: controller().host,
+      epoch: controller().host?.epoch,
+      editable: Boolean(session.owner && session.can().edit && !session.disposed),
+      reason: 'Stem controls are available on the active Bridge owner after pending recovery or file operations finish.',
     });
+    this.#mediaView = new MediaControlsView(stems, { read: this.#mediaRead, dispatch: command => controller().dispatch(command) });
+    // A gesture that begins clears the last message without showing it; the next render does.
+    for (const type of ['pointerdown', 'keydown', 'input', 'click']) stems.addEventListener(type, () => { this.#mediaSeen = null; });
     const exportWav = this.#button('export-wav', 'Export WAV', () => controller().exportWav(), { name: 'exportWav', can: 'exportWav' });
     exportWav.title = 'Export the complete composition and audio once, including audio outside the loop region.';
     const mix = this.#section('mix', 'Audio mix and export',
@@ -230,20 +261,21 @@ export class StudioDialog {
     const ownerLabel = this.#text('owner-label');
     const ownerCaption = this.#text('owner-caption');
     const claim = this.#button('claim', 'Claim control', () => controller().claim(), { exclusive: true, can: 'claim' });
-    this.#peerList = h('ul', { id: 'peer-list', class: 'dwb-list', 'aria-label': 'Connected tools' });
+    const peerList = h('ul', { id: 'peer-list', class: 'dwb-list', 'aria-label': 'Connected tools' });
+    this.#peerRows = keyedList(peerList, 'No tool is connected. Tools work standalone.', peer => `${peer.id} ${peer.kind}`, peer => this.#peerRow(peer));
     const online = this.#text('connected-count');
     this.#updaters.push(() => {
       const owner = session.owner;
-      ownerLabel.textContent = !session.ready ? 'Starting Bridge' : owner ? 'Session owner' : 'Session unavailable';
-      ownerCaption.textContent = !session.ready ? 'Checking session ownership' : owner ? `Master clock · ${session.session}` : 'Claim control when the session is available';
-      claim.hidden = !session.ready || owner;
+      setText(ownerLabel, !session.ready ? 'Starting Bridge' : owner ? 'Session owner' : 'Session unavailable');
+      setText(ownerCaption, !session.ready ? 'Checking session ownership' : owner ? `Master clock · ${session.session}` : 'Claim control when the session is available');
+      setProp(claim, 'hidden', !session.ready || owner);
       const entries = session.peers();
-      online.textContent = `${new Set(entries.filter(p => p.state === 'connected').map(p => p.kind)).size} / 2 tools connected`;
-      this.#renderPeers(entries);
+      setText(online, `${new Set(entries.filter(p => p.state === 'connected').map(p => p.kind)).size} / 2 tools connected`);
+      this.#peerRows(entries);
     });
     const sessionSection = this.#section('session', 'Session',
       h('p', {}, h('strong', {}, ownerLabel), ' · ', ownerCaption, ' · session ', h('code', { id: 'session-id', text: session.session })),
-      h('div', { class: 'dwb-actions' }, claim), h('p', { class: 'dwb-note' }, online), this.#peerList);
+      h('div', { class: 'dwb-actions' }, claim), h('p', { class: 'dwb-note' }, online), peerList);
 
     // ------------------------------------------------------------ monitor
     const cells = {};
@@ -254,7 +286,11 @@ export class StudioDialog {
     cells['peak-label'].title = 'Measured mono monitoring peak';
     cells['output-latency'].title = 'Output latency reported by the browser, not round-trip latency';
     this.#updaters.push(() => this.#renderStats(cells));
-    this.#midiList = h('ol', { id: 'midi-log', class: 'dwb-list', 'aria-label': 'MIDI log' });
+    const midiList = h('ol', { id: 'midi-log', class: 'dwb-list', 'aria-label': 'MIDI log' });
+    this.#midiRows = keyedList(midiList, 'Press Play or audition a note.', entry => entry, entry => {
+      const line = formatMidi(entry);
+      return { el: h('li', {}, h('span', { text: line.time }), ' ', h('span', { text: line.bytes }), ' ', h('span', { text: line.source })) };
+    });
     const freeze = h('button', { type: 'button', id: 'freeze-midi', text: 'Freeze log', 'aria-pressed': 'false' });
     freeze.addEventListener('click', () => {
       const frozen = session.freezeMidi();
@@ -263,12 +299,12 @@ export class StudioDialog {
     });
     const clear = h('button', { type: 'button', id: 'clear-midi', text: 'Clear log' });
     clear.addEventListener('click', () => session.clearMidi());
-    const monitor = this.#section('monitor', 'Engine monitor', list, h('div', { class: 'dwb-actions' }, freeze, clear), this.#midiList);
+    const monitor = this.#section('monitor', 'Engine monitor', list, h('div', { class: 'dwb-actions' }, freeze, clear), midiList);
 
     // ------------------------------------------------------------ advanced
     const autosave = h('input', { type: 'checkbox', id: 'autosave' });
     autosave.addEventListener('change', () => edit({ type: 'settings.set', values: { autosave: autosave.checked } }));
-    this.#updaters.push(() => { if (document.activeElement !== autosave) autosave.checked = session.project.settings.autosave; autosave.disabled = !session.can().edit; });
+    this.#updaters.push(() => { if (document.activeElement !== autosave) setProp(autosave, 'checked', session.project.settings.autosave); setProp(autosave, 'disabled', !session.can().edit); });
     const t = (id, label, field, limits, valueOf, scope = 'settings') => this.#number(id, label, field, { ...limits, value: valueOf, set: v => edit({ type: `${scope}.set`, values: { [field]: v } }) });
     const advanced = this.#section('advanced', 'Advanced timing',
       h('div', { class: 'dwb-grid' },
@@ -282,11 +318,16 @@ export class StudioDialog {
         h('label', { class: 'dwb-field dwb-check' }, autosave, h('span', { text: 'Autosave' }))));
 
     // ------------------------------------------------------------ rack
-    this.#backupList = h('ul', { id: 'rack-backups', class: 'dwb-list', 'aria-label': 'Rack backups' });
+    const backupList = h('ul', { id: 'rack-backups', class: 'dwb-list', 'aria-label': 'Rack backups' });
+    this.#backupRows = keyedList(backupList, 'No rack backups yet. A backup is kept when an import or a recovery replaces the saved rack.', meta => meta.slot, ({ slot }) => {
+      const text = h('span'), button = h('button', { type: 'button', text: 'Download', 'aria-label': `Download rack backup ${slot + 1}` });
+      button.addEventListener('click', () => session.perform(() => rack.downloadBackup(slot), { name: `backup-${slot}` }));
+      return { el: h('li', {}, text, ' ', button), update: meta => setText(text, `${meta.label ?? 'Backup'} · ${meta.reason ?? ''} · ${meta.savedAt ?? ''}`) };
+    });
     const rackStatus = this.#text('rack-status');
     this.#updaters.push(() => {
       const sync = rack.syncStats();
-      rackStatus.textContent = `${rack.status()} · sync: ${sync.running ? `${sync.peers} peers, ${sync.commands} commands` : 'off'}`;
+      setText(rackStatus, `${rack.status()} · sync: ${sync.running ? `${sync.peers} peers, ${sync.commands} commands` : 'off'}`);
     });
     const rackButton = (id, label, run, danger = false) => {
       const button = h('button', { type: 'button', id, text: label, ...(danger ? { 'data-danger': '' } : {}) });
@@ -298,9 +339,9 @@ export class StudioDialog {
       h('div', { class: 'dwb-actions' }, rackButton('rack-export', 'Export rack file', () => rack.exportFile()),
         rackButton('rack-import', 'Import rack file', () => this.pickFile('rack')),
         rackButton('rack-reset', 'Reset rack', () => rack.reset(), true)),
-      this.#backupList);
+      backupList);
     this.#updaters.push(() => {
-      for (const id of ['rack-import', 'rack-reset']) { const b = this.#dialog.querySelector(`#${id}`); if (b) b.disabled = !rack.writable(); }
+      for (const id of ['rack-import', 'rack-reset']) { const b = this.#dialog.querySelector(`#${id}`); if (b) setProp(b, 'disabled', !rack.writable()); }
     });
 
     const close = h('button', { type: 'button', id: 'studio-close', text: 'Close', 'data-primary': '' });
@@ -318,26 +359,30 @@ export class StudioDialog {
 
   // ---------------------------------------------------------------- rendering
 
-  #renderPeers(entries) {
+  /** Row of one connected tool. */
+  #peerRow({ id, kind }) {
     const { session } = this.#opts;
-    const now = performance.now();
-    const items = entries.map(peer => {
-      const age = Math.max(0, now - peer.lastSeen) / 1000;
-      const disconnect = h('button', { type: 'button', text: 'Disconnect', 'aria-label': `Disconnect ${peerLabels[peer.kind] ?? peer.kind} ${peer.id}` });
-      disconnect.disabled = !session.writable || session.busy || peer.state === 'disconnected';
-      disconnect.addEventListener('click', () => session.perform(() => session.controller.host.disconnect(peer.id), { name: `disconnect-${peer.id}` }));
-      return h('li', { class: 'peer-item', 'data-state': peer.state },
-        h('span', { text: `${peerLabels[peer.kind] ?? peer.kind} · ${peer.id}` }),
-        h('span', { class: 'dwb-dim', text: ` ${peer.state} · last seen ${age.toFixed(1)} s ago · ${peer.commands} edits · ${peer.midiEvents} auditions` }), disconnect);
-    });
-    if (!items.length) items.push(h('li', { class: 'dwb-dim', text: 'No tool is connected. Tools work standalone.' }));
-    this.#peerList.replaceChildren(...items);
+    const title = peerLabels[kind] ?? kind;
+    const status = h('span', { class: 'dwb-dim' });
+    const control = h('button', { type: 'button', text: 'Disconnect', 'aria-label': `Disconnect ${title} ${id}` });
+    control.addEventListener('click', () => session.perform(() => session.controller.host.disconnect(id), { name: `disconnect-${id}` }));
+    const el = h('li', { class: 'peer-item' }, h('span', { text: `${title} · ${id}` }), status, control);
+    return {
+      el,
+      update(peer) {
+        const age = Math.max(0, performance.now() - peer.lastSeen) / 1000;
+        setProp(el.dataset, 'state', peer.state);
+        setText(status, ` ${peer.state} · last seen ${age.toFixed(1)} s ago · ${peer.commands} edits · ${peer.midiEvents} auditions`);
+        // A native disabled button would drop the focus while an action runs, and after its own.
+        setControlDisabled({ control }, !session.writable || session.busy || peer.state === 'disconnected');
+      }
+    };
   }
 
   #renderStats(cells) {
     const { session } = this.#opts;
     const stats = this.#opts.getStats();
-    const text = (id, value) => { if (cells[id].textContent !== value) cells[id].textContent = value; };
+    const text = (id, value) => setText(cells[id], value);
     const beatsPerBar = session.project.transport.beatsPerBar;
     if (!stats) {
       for (const id of Object.keys(cells)) text(id, '—');
@@ -354,23 +399,17 @@ export class StudioDialog {
     }
     text('midi-rate', String(session.midiRate()));
     text('midi-total', `${session.midiTotal} ${session.midiTotal === 1 ? 'event' : 'events'}`);
-    if (!session.midiFrozen) this.#renderMidi();
-  }
-
-  #renderMidi() {
-    const log = this.#opts.session.midiLog;
-    const items = log.map(entry => {
-      const line = formatMidi(entry);
-      return h('li', {}, h('span', { text: line.time }), ' ', h('span', { text: line.bytes }), ' ', h('span', { text: line.source }));
-    });
-    if (!items.length) items.push(h('li', { class: 'dwb-dim', text: 'Press Play or audition a note.' }));
-    this.#midiList.replaceChildren(...items);
+    if (!session.midiFrozen) this.#midiRows(session.midiLog);
   }
 
   /** Re-render every field from live state. Cheap; skipped while the dialog is closed. */
   render() {
     // Keep revision/epoch gesture fences current even while the dialog is closed.
-    this.#mediaView?.render();
+    const { authority, ...media } = this.#mediaRead();
+    if (!this.#mediaSeen || this.#mediaSeen.authority !== authority || !sameReading(this.#mediaSeen.media, media)) {
+      this.#mediaSeen = { authority, media };
+      this.#mediaView.render();
+    }
     if (!this.#dialog.open) return;
     for (const update of this.#updaters) update();
   }
@@ -379,13 +418,7 @@ export class StudioDialog {
   async refreshBackups() {
     let backups = [];
     try { backups = await this.#opts.rack.backups(); } catch { backups = []; }
-    const items = backups.map(meta => {
-      const button = h('button', { type: 'button', text: 'Download', 'aria-label': `Download rack backup ${meta.slot + 1}` });
-      button.addEventListener('click', () => this.#opts.session.perform(() => this.#opts.rack.downloadBackup(meta.slot), { name: `backup-${meta.slot}` }));
-      return h('li', {}, h('span', { text: `${meta.label ?? 'Backup'} · ${meta.reason ?? ''} · ${meta.savedAt ?? ''}` }), ' ', button);
-    });
-    if (!items.length) items.push(h('li', { class: 'dwb-dim', text: 'No rack backups yet. A backup is kept when an import or a recovery replaces the saved rack.' }));
-    this.#backupList.replaceChildren(...items);
+    this.#backupRows(backups);
   }
 }
 

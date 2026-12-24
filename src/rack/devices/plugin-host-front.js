@@ -10,6 +10,7 @@
 import { getKind } from '../core/device-kinds.js';
 import { h, knob, led, lcd } from '../ui/kit.js';
 import { EM_DASH, buildFront, fillSpacer, registerControls, makeKnob, mountScreen, readLive, ensureStyles, decorateKnob, marksFor } from './c2-common.js';
+import { setAttr, setProp, setText } from '../ui/dom.js';
 
 /** Actions the plugin host fronts can emit (the PluginController handles all of them). */
 export const HOST_ACTIONS = Object.freeze([
@@ -294,7 +295,7 @@ export function buildHostFront(ctx, cfg) {
     b.addEventListener('click', () => { if (!disabled) onPress(); });
     const api = {
       el: b,
-      setDisabled(on, why) { disabled = on === true; if (disabled) { b.setAttribute('aria-disabled', 'true'); if (why) b.title = why; } else { b.removeAttribute('aria-disabled'); b.title = title; } }
+      setDisabled(on, why) { disabled = on === true; setAttr(b, 'aria-disabled', disabled ? 'true' : null); if (!disabled || why) setAttr(b, 'title', disabled ? why : title); }
     };
     keys.push(api);
     return api;
@@ -414,24 +415,24 @@ export function buildHostFront(ctx, cfg) {
     const sig = JSON.stringify([vm, encs.map(e => [e.id, e.value]), catalogue.length]);
     if (sig === lastSignature) return;
     lastSignature = sig;
-    root.dataset.mode = vm.mode;
-    title.textContent = vm.title;
-    sub.textContent = vm.sub; sub.hidden = !vm.sub;
-    body.textContent = vm.body;
-    meta.textContent = vm.meta; meta.hidden = !vm.meta;
-    acts.hidden = !(vm.mode === 'failed' || vm.mode === 'unsupported');
-    retryBtn.hidden = !vm.can.retry;
-    banner.hidden = !vm.banner;
-    bannerText.textContent = vm.banner;
-    resume.hidden = vm.bannerAction !== 'resume';
-    if (!vm.editorVisible) { msg.hidden = false; if (!mount.firstChild) mount.hidden = true; }
+    setProp(root.dataset, 'mode', vm.mode);
+    setText(title, vm.title);
+    setText(sub, vm.sub); setProp(sub, 'hidden', !vm.sub);
+    setText(body, vm.body);
+    setText(meta, vm.meta); setProp(meta, 'hidden', !vm.meta);
+    setProp(acts, 'hidden', !(vm.mode === 'failed' || vm.mode === 'unsupported'));
+    setProp(retryBtn, 'hidden', !vm.can.retry);
+    setProp(banner, 'hidden', !vm.banner);
+    setText(bannerText, vm.banner);
+    setProp(resume, 'hidden', vm.bannerAction !== 'resume');
+    if (!vm.editorVisible) { setProp(msg, 'hidden', false); if (!mount.firstChild) setProp(mount, 'hidden', true); }
     for (const [key, node] of Object.entries(lampNodes)) {
       const lamp = vm.lamps[key];
-      node.l.el.dataset.color = lamp.color;
+      setProp(node.l.el.dataset, 'color', lamp.color);
       node.l.set(lamp.lit);
-      node.text.textContent = lamp.text;
+      setText(node.text, lamp.text);
     }
-    stateBox.setAttribute('aria-label', `Host status: ${vm.lamps.plugin.text}, ${vm.lamps.engine.text}, ${vm.lamps.bypass.text}`);
+    setAttr(stateBox, 'aria-label', `Host status: ${vm.lamps.plugin.text}, ${vm.lamps.engine.text}, ${vm.lamps.bypass.text}`);
     openKey.setDisabled(!vm.can.open, 'There is no closed editor to open');
     closeKey.setDisabled(!vm.can.close, 'The editor is not open');
     unloadKey.setDisabled(!vm.can.unload, 'No plugin is loaded');
@@ -446,7 +447,7 @@ export function buildHostFront(ctx, cfg) {
       const d = encs.find(x => x.id === enc.id);
       if (d && enc.knob.control.dataset.active !== '1') enc.knob.set(d.value, { silent: true });
     }
-    screenApi.root.dataset.state = vm.mode;
+    setProp(screenApi.root.dataset, 'state', vm.mode);
   }
 
   const baseDestroy = el.dwb.destroy;

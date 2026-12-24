@@ -10,6 +10,7 @@ import {
 } from './draw/parts.js';
 import { formatBbt, formatClock, formatBpm } from './draw/format.js';
 import { EM_DASH } from './draw/scene.js';
+import { setAttr, setText } from '../ui/dom.js';
 
 /** Kind id. */
 export const KIND = 'bridge';
@@ -142,10 +143,9 @@ export function front(ctx) {
   const paint = (dev, t) => {
     const d = displayModel(t);
     seg.set(d.bbt);
-    refs.elapsed.textContent = d.elapsed; refs.bpm.textContent = d.bpm; refs.sig.textContent = d.sig; refs.project.textContent = d.project;
-    refs.save.textContent = d.save; refs.save.className = d.saveState === 'on' ? '' : d.saveState === 'bad' ? 'bad' : d.saveState === 'warn' ? 'warn' : 'dim';
-    refs.session.textContent = d.session; refs.session.className = d.sessionState === 'on' ? '' : d.sessionState === 'warn' ? 'warn' : 'dim';
-    refs.linked.textContent = d.linked; refs.mix.textContent = d.mix;
+    for (const key of ['elapsed', 'bpm', 'sig', 'project', 'save', 'session', 'linked', 'mix']) setText(refs[key], d[key]);
+    setAttr(refs.save, 'class', d.saveState === 'on' ? '' : d.saveState === 'bad' ? 'bad' : d.saveState === 'warn' ? 'warn' : 'dim');
+    setAttr(refs.session, 'class', d.sessionState === 'on' ? '' : d.sessionState === 'warn' ? 'warn' : 'dim');
     play.setLamp(t?.playing === true);
     pause.setLamp(t?.paused === true);
     stop.setLamp(t !== null && t?.playing === false && t?.paused !== true);

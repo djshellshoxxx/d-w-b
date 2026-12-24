@@ -4,6 +4,7 @@
 // Telemetry: power.audioState, sampleRate, baseLatency, outlets[8], nightMode. MIT licence.
 import { panel, wireLifecycle, makeAction, ensureDeviceStyles, chip, h, tintPanel, sectionItems } from './draw/parts.js';
 import { lcdRow } from './draw/format.js';
+import { setAttr, setProp } from '../ui/dom.js';
 
 /** Kind id. */
 export const KIND = 'power';
@@ -41,7 +42,7 @@ function outletRow(n) {
   }
   return {
     el: h('div', { class: 'dwb-dev-ledrow', style: { '--cols': n } }, ...cells.map(c => c.cell)),
-    set(i, on, title) { const c = cells[i]; if (!c) return; c.sock.dataset.on = on ? '1' : '0'; c.sock.setAttribute('aria-label', `Outlet ${i + 1}: ${on ? 'powered' : 'off'}`); if (title !== undefined) c.cell.title = title; }
+    set(i, on, title) { const c = cells[i]; if (!c) return; setProp(c.sock.dataset, 'on', on ? '1' : '0'); setAttr(c.sock, 'aria-label', `Outlet ${i + 1}: ${on ? 'powered' : 'off'}`); if (title !== undefined) setProp(c.cell, 'title', title); }
   };
 }
 
@@ -100,7 +101,7 @@ export function front(ctx) {
       const v = t?.outlets?.[i];
       outlets.set(i, v === true && on, v === undefined ? 'No outlet reading' : v ? `Outlet ${i + 1}: powered` : `Outlet ${i + 1}: off`);
     }
-    if (typeof t?.nightMode === 'boolean' && nightBtn) { nightBtn.dataset.on = t.nightMode ? '1' : '0'; nightBtn.setAttribute('aria-pressed', String(t.nightMode)); }
+    if (typeof t?.nightMode === 'boolean' && nightBtn) { setProp(nightBtn.dataset, 'on', t.nightMode ? '1' : '0'); setAttr(nightBtn, 'aria-pressed', t.nightMode); }
   };
   wireLifecycle(el, device, KIND, paint);
   el.dwbUpdate(device, ctx.live);

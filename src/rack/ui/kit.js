@@ -6,6 +6,7 @@
 import {
   paramDef, valueToNorm, normToValue, formatValue, parseValue, dragNorm, keyNorm, wheelNorm, nudgeValue, jackShape, PORT_STYLE
 } from './model.js';
+import { setAttr, setProp, setStyle, setText } from './dom.js';
 
 export { paramDef, valueToNorm, normToValue, formatValue, parseValue };
 export { panel, rearPanel, blankPanel, placeholderPanel } from './panel.js';
@@ -201,7 +202,7 @@ export function led(o = {}) {
   const el = h('span', { class: 'dwb-led', 'data-color': o.color ?? 'red', 'data-on': on ? '1' : '0', style: { '--sz': o.size ?? 3.2 }, role: o.label ? 'img' : undefined, 'aria-label': o.label ? `${o.label}: ${on ? 'on' : 'off'}` : undefined, 'aria-hidden': o.label ? undefined : 'true' });
   return {
     el,
-    set(v) { on = v === true || (typeof v === 'number' && v > 0); el.dataset.on = on ? '1' : '0'; if (o.label) el.setAttribute('aria-label', `${o.label}: ${on ? 'on' : 'off'}`); },
+    set(v) { on = v === true || (typeof v === 'number' && v > 0); setProp(el.dataset, 'on', on ? '1' : '0'); if (o.label) setAttr(el, 'aria-label', `${o.label}: ${on ? 'on' : 'off'}`); },
     get: () => on,
     destroy() {}
   };
@@ -234,9 +235,9 @@ export function setControlDisabled(ctl, disabled, why) {
       if (e.key === 'Enter' || e.key === ' ') e.preventDefault(); // a button would turn these into a click
     }, true);
   }
-  c.dataset.disabled = disabled ? '1' : '0';
-  c.setAttribute('aria-disabled', disabled ? 'true' : 'false');
-  if (why) c.title = why; else c.removeAttribute('title');
+  setProp(c.dataset, 'disabled', disabled ? '1' : '0');
+  setAttr(c, 'aria-disabled', disabled ? 'true' : 'false');
+  if (why) setProp(c, 'title', why); else if (c.title) c.removeAttribute('title');
 }
 
 // ------------------------------------------------------------------ knob
@@ -405,11 +406,10 @@ export function fader(opts = {}) {
   const cell = h('div', { class: 'dwb-cell', 'data-type': 'fader' }, control, opts.label ? legend(opts.label) : null);
   const bus = emitter(control);
   const paint = () => {
-    const n = valueToNorm(value, def);
-    control.style.setProperty('--p', n.toFixed(4));
-    control.setAttribute('aria-valuenow', String(value));
-    control.setAttribute('aria-valuetext', fmt(value));
-    readout.textContent = fmt(value);
+    setStyle(control, '--p', valueToNorm(value, def).toFixed(4));
+    setAttr(control, 'aria-valuenow', value);
+    setAttr(control, 'aria-valuetext', fmt(value));
+    setText(readout, fmt(value));
   };
   const commit = next => {
     const v = clamp(next, def.min, def.max);
@@ -483,7 +483,7 @@ export function button(opts = {}) {
   const bus = emitter(control);
   const ac = new AbortController();
   const { signal } = ac;
-  const paint = () => { control.dataset.on = on ? '1' : '0'; if (toggle) control.setAttribute('aria-pressed', String(on)); lamp?.set(on); };
+  const paint = () => { setProp(control.dataset, 'on', on ? '1' : '0'); if (toggle) setAttr(control, 'aria-pressed', on); lamp?.set(on); };
   const press = v => { if (on === v) return; on = v; paint(); bus.fire('input', { param: opts.param, action: opts.action, value: on ? 1 : 0, norm: on ? 1 : 0, source: 'user' }); };
   if (toggle) {
     control.addEventListener('click', () => { press(!on); bus.fire('change', { param: opts.param, value: on ? 1 : 0 }); }, { signal });
@@ -553,8 +553,8 @@ export function lcd(opts = {}) {
   const svg = s('svg', { viewBox: `0 0 ${cols * 6} ${rows * 8}`, preserveAspectRatio: 'xMidYMid meet', 'aria-hidden': 'true', focusable: 'false' }, lit);
   const sr = h('span', { class: 'dwb-sr' });
   const el = h('div', { class: 'dwb-lcd', role: 'group', 'aria-label': opts.label ?? 'Display', 'data-tint': opts.tint ?? 'stn', style: { '--gc': cols * 6, '--gr': rows * 8, '--cols': cols, '--rows': rows } }, h('div', { class: 'dwb-lcd__glass' }, svg), sr);
-  let text = '';
-  const set = next => { text = String(next ?? ''); lit.setAttribute('d', lcdDots(text, cols, rows)); sr.textContent = text.replace(/\n/g, ', '); };
+  let text = null;
+  const set = next => { if (String(next ?? '') === text) return; text = String(next ?? ''); lit.setAttribute('d', lcdDots(text, cols, rows)); sr.textContent = text.replace(/\n/g, ', '); };
   set(opts.text ?? '');
   return { el, set, get: () => text, kind: 'lcd', destroy() {} };
 }
@@ -603,8 +603,9 @@ export function segment(opts = {}) {
   const gGhost = s('g', { class: 'ghost' }), gLit = s('g', { class: 'lit' });
   for (let i = 0; i < digits; i++) gGhost.append(s('path', { d: SEG_ALL, transform: `translate(${i * pitch} 0)` }), s('circle', { cx: i * pitch + 11.6, cy: 17.2, r: 0.9 }));
   svg.append(gGhost, gLit);
-  let text = '';
+  let text = null;
   const set = next => {
+    if (String(next ?? '') === text) return;
     text = String(next ?? '');
     gLit.replaceChildren();
     segmentCells(text, digits).forEach((cell, i) => {
@@ -669,7 +670,7 @@ export function ladder(opts = {}) {
       const incoming = Number.isFinite(peakLevel) ? ladderLit(peakLevel, cfg) : count;
       if (incoming > peakIdx + 1 || now - peakAt > hold) { peakIdx = incoming - 1; peakAt = now; }
       if (count !== lit || (peakIdx >= count && segs[peakIdx]?.dataset.s !== 'peak') || (peakIdx < count && peakIdx >= 0)) { lit = count; paint(count, peakIdx >= count ? peakIdx : -1); }
-      el.setAttribute('aria-valuenow', String(+Math.min(1, level).toFixed(3)));
+      setAttr(el, 'aria-valuenow', +Math.min(1, level).toFixed(3));
     },
     destroy() {}
   };
@@ -723,7 +724,7 @@ export function jack(opts = {}) {
   const el = h('div', { class: 'dwb-jackcell', 'data-type': type, 'data-shape': shape }, control, text);
   return {
     el, jack: control, kind: 'jack',
-    setConnected(on, color) { if (on) { control.dataset.connected = '1'; if (color) control.style.setProperty('--cable', color); } else { delete control.dataset.connected; control.style.removeProperty('--cable'); } },
+    setConnected(on, color) { setAttr(control, 'data-connected', on ? '1' : null); if (!on || color) setStyle(control, '--cable', on ? color : null); },
     destroy() {}
   };
 }

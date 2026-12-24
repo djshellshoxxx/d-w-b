@@ -9,6 +9,7 @@ import {
   scaleMarks, openableScreen, setKeyDisabled
 } from './draw/parts.js';
 import { formatClock } from './draw/format.js';
+import { setProp, setText } from '../ui/dom.js';
 
 /** Kind id. */
 export const KIND = 'recorder';
@@ -140,12 +141,12 @@ export function front(ctx) {
 
   const paint = (_dev, t, m) => {
     counter.set(counterText(t?.elapsedSec));
-    stateRef.textContent = stateText(t);
-    inputRef.textContent = inputText(t);
+    setText(stateRef, stateText(t));
+    setText(inputRef, inputText(t));
     const split = typeof t?.peakL === 'number' || typeof t?.peakR === 'number';
     const mono = typeof t?.peak === 'number' ? t.peak : typeof m?.peak === 'number' ? m.peak : 0;
-    tagL.textContent = split ? 'L' : 'IN';
-    lineR.hidden = !split;
+    setText(tagL, split ? 'L' : 'IN');
+    setProp(lineR, 'hidden', !split);
     left.set(split ? (t.peakL ?? 0) : mono);
     right.set(split ? (t.peakR ?? 0) : 0);
     rec.setLamp(t?.state === 'recording');
@@ -153,7 +154,7 @@ export function front(ctx) {
     stop.setLamp(t?.state === 'idle' || t?.state === 'stopped' || t?.state === 'paused');
     const usable = phantomUsable(t);
     setKeyDisabled(phantom, !usable, usable ? undefined : 'The browser cannot switch phantom power');
-    phantomNote.el.hidden = usable;
+    setProp(phantomNote.el, 'hidden', usable);
     const st = linkStatus(t);
     link.set(st.text, st.state);
   };

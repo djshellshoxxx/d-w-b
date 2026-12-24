@@ -340,6 +340,7 @@
 .dwb-dialog .row { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-top: 14px; }
 .dwb-dialog button, .dwb-drawer button, .dwb-closeup button { min-height: 40px; padding: 0 14px; border-radius: 6px; border: 1px solid rgba(255,255,255,.3); background: linear-gradient(180deg, #3a3c41, #232427); color: #f2efe6; font: 700 13px/1 var(--font); cursor: pointer; }
 .dwb-dialog button[data-primary], .dwb-drawer button[data-primary] { background: linear-gradient(180deg, #ffa968, #e0722a); color: #1a0d03; border-color: #ffcfa8; }
+.dwb-dialog button[aria-disabled="true"] { opacity: .4; cursor: default; }
 .dwb-dialog button[data-danger] { background: linear-gradient(180deg, #ff7a6e, #c9281c); color: #fff; border-color: #ffb0a8; }
 .dwb-dialog button:focus-visible, .dwb-drawer button:focus-visible, .dwb-closeup button:focus-visible, .dwb-drawer select:focus-visible { outline: 2px solid var(--select); outline-offset: 2px; }
 .dwb-drawer { position: fixed; z-index: 55; right: 0; top: 0; bottom: 0; width: min(440px, 100vw); display: flex; flex-direction: column; background: #121417; border-left: 1px solid rgba(255,255,255,.28); box-shadow: -8px 0 24px rgba(0,0,0,.6); color: #f2efe6; font: 500 13px/1.35 var(--font); padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }

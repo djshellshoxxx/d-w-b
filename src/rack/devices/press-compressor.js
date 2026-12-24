@@ -14,6 +14,7 @@ import {
   scene, clamp, fin, EM_DASH, buildFront, knobGroup, registerControls, fillSpacer, mountScreen, addHotspot, meterRow, readLive, signed, reductionSegments
 } from './c2-common.js';
 import { h, ladder } from '../ui/kit.js';
+import { setAttr } from '../ui/dom.js';
 
 export const KIND = 'press-compressor';
 /** Actions this front can emit. */
@@ -224,8 +225,8 @@ export function front(ctx) {
     const sc = sidechainNote(t?.sidechain, sidechainPatched(built?.state?.(), device.id));
     if (note.textContent !== sc.text) { note.textContent = sc.text; note.title = sc.description; noteSr.textContent = sc.description; }
     const label = describeCompressor(params);
-    hotspot.setAttribute('aria-label', label);
-    hotspot.title = label;
+    setAttr(hotspot, 'aria-label', label);
+    setAttr(hotspot, 'title', label);
   }
   paint(ctx.live);
   return el;

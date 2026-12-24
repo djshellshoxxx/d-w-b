@@ -12,6 +12,7 @@ import { RackStore, downloadRackFile, rackBackupDownload } from './store.js';
 import { RackView } from './ui/chassis.js';
 import { CloseupManager } from './ui/closeup.js';
 import { h } from './ui/kit.js';
+import { setProp, setText } from './ui/dom.js';
 import { renderFront, preloadFronts } from './devices/index.js';
 import { RackModel, chooseDomain, focusDomain, RACK_HELD_MESSAGE } from './app/rack-model.js';
 import { SessionHost } from './app/session-host.js';
@@ -168,17 +169,15 @@ export async function bootRack(options = {}) {
 
   function chrome() {
     const can = session.can();
-    undoButton.disabled = undoState('undo') === null;
-    redoButton.disabled = undoState('redo') === null;
-    studioButton.disabled = false;
+    setProp(undoButton, 'disabled', undoState('undo') === null);
+    setProp(redoButton, 'disabled', undoState('redo') === null);
     // An owner is not ready until its rack is, except when the wait is long enough to be reported.
-    const label = !session.ready || (owner() && taking && !slowTake) ? 'Starting' : owner() ? 'Session owner' : 'Viewer (read-only)';
-    if (ownerBadge.textContent !== label) ownerBadge.textContent = label;
-    mount.dataset.owner = owner() ? '1' : '0';
-    mount.dataset.readonly = session.ready && !(owner() && rackWritable()) ? '1' : '0';
-    mount.dataset.night = uiState.nightMode ? '1' : '0';
+    setText(ownerBadge, !session.ready || (owner() && taking && !slowTake) ? 'Starting' : owner() ? 'Session owner' : 'Viewer (read-only)');
+    setProp(mount.dataset, 'owner', owner() ? '1' : '0');
+    setProp(mount.dataset, 'readonly', session.ready && !(owner() && rackWritable()) ? '1' : '0');
+    setProp(mount.dataset, 'night', uiState.nightMode ? '1' : '0');
     const target = workspaceTarget('bridge', sessionId);
-    if (owner()) win.name = target; else if (win.name === target) win.name = '';
+    if (owner()) setProp(win, 'name', target); else if (win.name === target) win.name = '';
     const viewer = session.ready && !owner();
     if (viewer !== standing.viewer) {
       standing.viewer = viewer;
