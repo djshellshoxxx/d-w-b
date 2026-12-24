@@ -222,6 +222,31 @@ def _cables_follow(page):
     _assert_rest(page, 'Rear view', ms=1100)
 
 
+PATHS = "() => [...document.querySelectorAll('.dwb-cable')].map(group => group.querySelector('path').getAttribute('d'))"
+
+
+def _turned_out_of_view(page):
+    """The browser pauses the turn of a unit that is out of view. Its cables must not stay at jacks in mid-turn."""
+    def dispatch(command):
+        page.evaluate('command => { window.__dawRack.dispatch(command); }', command)
+        page.wait_for_timeout(700)
+        page.wait_for_function("() => !document.querySelector('.dwb-rack').dataset.flipping", timeout=SLOW)
+
+    dispatch({'type': 'collapse', 'id': 'bridge', 'value': True})
+    page.set_viewport_size({'width': 390, 'height': 800})
+    dispatch({'type': 'setView', 'view': 'front'})
+    dispatch({'type': 'moveDevice', 'id': 'bridge', 'cabinet': page.evaluate('() => window.__dawRack.shown.cabinets.at(-1).id'), 'index': 0})
+    dispatch({'type': 'setView', 'view': 'rear'})
+    dispatch({'type': 'collapse', 'id': 'bridge', 'value': False})
+    drawn = page.evaluate(PATHS)
+    # Every redraw measures the jacks, which moves a paused turn on.
+    for _ in range(8):
+        page.evaluate("() => { document.querySelector('.dwb-rack').dispatchEvent(new Event('scroll')); }")
+        page.wait_for_timeout(80)
+    wrong = sum(before != after for before, after in zip(drawn, page.evaluate(PATHS), strict=True))
+    assert drawn and not wrong, f'{wrong} of {len(drawn)} cables were drawn to a unit in mid-turn'
+
+
 def check_rack_idle(browser, origin):
     session = 'rack-idle'
     context = browser.new_context(viewport={'width': 1400, 'height': 1000})
@@ -245,6 +270,7 @@ def check_rack_idle(browser, origin):
         _play_and_stop(page)
         _connections(page)
         _cables_follow(page)
+        _turned_out_of_view(page)
         assert not errors, errors
         print('Rack at rest: no writes and no measuring while nothing changes, live readings while playing, cables follow every move, a tool is disconnected with a real click and keeps the focus: passed', flush=True)
     finally:

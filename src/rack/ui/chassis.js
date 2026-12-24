@@ -536,6 +536,8 @@ export class RackView {
 
   #settle(rec) {
     clearTimeout(rec.timer);
+    // The browser pauses the turn of a unit that is out of view, and its cables would keep ending at jacks in mid-turn.
+    for (const turn of rec.flipper.getAnimations?.() ?? []) turn.finish();
     rec.el.dataset.settled = '1';
     if (rec.pending) { rec.pending = false; this.#flipping = Math.max(0, this.#flipping - 1); }
     if (this.#flipping === 0) delete this.el.dataset.flipping;

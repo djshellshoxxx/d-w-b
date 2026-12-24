@@ -66,6 +66,12 @@ export async function bootRack(options = {}) {
   // ------------------------------------------------------------------ models
   const tray = new TrayModel();
   const store = new RackStore({ session: sessionId, legacyStorage: safeLocalStorage(win) });
+  let saving = false;
+  store.addEventListener('status', event => {
+    const { state } = event.detail;
+    if (saving && (state === 'ready' || state === 'dirty')) for (const code of ['save-failed', 'rack-unsaved']) tray.clear(code); // a save went through
+    saving = state === 'saving';
+  });
   store.addEventListener('warning', event => tray.post({ code: event.detail.code, severity: event.detail.severity, message: event.detail.message }));
   const model = new RackModel({ store });
   const session = new SessionHost({ session: sessionId, create: id => new BridgeController(id) });
@@ -343,7 +349,7 @@ export async function bootRack(options = {}) {
   /** Report an import or reset, and the backup only when there is one. */
   function replaced(done, { saved, backup }) {
     if (saved) post(backup ? `${done} The previous rack was kept as a backup.` : done, 'info');
-    else post(`${done} It is not saved yet and there is no backup of the previous rack. Undo brings that rack back.`, 'warning');
+    else post(`${done} It is not saved yet and there is no backup of the previous rack. Undo brings that rack back.`, 'warning', 'rack-unsaved');
   }
 
   const rackTools = {

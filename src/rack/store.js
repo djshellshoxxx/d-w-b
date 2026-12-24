@@ -702,7 +702,7 @@ export class RackStore extends EventTarget {
       const failure = toStoreError(error);
       this.#loaded = false;
       this.#base = null;
-      warnings.push(this.#warn('storage-unavailable', 'error', `${failure.message} Showing the default rack for this page only; nothing can be saved until storage works.`, { code: failure.code }));
+      warnings.push(this.#warn('storage-unavailable', 'error', `${failure.message} Rack changes stay in this page only; nothing can be saved until storage works.`, { code: failure.code }));
       const rack = this.#readLegacy(warnings) ?? createDefaultRack();
       this.#committed = rack;
       this.#setState('error', { code: failure.code, message: failure.message });

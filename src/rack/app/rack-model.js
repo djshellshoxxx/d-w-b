@@ -181,7 +181,8 @@ export class RackModel extends EventTarget {
     const result = await this.#store.load({ discardPending: true });
     if (superseded()) return null;
     const saved = contentOf(result.rack);
-    const keep = saved === contentOf(this.#history.state) || (this.#unsaved && saved === contentOf(this.#loaded.rack));
+    // When the read failed, the result is only the default rack: nothing says that the one on screen is out of date.
+    const keep = !result.persistence.available || saved === contentOf(this.#history.state) || (this.#unsaved && saved === contentOf(this.#loaded.rack));
     const lost = !keep && (pending || this.#unsaved);
     this.#held = false;
     this.#adopt(result, keep);

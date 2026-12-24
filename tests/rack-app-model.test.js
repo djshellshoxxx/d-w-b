@@ -339,6 +339,27 @@ test('edits made while starting never go over a rack that another page saved mea
   await first.close(); await second.close();
 });
 
+test('a page that cannot read the stored rack at the takeover keeps its own rack and does not call the stored one newer', async () => {
+  const { backend, first, second: page } = await pair();
+  await first.load();
+  first.apply({ type: 'bypass', id: 'comp', value: true });
+  await first.close();
+  await page.load({ write: false });
+  const lost = discarded(page), refused = [], stored = structuredClone(backend.snapshot());
+  page.addEventListener('save-error', event => refused.push(event.detail.code));
+  page.apply({ type: 'bypass', id: eq(page.state).id, value: true });
+  const { run } = backend;
+  backend.run = async () => { throw new DOMException('disk', 'UnknownError'); };
+  const result = await page.takeOver();
+  assert.equal(result.persistence.available, false);
+  assert.equal(bypassed(page), true, 'the early edit stays');
+  assert.equal(page.state.devices.find(d => d.id === 'comp').bypassed, true, 'and so does the rack it was made on');
+  assert.deepEqual([lost, refused], [[], ['not-loaded']], 'nothing was discarded, and the refused save is reported');
+  backend.run = run;
+  assert.deepEqual(backend.snapshot(), stored);
+  await page.close();
+});
+
 test('a page that starts as a viewer takes back what was edited meanwhile, says so, and then refuses edits', async () => {
   const { backend, first, second } = await pair();
   await first.load();
@@ -391,6 +412,7 @@ test('an owner that waits for the lock is told which page to close, not to claim
   assert.throws(() => second.apply({ type: 'bypass', id: 'comp' }), error => error.code === 'read-only' && error.message === RACK_HELD_MESSAGE);
   assert.doesNotMatch(RACK_HELD_MESSAGE, /claim control/i);
   await second.release();
+  assert.throws(() => second.apply({ type: 'bypass', id: 'comp' }), error => error.message === READ_ONLY_MESSAGE, 'a page that gave up its wait is a viewer');
   const again = second.takeOver();
   assert.equal(await taking, null);
   await tick();
