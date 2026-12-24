@@ -27,6 +27,7 @@ from text_authority_probe import check_text_authority_probe
 from recovery_checks import check_recovery_regressions
 from rack_faceplate_checks import check_rack_faceplates
 from piano_focus_checks import check_piano_focus
+from effects_timing_checks import check_effects_timing
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -3238,6 +3239,7 @@ def run(browser_name):
                 check_standalone_export(browser, origin)
                 check_standalone_instruments(browser, origin)
                 check_standalone_effects(browser, origin)
+                check_effects_timing(browser, origin)
                 check_workstation_files(browser, origin)
                 check_live_media_engine(browser, origin)
                 check_media_loop_engine(browser, origin)
