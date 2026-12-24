@@ -10,6 +10,16 @@ holds every correction found since; there is no other open correction branch.
 - #77: Drift delay repeats at the exact set time, offline and live.
 - Rack faceplates fit at desktop and phone widths; a knob gesture is one undo
   step; controls that had no effect are off and say why.
+- Close-ups ask before they drop a running take or an unsaved edit, and save a
+  pending edit first.
+- Browser recovery resumes after a failed write; an interrupted take is never
+  reported as complete.
+- Quick clicks, clock steps, background tabs and a failed migration no longer
+  undo other edits, refuse Play or silence the Bridge.
+- The live Rack mix has the balance of the WAV export (Keys and Drums are about
+  3 dB quieter live than before; exports are unchanged), one Mixer plays the
+  project, and the metronome is audible.
+- Plugin settings are kept without pressing Store.
 
 Evidence and limits are in [qualification evidence](INTEGRATION_QUALIFICATION.md).
 
