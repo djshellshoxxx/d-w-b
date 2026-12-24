@@ -124,6 +124,8 @@ def _roles_and_names(page, low):
     expect(grid.get_by_role('button', name=f'Audition C{octave}', exact=True)).to_have_count(1)
     expect(grid.get_by_role('rowheader', name=f'C{octave}', exact=True)).to_have_count(1)
     assert page.locator('#piano-grid [tabindex="0"]').count() == 1
+    # Firefox makes any scroll box a Tab stop of its own unless it opts out.
+    assert page.locator('#piano-scroll').get_attribute('tabindex') == '-1'
 
 
 def _check_desktop(browser, origin):
