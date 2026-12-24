@@ -485,3 +485,59 @@ test('concurrent whole-state replacements preserve only the winning media and on
     }
   }
 });
+
+
+test('undo steps lost to the size of the audio are told, with the result of a replacement or on their own', async () => {
+  const h = setup(), {bridge} = h;
+  bridge.store = bridge.combinedStore;
+  const mix = (code, seconds) => {
+    const rate = 48000, bytes = new ArrayBuffer(44 + rate * seconds * 4), view = new DataView(bytes);
+    [0x52494646, 0, 0x57415645, 0x666d7420].forEach((tag, i) => view.setUint32(i * 4, tag));
+    [[4, bytes.byteLength - 8], [16, 16], [24, rate], [28, rate * 4], [40, bytes.byteLength - 44]].forEach(([at, value]) => view.setUint32(at, value, true));
+    [[20, 1], [22, 2], [32, 4], [34, 16]].forEach(([at, value]) => view.setUint16(at, value, true));
+    view.setUint32(36, 0x64617461);
+    new Uint8Array(bytes, 44).fill(code);
+    return new Blob([encodeMediaMix({name:'Mix ' + code,masterGain:1,tracks:[{id:'a',name:'a',gain:1,pan:0,mute:false,solo:false,bytes}]})]);
+  };
+  const said = [];
+  bridge.addEventListener('status', event => { if (event.detail) said.push(event.detail); });
+  try {
+    // 11 MiB each: the history holds two of the long ones, not three.
+    for (const [code, seconds] of [[1, 60], [2, 60], [3, 1], [4, 60]]) await bridge.attachMix(mix(code, seconds));
+    assert.equal(bridge.undoDepth, 4);
+    assert.ok(said.every(text => !/undo/i.test(text)), said.join('\n'));
+    said.length = 0;
+    await bridge.undo();
+    assert.deepEqual([bridge.undoDepth, bridge.redoDepth, bridge.mediaControls.name], [1, 1, 'Mix 3']);
+    assert.equal(bridge.statusText, 'The 2 oldest undo steps were dropped: the audio in the undo history reached its size limit.');
+    assert.ok(said.includes(bridge.statusText));
+    await bridge.redo();
+    await bridge.attachMix(mix(5, 60));
+    assert.equal(bridge.statusText, 'Mix attached. Playback is stopped.');
+    await bridge.attachMix(mix(6, 60));
+    assert.deepEqual([bridge.undoDepth, bridge.mediaControls.name], [3, 'Mix 6']);
+    assert.equal(bridge.statusText, 'Mix attached. Playback is stopped. The oldest undo step was dropped: the audio in the undo history reached its size limit.');
+  } finally { h.close(); }
+});
+
+
+test('a captured checkpoint is one exact state, and only the capture itself vouches for its mix by key', async () => {
+  const h = setup(), {bridge} = h;
+  bridge.store = bridge.combinedStore;
+  try {
+    const media = await bridgeMediaFixture();
+    await bridge.replaceWholeState({project:bridge.project, mediaBytes:media}, 'Attached');
+    const captured = bridge.captureCheckpoint(bridge.combinedStore), name = bridge.project.name;
+    await bridge.dispatch({type:'media.master.set', expectedRevision:bridge.revision, values:{gain:0.1}});
+    await bridge.dispatch({type:'project.rename', name:'Later'});
+    const later = bridge.captureCheckpoint(bridge.combinedStore);
+    assert.deepEqual(captured.mediaBytes, media);
+    assert.equal(captured.project.name, name);
+    assert.ok(captured.mediaKey && later.mediaKey && captured.mediaKey !== later.mediaKey);
+    assert.deepEqual(Object.keys(captured), ['project', 'mediaBytes']);
+    assert.equal({...captured}.mediaKey, undefined);
+    await bridge.detachMix();
+    const detached = bridge.captureCheckpoint(bridge.combinedStore);
+    assert.deepEqual([detached.mediaBytes, detached.mediaKey], [null, null]);
+  } finally { h.close(); }
+});

@@ -27,23 +27,24 @@ class FakeTransaction {
 
   objectStore(name) {
     if (!this.names.includes(name)) throw new DOMException('No such store.', 'NotFoundError');
-    const enqueue = op => {
+    const enqueue = (kind, key, op) => {
       if (this.done) throw new DOMException('Transaction is finished.', 'TransactionInactiveError');
       const request = new FakeRequest();
-      this.queue.push({ request, op });
+      this.queue.push({ request, op: () => { this.db.raw.fake.onOperation?.(kind, key); return op(); } });
       if (!this.pumping) setTimeout(() => this.#pump(), 0);
       return request;
     };
     return {
-      get: key => enqueue(() => structuredClone(this.staged.get(key))),
-      put: (value, key) => enqueue(() => {
+      get: key => enqueue('get', key, () => structuredClone(this.staged.get(key))),
+      getKey: key => enqueue('getKey', key, () => (this.staged.has(key) ? key : undefined)),
+      put: (value, key) => enqueue('put', key, () => {
         if (this.mode !== 'readwrite') throw new DOMException('Read-only transaction.', 'ReadOnlyError');
         const injected = this.db.raw.fake.failPut;
         if (injected) { this.db.raw.fake.failPut = null; throw injected; }
         this.staged.set(key, structuredClone(value));
         return key;
       }),
-      delete: key => enqueue(() => {
+      delete: key => enqueue('delete', key, () => {
         if (this.mode !== 'readwrite') throw new DOMException('Read-only transaction.', 'ReadOnlyError');
         this.staged.delete(key);
       })
@@ -122,7 +123,8 @@ class FakeConnection {
 
 /**
  * Fake IDBFactory. Knobs: `blocked` (open never succeeds, onblocked fires), `openError` (open request errors),
- * `throwOnOpen` (open throws synchronously), `failPut` (the next put fails with this error and aborts).
+ * `throwOnOpen` (open throws synchronously), `failPut` (the next put fails with this error and aborts),
+ * `onOperation` (called with the name and key of every request; what it throws fails the request and aborts).
  */
 export class FakeIndexedDB {
   constructor() {
@@ -131,6 +133,7 @@ export class FakeIndexedDB {
     this.openError = null;
     this.throwOnOpen = null;
     this.failPut = null;
+    this.onOperation = null;
     this.opened = 0;
   }
 

@@ -2,6 +2,7 @@
 // No implicit migration, no invented checkpoint dates, no media activation.
 import { BridgeCombinedStore } from './bridge-combined-store.js';
 import { encodeBridgeBundle, decodeBridgeBundle } from './bridge-bundle.js';
+import { sameBytes } from './media-mix.js';
 import { validateProject } from './project.js';
 import { MediaRecoveryError, isToken } from './snapshot-recovery.js';
 
@@ -47,10 +48,7 @@ function matchesReviewed(entry, reviewed) {
   const { project, mediaBytes } = entry.bundle;
   if (JSON.stringify(project) !== JSON.stringify(reviewed.project)) return false;
   if (mediaBytes === null) return reviewed.mediaBytes === null;
-  if (!(reviewed.mediaBytes instanceof ArrayBuffer) ||
-      mediaBytes.byteLength !== reviewed.mediaBytes.byteLength) return false;
-  const right = new Uint8Array(reviewed.mediaBytes);
-  return new Uint8Array(mediaBytes).every((byte, i) => byte === right[i]);
+  return reviewed.mediaBytes instanceof ArrayBuffer && sameBytes(mediaBytes, reviewed.mediaBytes);
 }
 
 function assertReviewedPair(current, latest, previous) {
@@ -81,14 +79,25 @@ export class BridgeWholeStateRecoveryStore {
     // Snapshot both the new state and the reviewed generations before await.
     // Return our own transaction result rather than a later read of another
     // writer's checkpoint. Underlying CAS also rejects a corrupt latest.
-    const bytes = encodeBridgeBundle(state.project, state.mediaBytes);
-    const latest = wholeSnapshot(decodeBridgeBundle(bytes));
-    const reviewed = structuredClone(expected);
-    const token = await this.combined.save(bytes, reviewed.token, current => {
+    // A mix that was saved before is recognized by its key: a project edit then
+    // does not touch the audio at all.
+    const prepared = this.combined.prepare(state.project, state.mediaKey);
+    const value = prepared?.value ?? encodeBridgeBundle(state.project, state.mediaBytes);
+    const latest = wholeSnapshot(decodeBridgeBundle(prepared?.value.bytes ?? value, { audio: false }));
+    if (prepared) latest.mediaBytes = prepared.mediaBytes;
+    else if (latest.mediaBytes !== null) latest.mediaBytes = this.combined.keep(latest.mediaBytes, state.mediaKey);
+    const reviewed = { token: expected.token, latest: this.#review(expected.latest), previous: this.#review(expected.previous) };
+    const token = await this.combined.save(value, reviewed.token, current => {
       assertReviewedPair(current, reviewed.latest, reviewed.previous);
     });
     if (token === reviewed.token) return reviewed;
     return { token, latest, previous: reviewed.latest };
+  }
+
+  // Copy what the caller could still change. The store's own review copies are never written to.
+  #review(entry) {
+    if (entry === null || this.combined.keeps(entry.mediaBytes)) return entry && { ...entry, project: structuredClone(entry.project) };
+    return structuredClone(entry);
   }
 
   async close() { await this.combined.close(); }

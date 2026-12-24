@@ -1,0 +1,200 @@
+"""Autosave and undo with a large attached mix on the real Bridge page.
+
+Attaches a 60 second stereo mix, then checks by behaviour and never by timing: saving a project edit decodes no audio
+and writes no audio to IndexedDB, moving a stem keeps every earlier note step in the undo history, undo returns the
+original package byte for byte, and a new page restores the saved state exactly.
+"""
+import argparse
+
+from playwright.sync_api import expect, sync_playwright
+
+from rack_smoke_helpers import SLOW, activate_button, close_studio, open_rack, open_studio
+
+SESSION = 'media-autosave'
+NOTE_EDITS = 12
+STEM_MOVES = ['0.9', '0.8', '0.7', '0.6']  # Four whole copies of the package would not fit into the undo history.
+
+# Counts what a decode and a save do on this page. Records are committed only when their transaction completes.
+OBSERVE = """(() => {
+  const seen = window.__media = {samples: 0, copies: 0, largestWrite: 0, audioReads: 0, saves: 0};
+  const large = 1 << 20;
+  const {getInt16} = DataView.prototype, {slice} = ArrayBuffer.prototype, {put, get} = IDBObjectStore.prototype;
+  ArrayBuffer.prototype.slice = function (...args) {
+    const copy = slice.apply(this, args);
+    if (copy.byteLength > large) seen.copies++;
+    return copy;
+  };
+  const size = value => value instanceof ArrayBuffer ? value.byteLength
+    : value && typeof value === 'object' ? Object.values(value).reduce((sum, item) => sum + size(item), 0) : 0;
+  const combined = store => store.transaction.db.name === 'daewaeb-bridge-combined';
+  IDBObjectStore.prototype.put = function (value, key) {
+    if (combined(this)) {
+      seen.largestWrite = Math.max(seen.largestWrite, size(value));
+      if (value?.token) this.transaction.addEventListener('complete', () => { seen.saves++; });
+    }
+    return put.call(this, value, key);
+  };
+  IDBObjectStore.prototype.get = function (key) {
+    const request = get.call(this, key);
+    if (combined(this)) request.addEventListener('success', () => { if (size(request.result) > large) seen.audioReads++; });
+    return request;
+  };
+  // The decoder reads one Int16 per sample. Counting them is slow, so only a watched save does.
+  const count = function (at, little) { seen.samples++; return getInt16.call(this, at, little); };
+  seen.watch = on => {
+    DataView.prototype.getInt16 = on ? count : getInt16;
+    if (on) Object.assign(seen, {samples: 0, copies: 0, largestWrite: 0, audioReads: 0});
+    const {saves, watch, ...work} = seen;
+    return on ? saves : work;
+  };
+})()"""
+
+ATTACH = """async () => {
+  const {encodeMediaMix} = await import('/src/core/media-mix.js');
+  const rate = 44100, frames = rate * 60, bytes = new ArrayBuffer(44 + frames * 4), view = new DataView(bytes);
+  const text = (at, value) => [...value].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
+  text(0, 'RIFF'); view.setUint32(4, bytes.byteLength - 8, true); text(8, 'WAVEfmt '); view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); view.setUint16(22, 2, true); view.setUint32(24, rate, true);
+  view.setUint32(28, rate * 4, true); view.setUint16(32, 4, true); view.setUint16(34, 16, true);
+  text(36, 'data'); view.setUint32(40, frames * 4, true);
+  const pcm = new Int16Array(bytes, 44);
+  for (let i = 0; i < pcm.length; i++) pcm[i] = (i * 7919) % 6000 - 3000;
+  const mix = encodeMediaMix({name: 'Long mix', masterGain: 1,
+    tracks: [{id: 'long', name: 'Long stem', gain: 1, pan: 0, mute: false, solo: false, bytes}]});
+  const transfer = new DataTransfer(), input = document.querySelector('#mix-file');
+  transfer.items.add(new File([mix], 'long.daewaeb-mix'));
+  input.files = transfer.files;
+  input.dispatchEvent(new Event('change'));
+  return digest(mix);
+}"""
+
+# What recovery holds, read through the page's own store: the project and a digest of the mix of each generation.
+STORED = """async session => {
+  const {BridgeCombinedStore} = await import('/src/core/bridge-combined-store.js');
+  const store = new BridgeCombinedStore(session);
+  try {
+    const {latest, previous} = await store.readPair(), entry = async item => item &&
+      {project: item.bundle.project, media: item.bundle.mediaBytes && await digest(item.bundle.mediaBytes)};
+    return {latest: await entry(latest), previous: await entry(previous)};
+  } finally { await store.close(); }
+}"""
+
+DIGEST = """window.digest = async bytes => bytes.byteLength + ':' + Array.from(
+  new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), n => n.toString(16).padStart(2, '0')).join('')"""
+
+
+def check_media_autosave(browser, origin):
+    context = browser.new_context(viewport={'width': 1600, 'height': 1000}, accept_downloads=True)
+    context.add_init_script(DIGEST)
+    context.add_init_script(OBSERVE)
+    problems = []
+    context.on('page', lambda opened: opened.on('pageerror', lambda error: problems.append(str(error))))
+    try:
+        page = context.new_page()
+        open_rack(page, origin, session=SESSION)
+        rack = lambda script, value=None: page.evaluate('value => { const r = window.__dawRack; ' + script + ' }', value)
+        depth = lambda: rack('return r.undoDepth.project;')
+
+        def saved(action):
+            """Run one edit and wait until the save it causes is committed. Returns what that save did."""
+            before = page.evaluate('() => window.__media.watch(true)')
+            action()
+            page.wait_for_function('before => window.__media.saves > before', arg=before, timeout=SLOW)
+            expect(page.locator('#save-status')).to_contain_text('Saved ', timeout=SLOW)
+            return page.evaluate('() => window.__media.watch(false)')
+
+        open_studio(page)
+        activate_button(page.locator('#checkpoint'))
+        expect(page.locator('#save-status')).to_contain_text('Saved ', timeout=SLOW)
+        page.once('dialog', lambda dialog: dialog.accept())
+        activate_button(page.locator('#migrate-recovery'))
+        expect(page.locator('#attach-mix')).to_be_enabled(timeout=SLOW)
+        attached = page.evaluate(ATTACH)
+        expect(page.locator('#media-controls')).to_be_visible(timeout=2 * SLOW)
+        expect(page.locator('#save-status')).to_contain_text('Saved ', timeout=2 * SLOW)
+
+        # Each of these saves changes the project only.
+        edits = [{'type': 'settings.set', 'values': {'autosaveMs': 500}}, {'type': 'project.rename', 'name': 'Renamed'}]
+        for command in edits:
+            work = saved(lambda: rack('return r.editProject(value);', command))
+            print(f'project-only autosave, {attached.split(":")[0]} byte mix:', work, flush=True)
+            assert work['samples'] == 0, f'the save decoded {work["samples"]} audio samples'
+            assert work['copies'] == 0 and work['audioReads'] == 0, f'the save copied or read the audio: {work}'
+            assert 0 < work['largestWrite'] < 1 << 20, f'the save wrote the audio again: {work}'
+
+        start = depth()
+        for index in range(NOTE_EDITS):
+            assert rack("""const notes = r.project.notes, added = {...notes[0], id: 'extra-' + value, pitch: 48 + value};
+                return r.editProject({type: 'notes.set', notes: [...notes, added]});""", index)
+        assert depth() == start + NOTE_EDITS, depth()
+        notes = rack('return r.project.notes.length;')
+        fader = page.locator('#media-track-0-gain')
+        for index, gain in enumerate(STEM_MOVES):
+            expect(fader).to_be_enabled(timeout=SLOW)
+            move = lambda: fader.evaluate("""(element, value) => {
+                element.value = value;
+                element.dispatchEvent(new Event('input', {bubbles: true}));
+                element.dispatchEvent(new Event('change', {bubbles: true}));
+            }""", gain)
+            saved(move) if gain == STEM_MOVES[-1] else move()
+            before = start + NOTE_EDITS + index
+            page.wait_for_function('before => window.__dawRack.undoDepth.project !== before', arg=before, timeout=SLOW)
+            assert depth() == before + 1, f'stem move {index + 1} left {depth()} undo steps'
+
+        # Another page reads exactly what this one shows, stem moves included.
+        stored = page.evaluate(STORED, SESSION)
+        assert stored['latest']['project'] == rack('return r.project;'), stored['latest']['project']['name']
+        assert stored['latest']['media'] and stored['latest']['media'] != attached, stored['latest']['media']
+        other = context.new_page()
+        other.goto(origin + '/README.md', wait_until='domcontentloaded')
+        assert other.evaluate(STORED, SESSION) == stored
+        other.close()
+
+        undo = lambda: page.evaluate('() => window.__dawRack.undo()')
+        assert all(undo() for _ in STEM_MOVES)
+        assert rack('return r.project.notes.length;') == notes
+        saved(lambda: [undo() for _ in range(NOTE_EDITS)])
+        assert depth() == start and rack('return r.project.notes.length;') == notes - NOTE_EDITS
+        final = page.evaluate(STORED, SESSION)
+        assert final['latest']['media'] == attached, 'undo did not return the attached package byte for byte'
+        project = rack('return r.project;')
+        close_studio(page)
+        page.close()
+
+        page = context.new_page()
+        open_rack(page, origin, session=SESSION)
+        open_studio(page)
+        expect(page.locator('#media-controls')).to_be_visible(timeout=2 * SLOW)
+        assert rack('return r.project;') == project
+        with page.expect_download() as download:
+            activate_button(page.locator('#save-bundle'))
+        # Hand the downloaded file back to the page and look at what is in it.
+        page.evaluate("""() => {
+            document.body.append(Object.assign(document.createElement('input'), {type: 'file', id: 'saved-bundle'}));
+        }""")
+        page.locator('#saved-bundle').set_input_files(download.value.path())
+        restored = page.evaluate("""async () => {
+            const {readBridgeBundle} = await import('/src/core/bridge-bundle.js');
+            const {project, mediaBytes} = await readBridgeBundle(document.querySelector('#saved-bundle').files[0], {audio: false});
+            return {project, media: await digest(mediaBytes)};
+        }""")
+        assert restored == {'project': project, 'media': attached}, restored['media']
+        assert not problems, problems
+    finally:
+        context.close()
+    print('Autosave with an attached mix: no decode, copy or rewrite of the audio for project edits, exact restore, '
+          'undo steps kept across stem moves: passed', flush=True)
+
+
+if __name__ == '__main__':
+    from smoke_launch import launch_browser
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('origin')
+    parser.add_argument('browser', choices=['chromium', 'firefox', 'webkit'], nargs='?', default='chromium')
+    args = parser.parse_args()
+    with sync_playwright() as playwright:
+        browser = launch_browser(playwright, args.browser)
+        try:
+            check_media_autosave(browser, args.origin)
+        finally:
+            browser.close()

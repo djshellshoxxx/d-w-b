@@ -15,6 +15,7 @@ const emit = (target, type) => target.dispatchEvent(new Event(type));
 export class BridgeController extends ProjectController {
   #stateHistory;
   #engineEvents = null;
+  #undoNote = '';
 
   constructor(session = 'main') {
     const id = safeSession(session);
@@ -39,16 +40,16 @@ export class BridgeController extends ProjectController {
   }
   async saveBundle() {
     this.assertWritable();
-    const state = this.captureCheckpoint(this.combinedStore);
-    const bytes = encodeBridgeBundle(state.project, state.mediaBytes);
+    const { project, mediaBytes } = this.captureCheckpoint(this.combinedStore);
+    const bytes = encodeBridgeBundle(project, mediaBytes);
     const name = this.project.name.replace(/[^\p{L}\p{N}._-]+/gu, '-').replace(/^-+|-+$/gu, '').slice(0, 80) || 'daewaeb-project';
     downloadBlob(new Blob([bytes], { type: 'application/octet-stream' }), name + '.daewaeb-bridge');
-    this.report(state.mediaBytes ? 'Complete bundle downloaded with its attached audio.' : 'Project-only bundle downloaded. Keep it as a portable backup.');
+    this.report(mediaBytes ? 'Complete bundle downloaded with its attached audio.' : 'Project-only bundle downloaded. Keep it as a portable backup.');
   }
 
   async loadBundle(file) {
     const assertCurrent = this.captureReplacementGuard();
-    const bundle = await readBridgeBundle(file);
+    const bundle = await readBridgeBundle(file, { audio: false }); // The engine decodes the mix when it adopts it.
     assertCurrent();
     const label = bundle.mediaBytes ? 'Media bundle' : 'Project-only bundle';
     await this.replaceWholeState(bundle, label + ' loaded. Playback is stopped.');
@@ -134,7 +135,10 @@ export class BridgeController extends ProjectController {
       const project = this.#stateHistory.project;
       if (JSON.stringify(project) !== JSON.stringify(this.project))
         throw new Error('Bridge project state changed outside history; recovery was not written.');
-      return {project, mediaBytes: this.#stateHistory.readMedia()};
+      const media = this.#stateHistory.captureMedia();
+      const state = {project, get mediaBytes() { return media.read(); }};
+      // Not enumerable: a copy of this state carries the bytes themselves, and only this one vouches for them by key.
+      return Object.defineProperty(state, 'mediaKey', {value: media.key});
     }
     if (this.#stateHistory.hasMedia)
       throw new Error('Project-only recovery cannot preserve attached audio.');
@@ -226,7 +230,8 @@ export class BridgeController extends ProjectController {
       // Retain the decoded mix during ordinary note or gain edits.
       const media = stage.mediaChanged ? stage.readMedia() : undefined;
       this.engine.setProject(stage.project, stage.hasMedia ? media : null);
-      stage.commit();
+      const dropped = stage.commit();
+      if (dropped) this.#undoNote = `The ${dropped === 1 ? 'oldest undo step was' : `${dropped} oldest undo steps were`} dropped: the audio in the undo history reached its size limit.`;
       this.project = stage.project;
       this.revision++;
       this.dirty = true;
@@ -234,6 +239,15 @@ export class BridgeController extends ProjectController {
       emit(this, 'change');
       this.host?.publish();
     });
+    // A replacement reports its own result next, and that message carries the note.
+    if (this.#undoNote && !stop) this.report('');
+  }
+
+  // The tray shows one message at a time, so lost undo steps are told together with whatever is reported first.
+  report(message) {
+    const note = this.#undoNote;
+    this.#undoNote = '';
+    super.report(note ? `${message} ${note}`.trim() : message);
   }
 
   commitEdit(project, { stop = false } = {}) {
