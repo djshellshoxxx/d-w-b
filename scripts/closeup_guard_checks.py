@@ -192,10 +192,15 @@ def check_quick_close(context, page, dialogs, answer):
 
 
 def check_restored_pages(context, origin):
+    def ready(page):
+        # The Mixer loads its page code late: until the status text is there, "not busy" only means "not started".
+        expect(page.locator('#connection-state')).to_have_text('Standalone', timeout=SLOW)
+        expect(page.locator('#tool-app')).not_to_have_attribute('aria-busy', 'true', timeout=SLOW)
+
     for tool in ('piano-roll', 'mixer'):
         page = context.new_page()
         page.goto(origin + f'/{tool}/?session=closeup-guard-restore', wait_until='domcontentloaded')
-        expect(page.locator('#tool-app')).not_to_have_attribute('aria-busy', 'true', timeout=SLOW)
+        ready(page)
         page.evaluate("""() => {
           window.closeupGuardMark = 1;
           window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: false }));
@@ -204,7 +209,7 @@ def check_restored_pages(context, origin):
         assert not page.evaluate(RELOADED), f'{tool}: a normal pageshow must not reload'
         page.evaluate("setTimeout(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })), 0)")
         page.wait_for_function(RELOADED, timeout=SLOW)
-        expect(page.locator('#tool-app')).not_to_have_attribute('aria-busy', 'true', timeout=SLOW)
+        ready(page)
         page.locator('#play').click()
         expect(page.locator('#play')).to_have_attribute('aria-pressed', 'true', timeout=SLOW)
         page.close()
