@@ -26,6 +26,7 @@ from bridge_transport_checks import check_bridge_urgent_transport
 from text_authority_probe import check_text_authority_probe
 from recovery_checks import check_recovery_regressions
 from rack_faceplate_checks import check_rack_faceplates
+from piano_focus_checks import check_piano_focus
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -3248,6 +3249,7 @@ def run(browser_name):
                 check_piano_export(browser, origin)
                 check_tool_startup_gate(browser, origin)
                 check_piano_live_history(browser, origin)
+                check_piano_focus(browser, origin)
                 check_standalone_recovery_conflict(browser, origin)
                 check_standalone_navigation_guard(browser, origin)
                 check_media_mixer(browser, origin)
