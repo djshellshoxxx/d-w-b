@@ -338,7 +338,6 @@ test('compare-and-swap refuses a stale or changed review and leaves every stored
   await change('conflict', data => { data.get(session).previous.bytes = bundle(named('Swapped'), null); });
   await change('conflict', data => { data.get(session).previous = null; });
   await change('review-required', data => { data.get(session).latest.bytes = new ArrayBuffer(1); });
-  await change('review-required', data => { for (const key of h.mixes()) data.delete(key); });
   await change('conflict', data => { data.get(session).previous.media = 'b'.repeat(32); });
   await change('conflict', data => { // The same project with another mix, both intact.
     data.get(session).previous.media = 'b'.repeat(32);
@@ -385,7 +384,11 @@ test('a project whose mix cannot be read is offered without it, is not opened an
     'of another type': (data, key) => data.set(key, 'text'),
     // Chromium, when the file it keeps the mix in has gone: the request fails and takes its transaction with it.
     unreadable: (data, key, storage) => {
-      storage.onOperation = (name, asked) => { if (name === 'get' && asked === key) throw new DOMException('Data lost due to missing file.', 'NotReadableError'); };
+      storage.onOperation = (name, asked) => {
+        if (asked !== key) return;
+        if (name === 'put') storage.onOperation = null; // written anew
+        if (name === 'get') throw new DOMException('Data lost due to missing file.', 'NotReadableError');
+      };
     },
   };
   const offered = async () => {
@@ -408,10 +411,20 @@ test('a project whose mix cannot be read is offered without it, is not opened an
     await assert.rejects(new BridgeRecoveryAuthority(session).inspect(() => {}), { code: 'review-required' }, name);
     assert.deepEqual(await offered(), [null, null, ['B', null], ['A', null]], name);
     assert.deepEqual(h.data(), before, name);
-    // The page that wrote it: a mix that has gone is noticed by its next save, a damaged one when it reads again.
-    if (name === 'missing') { page.rename('C'); await assert.rejects(page.save(), { code: 'review-required' }, name); }
-    await assert.rejects(page.store.read(), { code: 'review-required' }, name);
+    // The page that wrote it still has the mix. A read uses that copy, and the next save, also an identical one, stores it.
+    const { token } = h.record();
+    assert.deepEqual(await generations(page.store), [['B', media], ['A', media]], name);
+    assert.equal(page.store.needsRewrite, true, name);
     assert.deepEqual(h.data(), before, name);
+    await page.save();
+    assert.deepEqual([h.record().token === token, page.store.needsRewrite], [true, false], name);
+    assert.deepEqual(await generations(new BridgeWholeStateRecoveryStore(session)), [['B', media], ['A', media]], name);
+    // A mix that has gone altogether is noticed by a save as well.
+    if (name === 'missing') {
+      damage(h.data(), h.mixes()[0]);
+      page.rename('C'); await page.save();
+      assert.deepEqual(await generations(new BridgeWholeStateRecoveryStore(session)), [['C', media], ['B', media]], name);
+    }
 
     // With another mix in the previous generation both are offered: that one complete, the latest without its mix.
     h = await setup(t, { latest: bundle(named('B'), media), previous: bundle(named('A'), other) });
@@ -426,7 +439,11 @@ test('a project whose mix cannot be read is offered without it, is not opened an
     damage(h.data(), h.mixes()[0], h.storage);
     const opened = await openPage(h.storage);
     assert.deepEqual([state(opened.snapshots.latest), state(opened.snapshots.previous)], [['B', null], null], name);
+    assert.equal(opened.snapshots.damagedPrevious.project.name, 'A', name);
+    await opened.save();
+    assert.equal(opened.snapshots.damagedPrevious.project.name, 'A', 'an identical checkpoint replaces nothing');
     opened.rename('C'); await opened.save();
+    assert.equal(opened.snapshots.damagedPrevious, undefined, name);
     assert.deepEqual(await generations(new BridgeWholeStateRecoveryStore(session)), [['C', null], ['B', null]], name);
     assert.deepEqual(h.mixes(), [], name);
 
@@ -447,38 +464,97 @@ test('a project whose mix cannot be read is offered without it, is not opened an
   await assert.rejects(new BridgeCombinedStore(session).readPair(), { code: 'invalid-record' });
 });
 
-test('the Bridge offers the intact project of a lost mix for download, says so and stays closed', async t => {
-  const media = await bridgeMediaFixture(), h = await setup(t, { latest: bundle(named('A'), media) });
-  h.page.rename('B'); await h.page.save();
-  h.data().delete(h.mixes()[0]);
-  const before = h.freeze(), files = [];
-  const own = { document: Object.assign(new EventTarget(), { createElement: () => ({ click() { files.push([this.download, this.href]); } }) }),
+/** Run `action` with a Bridge controller, the files it downloads as `{name, blob}`, and what it needs of a page. */
+async function withBridge(action) {
+  const files = [], blobs = new Map(), { createObjectURL } = URL;
+  const own = { document: Object.assign(new EventTarget(), { createElement: () => ({ click() { files.push({ name: this.download, blob: blobs.get(this.href) }); } }) }),
     navigator: { locks: queueLocks() } };
   const saved = Object.keys(own).map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
   for (const [name, value] of Object.entries(own)) Object.defineProperty(globalThis, name, { configurable: true, value });
-  const { createObjectURL } = URL;
-  const blobs = [];
-  URL.createObjectURL = blob => { blobs.push(blob); return createObjectURL.call(URL, blob); };
+  URL.createObjectURL = blob => { const url = createObjectURL.call(URL, blob); blobs.set(url, blob); return url; };
   const bridge = new BridgeController(session);
-  try {
-    assert.equal(await bridge.claim(), false);
-    assert.equal(bridge.writable, false);
-    assert.match(bridge.statusText, /unavailable: .*mix.*could not be read.*project.*intact.*Download it without the mix/i);
-    for (const [which, name] of [['latest', 'B'], ['previous', 'A']]) {
-      assert.equal(bridge.hasRecoveryBackup(which), true);
-      await bridge.downloadRecoveryBackup(which);
-      assert.match(bridge.statusText, new RegExp(`${which} project.*without its .*mix.*could not be read`, 'i'));
-      assert.equal(files.at(-1)[0], `daewaeb-recovery-${which}-without-mix.daewaeb-bridge`);
-      assert.deepEqual(state(decodeBridgeBundle(await blobs.at(-1).arrayBuffer())), [name, null]);
-    }
-    assert.equal(await bridge.claim(), false); // Asking again changes nothing either.
-    assert.deepEqual(h.data(), before);
-  } finally {
+  try { await action(bridge, files); } finally {
     await bridge.close();
     await bridge._recoveryClose;
     URL.createObjectURL = createObjectURL;
     for (const [name, value] of saved) if (value) Object.defineProperty(globalThis, name, value); else delete globalThis[name];
   }
+}
+
+test('the Bridge offers the intact project of a lost mix for download, says so and stays closed', async t => {
+  const media = await bridgeMediaFixture(), h = await setup(t, { latest: bundle(named('A'), media) });
+  h.page.rename('B'); await h.page.save();
+  h.data().delete(h.mixes()[0]);
+  const before = h.freeze();
+  await withBridge(async (bridge, files) => {
+    assert.equal(await bridge.claim(), false);
+    assert.deepEqual([bridge.writable, bridge.recoveryBlocked], [false, true]);
+    assert.match(bridge.statusText, /unavailable: .*mix.*could not be read.*project.*intact.*Download it without the mix/i);
+    for (const [which, name] of [['latest', 'B'], ['previous', 'A']]) {
+      assert.equal(bridge.hasRecoveryBackup(which), true);
+      await bridge.downloadRecoveryBackup(which);
+      assert.match(bridge.statusText, new RegExp(`${which} project.*without its .*mix.*could not be read`, 'i'));
+      assert.equal(files.at(-1).name, `daewaeb-recovery-${which}-without-mix.daewaeb-bridge`);
+      assert.deepEqual(state(decodeBridgeBundle(await files.at(-1).blob.arrayBuffer())), [name, null]);
+    }
+    assert.equal(await bridge.claim(), false); // Asking again changes nothing either.
+    assert.deepEqual(h.data(), before);
+  });
+});
+
+test('the Bridge opens when only the previous project lost its mix, says so before that project is replaced, and restores it once the mix can be read', async t => {
+  const media = await bridgeMediaFixture();
+  const start = async () => {
+    const h = await setup(t, { latest: bundle(named('B'), null), previous: bundle(named('A'), media) }), key = h.mixes()[0];
+    h.storage.onOperation = (name, asked) => { if (name === 'get' && asked === key) throw new DOMException('Not now.', 'NotReadableError'); };
+    return h;
+  };
+  let h = await start(), before = h.freeze();
+  await withBridge(async (bridge, files) => {
+    assert.equal(await bridge.claim(), true);
+    assert.match(bridge.statusText, /^Bridge ready, but .*failed to read the audio mix of the previous project "A".*next save replaces that project.*download it/i);
+    assert.deepEqual([bridge.hasRecoveryBackup('latest'), bridge.hasRecoveryBackup('previous')], [false, true]);
+    await bridge.downloadRecoveryBackup('previous');
+    assert.equal(files.at(-1).name, 'daewaeb-recovery-previous-without-mix.daewaeb-bridge');
+    assert.deepEqual(state(decodeBridgeBundle(await files.at(-1).blob.arrayBuffer())), ['A', null]);
+    await assert.rejects(bridge.restore('previous'), /mix of the previous project could not be read.*nothing was restored.*Try again/i);
+    assert.equal(bridge.project.name, 'B');
+    assert.deepEqual(h.data(), before);
+    h.storage.onOperation = null;
+    await bridge.restore('previous');
+    assert.deepEqual([bridge.project.name, bridge.hasAttachedMix, bridge.hasRecoveryBackup('previous')], ['A', true, false]);
+    assert.deepEqual(await generations(new BridgeWholeStateRecoveryStore(session)), [['A', media], ['B', null]]);
+  });
+
+  h = await start();
+  await withBridge(async bridge => {
+    assert.equal(await bridge.claim(), true);
+    await bridge.checkpoint();
+    assert.match(bridge.statusText, /next save replaces/, 'an identical checkpoint replaces nothing');
+    await bridge.dispatch({ type: 'project.rename', name: 'C' });
+    await bridge.checkpoint();
+    assert.match(bridge.statusText, /^Saved\. The previous project "A".*has been replaced/);
+    assert.equal(bridge.hasRecoveryBackup('previous'), false);
+  });
+
+  // The file of an open project goes away. The page still has the mix: restoring works and storage is whole again.
+  h = await setup(t, { latest: bundle(named('B'), media), previous: bundle(named('A'), louder(media, 0.2)) });
+  await withBridge(async bridge => {
+    assert.equal(await bridge.claim(), true);
+    for (const key of h.mixes()) h.data().set(key, new ArrayBuffer(3));
+    await bridge.restore('previous');
+    assert.equal(bridge.project.name, 'A');
+    assert.deepEqual(await generations(new BridgeWholeStateRecoveryStore(session)), [['A', louder(media, 0.2)], ['B', media]]);
+    // The same when another page finds the damage and this one takes the session back.
+    for (const key of h.mixes()) h.data().set(key, new ArrayBuffer(3));
+    before = h.record().token;
+    bridge.writable = false; bridge.host.close();
+    await new Promise(resolve => { setTimeout(resolve, 20); }); // until its lock is free
+    assert.equal(await bridge.claim(), true, bridge.statusText);
+    await bridge._saveQueue;
+    assert.equal(h.record().token, before);
+    assert.deepEqual(await generations(new BridgeWholeStateRecoveryStore(session)), [['A', louder(media, 0.2)], ['B', media]]);
+  });
 });
 
 test('a store that has not read the record keeps both generations when it saves the identical bundle', async t => {

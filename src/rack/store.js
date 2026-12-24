@@ -702,7 +702,10 @@ export class RackStore extends EventTarget {
       const failure = toStoreError(error);
       this.#loaded = false;
       this.#base = null;
-      warnings.push(this.#warn('storage-unavailable', 'error', `${failure.message} Rack changes stay in this page only; nothing can be saved until storage works.`, { code: failure.code }));
+      const text = `${failure.message} Rack changes stay in this page only; nothing can be saved until storage works.`;
+      // Trying again without success is not news.
+      const known = this.#state === 'error' && this.#error?.code === failure.code && this.#warnings.findLast(item => item.message === text);
+      warnings.push(known || this.#warn('storage-unavailable', 'error', text, { code: failure.code }));
       const rack = this.#readLegacy(warnings) ?? createDefaultRack();
       this.#committed = rack;
       this.#setState('error', { code: failure.code, message: failure.message });

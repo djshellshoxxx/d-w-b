@@ -523,9 +523,12 @@ export class RackView {
     if (motion) {
       rec.el.dataset.settled = '0';
       turning();
-      requestAnimationFrame(() => { rec.el.dataset.side = side; });
       clearTimeout(rec.timer);
-      rec.timer = setTimeout(() => this.#settle(rec), 620);
+      requestAnimationFrame(() => {
+        rec.el.dataset.side = rec.side;
+        clearTimeout(rec.timer);
+        rec.timer = setTimeout(() => this.#settle(rec), 620);
+      });
     } else {
       rec.el.dataset.side = side;
       rec.el.dataset.settled = animate ? '0' : '1';

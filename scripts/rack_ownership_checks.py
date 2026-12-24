@@ -1,10 +1,11 @@
 """Rack files regression: write access to the rack follows session ownership, and saved files come back.
 
-What a single tab does while it starts is kept. Two Bridge tabs load together with one module response held, so that the
-old boot order split the two locks: one tab owned the session and the other the rack. Then the rack waits for a held
-lock, both locks move on Claim control (also away from an owner that is still open, whose storage fails at first, whose
-rack was replaced, or whose plugins hold settings that are not stored yet), a downloaded rack backup imports again, and
-the Export page takes a composition under the name a browser gives a repeat download.
+What a single tab does while it starts is kept, also when the stored rack cannot be read at first. Two Bridge tabs load
+together with one module response held, so that the old boot order split the two locks: one tab owned the session and
+the other the rack. Then the rack waits for a held lock, both locks move on Claim control (also away from an owner that
+is still open, whose storage fails at first, whose rack was replaced, or whose plugins hold settings that are not stored
+yet), a downloaded rack backup imports again, and the Export page takes a composition under the name a browser gives a
+repeat download.
 """
 import argparse
 import json
@@ -125,6 +126,43 @@ def check_start_window(context, origin, problems):
     page.reload(wait_until='domcontentloaded')
     page.wait_for_function('() => window.__dawRack?.state', timeout=SLOW)
     assert page.evaluate(BYPASSED), 'the edit made while starting was not saved'
+    page.close()
+
+
+def check_unreadable_rack(context, origin, problems):
+    """The stored rack cannot be read when the page becomes the owner: its edits stay, count as unsaved, and are saved as
+    soon as storage works again."""
+    page = context.new_page()
+    page.on('pageerror', lambda error: problems.append(str(error)))
+    page.add_init_script(HOLD_SESSION)
+    page.goto(f'{origin}/bridge/?session=rack-start', wait_until='domcontentloaded')  # its rack has eq bypassed
+    page.wait_for_function('() => window.__dawRack?.state', timeout=SLOW)
+    bypass = "id => window.__dawRack.dispatch({type: 'bypass', id, value: true}).ok"
+    codes = '() => window.__dawRack.tray.map(entry => entry.code)'
+    asks = "() => !window.dispatchEvent(new Event('beforeunload', {cancelable: true}))"
+    assert page.evaluate(bypass, 'comp')
+    page.evaluate("""() => {
+      const { get } = IDBObjectStore.prototype;
+      window.__heal = () => { IDBObjectStore.prototype.get = get; };
+      IDBObjectStore.prototype.get = function (key) {
+        if (String(key).startsWith('rack:')) throw new DOMException('disk', 'UnknownError');
+        return get.call(this, key);
+      };
+      window.__openSession();
+    }""")
+    page.wait_for_function('() => window.__dawRack.owner && window.__dawRack.writable', timeout=SLOW)
+    assert 'storage-unavailable' in page.evaluate(codes), page.evaluate(codes)
+    assert page.evaluate(BYPASSED) and page.evaluate(asks), 'the early edit is gone or counts as saved'
+    assert page.evaluate(bypass, 'delay')
+    page.evaluate('window.__heal()')
+    page.wait_for_function(f"() => !({codes})().includes('storage-unavailable')", timeout=SLOW)
+    page.evaluate('window.__dawRack.flush()')
+    assert not {'save-failed', 'rack-discarded', 'rack-unsaved'} & set(page.evaluate(codes)), page.evaluate(codes)
+    assert not page.evaluate(asks), 'a saved rack counts as unsaved'
+    page.reload(wait_until='domcontentloaded')
+    page.wait_for_function('() => window.__dawRack?.state', timeout=SLOW)
+    kept = page.evaluate("() => window.__dawRack.state.devices.filter(d => ['eq', 'comp', 'delay'].includes(d.id)).map(d => d.bypassed)")
+    assert kept == [True, True, True], kept
     page.close()
 
 
@@ -348,6 +386,7 @@ def check_rack_ownership(browser, origin):
     try:
         with tempfile.TemporaryDirectory() as folder:
             check_start_window(context, origin, problems)
+            check_unreadable_rack(context, origin, problems)
             check_two_tabs(context, origin, problems)
             check_waits_for_rack(context, origin, problems)
             check_plugins_at_loss(context, origin, problems)

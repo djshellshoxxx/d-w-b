@@ -99,6 +99,7 @@ export async function bootRack(options = {}) {
   let releasing = false;
   let handingBack = false;
   let retryTimer = 0;
+  let unreadTimer = 0;
   let popOutKey = false;
   let noticeTimer = 0;
   const standing = { viewer: false };
@@ -184,10 +185,10 @@ export async function bootRack(options = {}) {
     setProp(mount.dataset, 'night', uiState.nightMode ? '1' : '0');
     const target = workspaceTarget('bridge', sessionId);
     if (owner()) setProp(win, 'name', target); else if (win.name === target) win.name = '';
-    const viewer = session.ready && !owner();
+    const viewer = session.ready && !owner() && (session.controller.recoveryBlocked ? 'blocked' : 'viewer');
     if (viewer !== standing.viewer) {
       standing.viewer = viewer;
-      if (viewer) tray.post({ code: 'read-only', severity: 'warning', message: `Another Bridge page owns session "${sessionId}". This page is read-only.`, action: { id: 'claim', label: 'Claim control' } });
+      if (viewer) tray.post({ code: 'read-only', severity: 'warning', message: `${viewer === 'blocked' ? `The saved project of session "${sessionId}" was not opened.` : `Another Bridge page owns session "${sessionId}".`} This page is read-only.`, action: { id: 'claim', label: 'Claim control' } });
       else tray.clear('read-only');
     }
     studio?.render();
@@ -484,7 +485,20 @@ export async function bootRack(options = {}) {
   })();
 
   // ------------------------------------------------------------------ wiring
-  model.addEventListener('change', () => schedulePaint());
+  model.addEventListener('change', event => {
+    // The rack on screen is the stored one again, or is being saved: none of these is true any more.
+    if (event.detail.reason === 'load' && !model.unread) for (const code of ['storage-unavailable', 'save-failed', 'rack-unsaved']) tray.clear(code);
+    readAgain();
+    schedulePaint();
+  });
+  /** While the stored rack cannot be read, edits stay in this page only: keep trying, so that they get saved. */
+  function readAgain() {
+    if (unreadTimer || destroyed || !model.unread || !model.dirty || !owner()) return;
+    unreadTimer = win.setTimeout(() => {
+      unreadTimer = 0;
+      if (owner() && !destroyed) model.takeOver().catch(() => {}).finally(readAgain);
+    }, RACK_RETRY_MS);
+  }
   model.addEventListener('save-error', event => post(event.detail?.message ?? 'The rack could not be saved.', 'error', 'save-failed'));
   model.addEventListener('discarded', event => post(event.detail, 'warning', 'rack-discarded'));
   // The rack first: a page that lost the session stores what its plugins hold, and ending the audio drops that.
@@ -538,6 +552,7 @@ export async function bootRack(options = {}) {
     win.clearInterval(timer);
     win.clearInterval(sequenceTimer);
     win.clearTimeout(retryTimer);
+    win.clearTimeout(unreadTimer);
     sync?.stop();
     closeup?.destroy();
     plugins?.dispose(); // stores the plugin settings, so before the audio, the session and the rack store go

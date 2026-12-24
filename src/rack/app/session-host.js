@@ -41,7 +41,7 @@ export function availability(controller, { ready, pending = new Set(), replacing
     claim: Boolean(ready && controller && !controller.migrating) && idle('claim'),
     renderBundle: Boolean(ready) && idle('renderBundle'),
     migrate: editable && Boolean(controller?.canMigrateRecovery?.()) && idle('migrate'),
-    restore: editable && Boolean(controller?.snapshots?.previous) && idle('restore'),
+    restore: editable && Boolean(controller?.snapshots?.previous ?? controller?.snapshots?.damagedPrevious) && idle('restore'),
     // Cancellation changes no recovery data and must remain reachable while
     // the active owner is migrating or replacing a project (#62 contract).
     panic: writable && Boolean(controller?.host?.active) && !controller.bridgeClosed,

@@ -339,25 +339,54 @@ test('edits made while starting never go over a rack that another page saved mea
   await first.close(); await second.close();
 });
 
-test('a page that cannot read the stored rack at the takeover keeps its own rack and does not call the stored one newer', async () => {
-  const { backend, first, second: page } = await pair();
-  await first.load();
-  first.apply({ type: 'bypass', id: 'comp', value: true });
-  await first.close();
-  await page.load({ write: false });
-  const lost = discarded(page), refused = [], stored = structuredClone(backend.snapshot());
-  page.addEventListener('save-error', event => refused.push(event.detail.code));
-  page.apply({ type: 'bypass', id: eq(page.state).id, value: true });
-  const { run } = backend;
-  backend.run = async () => { throw new DOMException('disk', 'UnknownError'); };
-  const result = await page.takeOver();
-  assert.equal(result.persistence.available, false);
-  assert.equal(bypassed(page), true, 'the early edit stays');
-  assert.equal(page.state.devices.find(d => d.id === 'comp').bypassed, true, 'and so does the rack it was made on');
-  assert.deepEqual([lost, refused], [[], ['not-loaded']], 'nothing was discarded, and the refused save is reported');
-  backend.run = run;
-  assert.deepEqual(backend.snapshot(), stored);
+test('a page that cannot read the stored rack at the takeover keeps its rack, calls its edits unsaved and saves them once it can', async () => {
+  const setup = async () => {
+    const { backend, first, second: page } = await pair();
+    await first.load();
+    first.apply({ type: 'bypass', id: 'comp', value: true });
+    await first.close();
+    await page.load({ write: false });
+    const lost = discarded(page), refused = [], { run } = backend;
+    page.addEventListener('save-error', event => refused.push(event.detail.code));
+    return { backend, page, lost, refused, stored: structuredClone(backend.snapshot()),
+      fail: () => { backend.run = async () => { throw new DOMException('disk', 'UnknownError'); }; }, heal: () => { backend.run = run; } };
+  };
+  const early = page => page.apply({ type: 'bypass', id: eq(page.state).id, value: true });
+  const compBypassed = rack => rack.devices.find(d => d.id === 'comp').bypassed;
+
+  let h = await setup(), { page } = h;
+  early(page); h.fail();
+  assert.equal((await page.takeOver()).persistence.available, false);
+  assert.deepEqual([bypassed(page), compBypassed(page.state)], [true, true], 'the early edit stays, and so does the rack it was made on');
+  assert.deepEqual([page.unread, page.writable, page.dirty], [true, true, true]);
+  h.heal();
+  assert.deepEqual(h.backend.snapshot(), h.stored);
+  // An edit made while it is read again is not refused, and both edits are saved.
+  const again = page.takeOver();
+  page.apply({ type: 'bypass', id: 'comp', value: false });
+  await again; await page.flush();
+  assert.deepEqual([page.unread, page.dirty, storedEq(h.backend).bypassed, compBypassed(storedRack(h.backend))], [false, false, true, false]);
+  assert.deepEqual([h.lost, h.refused], [[], []], 'nothing was discarded or refused');
   await page.close();
+
+  // Losing the session meanwhile does not drop the edits. A rack that another page stored since then wins, and that is said.
+  for (const newer of [false, true]) {
+    h = await setup(); ({ page } = h);
+    h.fail(); await page.takeOver();
+    assert.equal(page.dirty, false, 'nothing was edited yet');
+    early(page); await page.takeOver();
+    await page.release();
+    assert.deepEqual([bypassed(page), page.dirty, page.writable], [true, true, false]);
+    h.heal();
+    if (newer) {
+      const other = new RackModel({ store: makeStore(h.backend, { debounceMs: 60000, maxWaitMs: 60000 }) });
+      await other.load(); other.apply({ type: 'bypass', id: 'comp', value: false }); await other.close();
+    }
+    await page.takeOver(); await page.flush();
+    assert.deepEqual([bypassed(page), compBypassed(page.state), page.dirty, h.lost.length], newer ? [false, false, false, 1] : [true, true, false, 0]);
+    assert.equal(storedEq(h.backend).bypassed ?? false, !newer);
+    await page.close();
+  }
 });
 
 test('a page that starts as a viewer takes back what was edited meanwhile, says so, and then refuses edits', async () => {

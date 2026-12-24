@@ -95,7 +95,10 @@ export class BridgeCombinedStore extends SnapshotRecoveryStore {
   #held = new Map();
   #known = new WeakMap(); // media key (see BridgeStateHistory.captureMedia) -> id
   #inspectPair;
-  #unreadable = new Set(); // ids of mixes the browser failed to read, see #readAround
+  #damaged = new Set(); // ids of mixes whose stored copy could not be read. One this page holds is stored again
+  #failed = new Set(); // ids whose request failed during the running read, see #readAround
+  #rewritten = new Set(); // ids stored again by a save that has not committed yet
+  #reads = Promise.resolve();
 
   constructor(session, { projectOnly = false, requireValidLatest = false } = {}) {
     // A session never contains '/', so these keys cannot meet the key of a record or those of another session.
@@ -111,19 +114,28 @@ export class BridgeCombinedStore extends SnapshotRecoveryStore {
           const done = () => { if (--waiting === 0) next({ mixes, keys }); };
           for (const id of mediaIds(record)) {
             const held = this.#held.get(id);
-            if (held && keys) {
+            // Its bytes never change, so the copy of this page stands in for a stored one that is gone or damaged.
+            if (held) mixes.set(id, held);
+            if (keys) {
               // A save only has to know that a mix this page has read or written is still there. A read reads it again.
-              if (keys.includes(mediaKey(id))) mixes.set(id, held);
-              continue;
-            }
-            if (this.#unreadable.has(id)) continue;
+              if (held && (this.#damaged.has(id) || !keys.includes(mediaKey(id)))) {
+                store.put(held.bytes, mediaKey(id));
+                this.#rewritten.add(id);
+              }
+              if (held || this.#damaged.has(id)) continue;
+            } else if (this.#failed.has(id)) continue;
             waiting++;
             const request = store.get(mediaKey(id));
-            request.onerror = () => { this.#unreadable.add(id); };
+            request.onerror = () => {
+              // One failed request aborts the transaction and with it the other requests, which says nothing about them.
+              if (request.error?.name === 'AbortError') return;
+              this.#damaged.add(id);
+              this.#failed.add(id);
+            };
             request.onsuccess = () => {
               const { result } = request;
               const mix = held && result instanceof ArrayBuffer && sameBytes(held.bytes, result) ? held : readMix(id, result);
-              if (mix) { mixes.set(id, mix); this.#held.set(id, mix); }
+              if (mix) { mixes.set(id, mix); this.#held.set(id, mix); this.#damaged.delete(id); } else this.#damaged.add(id);
               done();
             };
           }
@@ -214,17 +226,29 @@ export class BridgeCombinedStore extends SnapshotRecoveryStore {
     return mix ? new Generation(this.key, project, encodeBridgeBundle(project, null), mix) : null;
   }
 
-  // Chromium keeps a large value in a file of its own. When that file is gone or cut, the request fails, the transaction
-  // aborts and the database closes, which would hide the intact projects too. Read again without the mix that failed.
-  async #readAround(read) {
-    this.#unreadable.clear();
-    for (;;) {
-      const known = this.#unreadable.size;
-      try { return await read(); } catch (error) {
-        if (this.#unreadable.size === known) throw error;
-        await this.close().catch(() => {});
+  /** True when a mix this page holds could not be read from storage. The next save, also an identical one, stores it again. */
+  get needsRewrite() { return [...this.#damaged].some(id => this.#held.has(id)); }
+
+  async save(...args) {
+    const token = await super.save(...args);
+    for (const id of this.#rewritten) this.#damaged.delete(id);
+    this.#rewritten.clear();
+    return token;
+  }
+
+  // Chromium keeps a large value in a file of its own. When that file is gone or cut, the request fails and the
+  // transaction aborts, which would hide the intact projects too. Read again without the mix that failed. One read at
+  // a time, so that each knows what failed in it.
+  #readAround(read) {
+    const operation = this.#reads.then(async () => {
+      this.#failed.clear();
+      for (;;) {
+        const known = this.#failed.size;
+        try { return await read(); } catch (error) { if (this.#failed.size === known) throw error; }
       }
-    }
+    });
+    this.#reads = operation.catch(() => {});
+    return operation;
   }
   async readPair() {
     const { token, latest = null, previous = null, recoveredPrevious, withoutMix = { latest: null, previous: null } } = await this.#readAround(() => super.read(this.#inspectPair));

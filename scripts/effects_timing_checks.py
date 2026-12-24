@@ -173,6 +173,10 @@ WATCH_WORKERS = """(() => {
                 if (data.channels) this.entry.finished = true;
                 if (this.entry.stages && window.clickAtFirstStage) {
                     const button = document.querySelector(window.clickAtFirstStage);
+                    button.scrollIntoView({ block: 'center' });
+                    const box = button.getBoundingClientRect();
+                    const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+                    window.clickReached = !button.disabled && button.contains(hit);
                     window.clickAtFirstStage = null;
                     button.click();
                 }
@@ -233,6 +237,7 @@ def check_route(browser, origin):
             page.evaluate('selector => { window.clickAtFirstStage = selector; }', selector)
             start.click()
             page.wait_for_function('() => window.clickAtFirstStage === null', timeout=SLOW * 2)
+            assert page.evaluate('window.clickReached'), f'A pointer cannot press {selector} during a render'
 
         # Twelve delays over the longest stereo file: a render of many stages.
         open_rack([{'id': f'd{i}', 'kind': 'delay', 'bypassed': False, 'params': long} for i in range(12)])

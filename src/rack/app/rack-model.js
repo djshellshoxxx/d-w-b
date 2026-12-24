@@ -76,6 +76,9 @@ export class RackModel extends EventTarget {
   // Loaded without the lock and not yet told who owns it. Edits are taken but stay in this page (`#unsaved`) until then.
   #starting = false;
   #unsaved = false;
+  // The last read of the stored rack failed. Nothing can be saved: edits stay in this page (`#unsaved`) until
+  // `takeOver` has read it.
+  #unread = false;
 
   /**
    * @param {{store: import('../store.js').RackStore}} options
@@ -92,11 +95,17 @@ export class RackModel extends EventTarget {
   /** Rack state as saved and undone (without project overlays). Null before load. */
   get state() { return this.#history?.state ?? null; }
 
-  /** What the last load found: `{source, needsSave, persistence, warnings}` (null before load). */
+  /**
+   * What the last load found: `{rack, source, needsSave, persistence, warnings}` (null before load). When it could not
+   * read the stored rack, `rack` is the last one known to be stored, or else the default one.
+   */
   get loaded() { return this.#loaded; }
 
   /** True when this page may change the rack (it holds the store's write lock and the rack it shows is current). */
   get writable() { return !this.#closed && !this.#held && this.#store.writer; }
+
+  /** True while the stored rack could not be read, so that nothing is saved. `takeOver` tries again. */
+  get unread() { return this.#unread; }
 
   /** True from a load without the lock until `takeOver` or `release` has settled who may write. */
   get starting() { return this.#starting; }
@@ -115,7 +124,7 @@ export class RackModel extends EventTarget {
 
   /** Save the rack on screen. Resolves with the store's commit, or null when it was not saved. */
   async #persist(options = {}) {
-    if (this.#starting) {
+    if (this.#starting || this.#unread) {
       this.#unsaved = contentOf(this.#history.state) !== contentOf(this.#loaded.rack);
       return null;
     }
@@ -165,7 +174,8 @@ export class RackModel extends EventTarget {
     const superseded = () => handover !== this.#handover;
     // A release that could not save, or has not finished, kept the lock: this page still has the newest rack.
     if (this.#current) { this.#held = false; return this.#loaded; }
-    this.#held = true;
+    // Nothing is saved before the stored rack has been read, so edits can go on while that is tried again.
+    this.#held = !this.#unread;
     if (!(await this.#store.acquireWriter())) {
       if (superseded()) return null;
       // Its holder may still save, so nothing more is taken here until that has been read.
@@ -180,13 +190,13 @@ export class RackModel extends EventTarget {
     const pending = this.#store.dirty;
     const result = await this.#store.load({ discardPending: true });
     if (superseded()) return null;
+    if (!result.persistence.available) return this.#keepUnread(result, pending);
     const saved = contentOf(result.rack);
-    // When the read failed, the result is only the default rack: nothing says that the one on screen is out of date.
-    const keep = !result.persistence.available || saved === contentOf(this.#history.state) || (this.#unsaved && saved === contentOf(this.#loaded.rack));
+    const keep = saved === contentOf(this.#history.state) || (this.#unsaved && saved === contentOf(this.#loaded.rack));
     const lost = !keep && (pending || this.#unsaved);
     this.#held = false;
     this.#adopt(result, keep);
-    if (lost) this.#discarded('The stored rack had changed, so it is shown now. Unsaved rack changes made on this page were not kept.');
+    if (lost) this.#discarded('The stored rack is a different one, so it is shown now. Unsaved rack changes made on this page were not kept.');
     return result;
   }
 
@@ -212,19 +222,32 @@ export class RackModel extends EventTarget {
     if (handover === this.#handover) {
       this.#current = false;
       this.#store.releaseWriter();
-      if (this.#unsaved) {
+      // While storage cannot be read, this page has the only copy of its edits: they stay on screen, as unsaved ones.
+      if (this.#unsaved && !this.#unread) {
         this.#adopt(this.#loaded);
-        this.#discarded('This page did not get control of the session. The rack changes made while it was starting were not kept.');
+        this.#discarded('This page does not control the session. Its unsaved rack changes were not kept.');
       }
     }
     if (conflict) throw conflict;
+  }
+
+  /** The stored rack could not be read: nothing says that the one on screen is out of date, so it stays. */
+  #keepUnread(result, pending) {
+    this.#unsaved ||= pending;
+    const again = this.#unread;
+    this.#loaded = Object.freeze({ ...result, rack: this.#unsaved ? this.#loaded.rack : this.#history.state });
+    this.#starting = this.#held = this.#current = false;
+    this.#unread = true;
+    if (!again) this.#emit('load');
+    return this.#loaded;
   }
 
   #adopt(result, keep = false) {
     const edited = keep && this.#unsaved;
     this.#loaded = result;
     this.#starting = this.#unsaved = false;
-    this.#current = this.#store.writer;
+    this.#unread = !result.persistence.available;
+    this.#current = this.#store.writer && !this.#unread;
     if (!keep) this.#history = new RackHistory(result.rack);
     if (result.needsSave || edited) this.#persist({ immediate: true });
     this.#emit('load');

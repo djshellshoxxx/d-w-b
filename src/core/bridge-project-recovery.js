@@ -64,8 +64,14 @@ export class BridgeWholeStateRecoveryStore {
   async read() {
     const pair = await this.combined.readPair();
     const snapshot = entry => entry ? wholeSnapshot(entry.bundle) : null;
-    return { token: pair.token, latest: snapshot(pair.latest), previous: snapshot(pair.previous) };
+    const read = { token: pair.token, latest: snapshot(pair.latest), previous: snapshot(pair.previous) };
+    // Not a generation to restore or to review, but the owner has to hear of it before the next save replaces it.
+    if (pair.withoutMix.previous) read.damagedPrevious = { project: pair.withoutMix.previous.project };
+    return read;
   }
+
+  /** See {@link BridgeCombinedStore#needsRewrite}. */
+  get needsRewrite() { return this.combined.needsRewrite; }
 
   async saveIfCurrent(state, expected) {
     // No project-only overload: omitted media is not equivalent to detach.
@@ -90,7 +96,7 @@ export class BridgeWholeStateRecoveryStore {
     const token = await this.combined.save(value, reviewed.token, current => {
       assertReviewedPair(current, reviewed.latest, reviewed.previous);
     });
-    if (token === reviewed.token) return reviewed;
+    if (token === reviewed.token) return expected.damagedPrevious ? { ...reviewed, damagedPrevious: expected.damagedPrevious } : reviewed;
     return { token, latest, previous: reviewed.latest };
   }
 

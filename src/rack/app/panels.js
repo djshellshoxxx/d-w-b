@@ -196,7 +196,7 @@ export class StudioDialog {
     // ------------------------------------------------------------ recovery
     const latest = [this.#text('latest-time'), this.#text('latest-name')];
     const previous = [this.#text('previous-time'), this.#text('previous-name')];
-    const rescueNote = h('p', { id: 'rescue-note', class: 'dwb-note', hidden: '', text: 'A recovery bundle was inspected but not opened. Download it before claiming control.' });
+    const rescueNote = h('p', { id: 'rescue-note', class: 'dwb-note', hidden: '' });
     const rescue = ['latest', 'previous'].map(which => {
       const button = this.#button(`rescue-${which}`, `Download ${which} recovery`, () => controller().downloadRecoveryBackup(which), { can: `rescue-${which}` });
       button.hidden = true;
@@ -214,12 +214,15 @@ export class StudioDialog {
     this.#updaters.push(() => {
       const c = controller();
       const [lt, ln] = snapshotLabel(c.snapshots?.latest, 'latest');
-      const [pt, pn] = snapshotLabel(c.snapshots?.previous, 'previous');
+      const damaged = c.snapshots?.damagedPrevious;
+      const [pt, pn] = damaged ? ['Audio mix cannot be read', damaged.project.name] : snapshotLabel(c.snapshots?.previous, 'previous');
       setText(latest[0], lt); setText(latest[1], ln); setText(previous[0], pt); setText(previous[1], pn);
       setProp(migrate, 'hidden', !session.ready || c.store !== c.legacyStore);
       const can = session.can();
       rescue.forEach((button, i) => setProp(button, 'hidden', !can[`rescue-${['latest', 'previous'][i]}`]));
       setProp(rescueNote, 'hidden', rescue.every(button => button.hidden));
+      setText(rescueNote, damaged ? 'The previous project itself is intact. The next save replaces it: download it without its mix first if you need it.'
+        : 'A recovery bundle was inspected but not opened. Download it before claiming control.');
     });
     const recovery = this.#section('checkpoints', 'Checkpoints and recovery',
       h('dl', { class: 'dwb-pairs' }, h('dt', { text: 'Latest' }), h('dd', {}, latest[0], ' · ', latest[1]), h('dt', { text: 'Previous' }), h('dd', {}, previous[0], ' · ', previous[1])),

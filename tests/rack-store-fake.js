@@ -104,7 +104,16 @@ class FakeTransaction {
     if (this.done) return;
     this.#finish();
     this.pumping = false;
-    setTimeout(() => this.onabort?.({ target: this }), 0);
+    const pending = this.queue.splice(0);
+    setTimeout(() => {
+      // An abort fails every request that is still waiting, as in a browser.
+      for (const { request } of pending) {
+        request.error = new DOMException('The transaction was aborted, so the request cannot be fulfilled.', 'AbortError');
+        request.onerror?.({ target: request });
+        this.onerror?.({ target: request });
+      }
+      this.onabort?.({ target: this });
+    }, 0);
   }
 
   #complete() {

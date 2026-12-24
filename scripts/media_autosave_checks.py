@@ -192,14 +192,15 @@ def check_media_autosave(browser, origin):
           'undo steps kept across stem moves: passed', flush=True)
 
 
-# A record as a project edit leaves it, both generations with the one stored mix, and then that mix is gone.
-LOSE_MIX = """async session => {
+# A record as a project edit leaves it, both generations with the one stored mix, or as Detach mix does, only the previous
+# one with it, and then that mix is gone.
+LOSE_MIX = """async ({session, latestHasMix}) => {
   const {BridgeCombinedStore} = await import('/src/core/bridge-combined-store.js');
   const {encodeBridgeBundle} = await import('/src/core/bridge-bundle.js');
   const {createProject} = await import('/src/core/project.js');
   const {bridgeMediaFixture} = await import('/tests/bridge-media-fixture.js');
   const store = new BridgeCombinedStore(session), media = await bridgeMediaFixture(), named = name => ({...createProject(), name});
-  await store.initializePair(encodeBridgeBundle(named('Newer'), media), encodeBridgeBundle(named('Older'), media));
+  await store.initializePair(encodeBridgeBundle(named('Newer'), latestHasMix ? media : null), encodeBridgeBundle(named('Older'), media));
   const db = await store.database(), tx = db.transaction(store.storeName, 'readwrite'), records = tx.objectStore(store.storeName);
   await new Promise((resolve, reject) => {
     records.getAllKeys().onsuccess = event => { for (const key of event.target.result) if (key.startsWith(session + '/')) records.delete(key); };
@@ -228,10 +229,11 @@ def check_media_rescue(browser, origin):
     try:
         page = context.new_page()
         page.goto(origin + '/README.md', wait_until='domcontentloaded')
-        page.evaluate(LOSE_MIX, 'media-rescue')
+        page.evaluate(LOSE_MIX, {'session': 'media-rescue', 'latestHasMix': True})
         before = page.evaluate(CONTENTS)
         open_rack(page, origin, session='media-rescue', owner=False)
         expect(page.locator('#owner-badge')).to_have_text('Viewer (read-only)', timeout=SLOW)
+        expect_notice(page, 'was not opened. This page is read-only.')
         expect_notice(page, 'could not be read from browser storage. The project itself is intact and nothing was changed.')
         open_studio(page)
         expect(page.locator('#rescue-latest')).to_be_visible(timeout=SLOW)
@@ -242,9 +244,28 @@ def check_media_rescue(browser, origin):
             rescued = read_bundle(page, download.value.path())
             assert [rescued['project']['name'], rescued['media']] == [name, None], rescued
         assert page.evaluate(CONTENTS) == before, 'the rescue changed the stored record'
+
+        # Only the previous project lost its mix: the session opens, and says so before a save replaces that project.
+        page.goto(origin + '/README.md', wait_until='domcontentloaded')
+        page.evaluate(LOSE_MIX, {'session': 'media-previous', 'latestHasMix': False})
+        open_rack(page, origin, session='media-previous')
+        expect_notice(page, 'failed to read the audio mix of the previous project "Older". The next save replaces that project')
+        open_studio(page)
+        expect(page.locator('#previous-time')).to_have_text('Audio mix cannot be read', timeout=SLOW)
+        expect(page.locator('#previous-name')).to_have_text('Older')
+        expect(page.locator('#rescue-note')).to_contain_text('The next save replaces it')
+        expect(page.locator('#rescue-latest')).to_be_hidden()
+        with page.expect_download() as download:
+            activate_button(page.locator('#rescue-previous'))
+        rescued = read_bundle(page, download.value.path())
+        assert [rescued['project']['name'], rescued['media']] == ['Older', None], rescued
+        page.evaluate("() => window.__dawRack.dispatch({type: 'setParam', id: 'bridge', param: 'tempo', value: 97})")
+        expect(page.locator('#previous-name')).to_have_text('Newer', timeout=SLOW)
+        expect(page.locator('#rescue-previous')).to_be_hidden()
     finally:
         context.close()
-    print('Lost mix: Bridge stays closed and says so, intact projects downloaded without it, nothing written: passed', flush=True)
+    print('Lost mix: Bridge stays closed and says so, intact projects downloaded without it, nothing written; opens and says so '
+          'when only the previous project lost it: passed', flush=True)
 
 
 if __name__ == '__main__':

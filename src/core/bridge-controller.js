@@ -174,14 +174,28 @@ export class BridgeController extends ProjectController {
     return this.replaceWithBackup(() => this.#commitStage(stage, true), message);
   }
 
+  async checkpoint() {
+    const { damagedPrevious } = this.snapshots;
+    await super.checkpoint();
+    // What was said when the session opened is no longer true.
+    if (damagedPrevious && !this.snapshots.damagedPrevious)
+      this.report(`Saved. The previous project "${damagedPrevious.project.name}", whose audio mix could not be read, has been replaced.`);
+  }
+
   async restore(which = 'previous') {
     const assertCurrent = this.captureReplacementGuard();
     if (which !== 'latest' && which !== 'previous') throw new Error('Invalid recovery generation.');
     const store = this.store;
     const stored = await store.read();
+    // The read may have found that the browser lost a mix which this page still has.
+    if (store.needsRewrite) await this.checkpoint();
     assertCurrent();
     const snapshot = stored[which];
-    if (!snapshot) throw new Error('No recovery snapshot is available.');
+    if (!snapshot) throw new Error(which === 'previous' && stored.damagedPrevious
+      ? 'The audio mix of the previous project could not be read from browser storage, so nothing was restored. Try again, or download that project without its mix.'
+      : 'No recovery snapshot is available.');
+    // A mix that could not be read when the session was opened can be read now: this is the pair the next save replaces.
+    if (this.snapshots.damagedPrevious && !stored.damagedPrevious && stored.token === this.snapshots.token) this.snapshots = stored;
     const state = this.#recoveryState(snapshot, store === this.combinedStore);
     await this.replaceWholeState(state, `Restored ${which} checkpoint. Playback is stopped.`);
   }
@@ -402,12 +416,14 @@ export class BridgeController extends ProjectController {
     } finally { await source.close(); }
   }
   hasRecoveryBackup(which) {
-    return !this.bridgeClosed && !this.writable && !this._claimPromise &&
+    if (this.writable) return which === 'previous' && Boolean(this.snapshots.damagedPrevious);
+    return !this.bridgeClosed && !this._claimPromise &&
       (which === 'latest' || which === 'previous') && this.recoveryBackups?.[which] instanceof ArrayBuffer;
   }
   async downloadRecoveryBackup(which) {
     if (!this.hasRecoveryBackup(which)) throw new Error('No inspected recovery bundle is available. Claim control to inspect again.');
-    const bytes = this.recoveryBackups[which], partial = this.recoveryBackups.withoutMix.includes(which);
+    const bytes = this.writable ? encodeBridgeBundle(this.snapshots.damagedPrevious.project, null) : this.recoveryBackups[which];
+    const partial = this.writable || this.recoveryBackups.withoutMix.includes(which);
     downloadBlob(new Blob([bytes], { type: 'application/octet-stream' }), `daewaeb-recovery-${which}${partial ? '-without-mix' : ''}.daewaeb-bridge`);
     this.report(partial ? `The ${which} project was downloaded without its attached mix, which could not be read. No project was opened or modified.`
       : `Inspected ${which} recovery bundle downloaded. No project was opened or modified.`);
@@ -418,6 +434,7 @@ export class BridgeController extends ProjectController {
       if (this.host?.active && this.writable) return true;
       this.writable = false;
       this.recoveryBackups = null;
+      this.recoveryBlocked = false;
       this._claimPromise = this.claimOwner().finally(() => {
         this._claimPromise = null;
         if (!this.bridgeClosed) emit(this, 'change');
@@ -504,11 +521,16 @@ export class BridgeController extends ProjectController {
       });
       if (this.bridgeClosed || host.closed || this.host !== host) return false;
       this.writable = started && host.active;
+      if (this.writable && this.store.needsRewrite)
+        this.checkpoint().catch(error => this.report(`Recovery save failed: ${error.message} Download a portable backup.`));
+      const lost = this.snapshots.damagedPrevious?.project.name;
       if (!this.writable) this.report('Another Bridge controls this session. Close it, then choose Claim control here.');
       else if (recoveryError) this.report(`Bridge ready; browser recovery is unavailable: ${recoveryError.message}`);
+      else if (lost !== undefined) this.report(`Bridge ready, but the browser failed to read the audio mix of the previous project "${lost}". The next save replaces that project: download it without the mix under Checkpoints and recovery if you need it.`);
       else this.report(this.snapshots.latest || this.snapshots.previous ? 'Bridge ready. Recovered project is stopped; press Play to resume.' : 'Bridge ready. Open a tool and choose Connect to Bridge.');
     } catch (error) {
       this.writable = false;
+      this.recoveryBlocked = true;
       host.close();
       const rescue = this.recoveryBackups?.withoutMix.length ? ' Download it without the mix under Checkpoints and recovery.' : '';
       if (!this.bridgeClosed) this.report(`Bridge recovery unavailable: ${error.message}${rescue}`);
