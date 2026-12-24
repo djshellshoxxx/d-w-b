@@ -12,6 +12,11 @@ on:
         default: false
 permissions:
   contents: read
+# A newer pull request push replaces the run it supersedes. Main and manual
+# publication runs each get their own group, so they are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   node:
     runs-on: ubuntu-latest
