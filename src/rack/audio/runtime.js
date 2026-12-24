@@ -69,6 +69,9 @@ export class RackRuntime {
     this._model = { devices: [], cables: [] };
     this._midiRoutes = new Map();
     this._routing = null;
+    this._clickBus = null;
+    this._mixerId = null; // The mixer that plays the project's strips and master ...
+    this._mixer = null; // ... and its entry, kept while a removed mixer fades out.
     this._attached = false;
     this._soloSignature = '';
     this._report = { unresolved: [], errors: [], ignoredParams: [], order: [] };
@@ -106,12 +109,54 @@ export class RackRuntime {
   onRouting(routing) {
     if (this._disposed) return;
     this._routing = routing ?? null;
+    this._connectClick();
     for (const entry of this._entries.values()) {
-      try { entry.adapter.bind?.(this._routing); } catch (error) { this._note('errors', `${entry.id}: ${error?.message ?? error}`); }
+      if (entry.adapterName === 'mixer' && entry.id !== this._mixerId) continue;
+      this._bind(entry, this._routing);
     }
     this._reconcileCables();
     this._syncProject(true);
     this._updateMains();
+  }
+
+  _bind(entry, routing) {
+    try { entry.adapter.bind?.(routing); } catch (error) { this._note('errors', `${entry.id}: ${error?.message ?? error}`); }
+  }
+
+  /**
+   * The metronome belongs to no unit, so its bus goes straight to the mains switch: heard with any rack layout, in no
+   * other unit and in no export. A click unit, if the rack has one, is patched like any other source instead.
+   */
+  _connectClick() {
+    const unit = [...this._entries.values()].some(entry => entry.adapterName === 'click');
+    const bus = unit ? null : this._routing?.sources?.get('click') ?? null;
+    if (bus === this._clickBus) return;
+    if (this._clickBus) safeDisconnect(this._clickBus, this._mains);
+    this._clickBus = bus;
+    bus?.connect(this._mains);
+  }
+
+  /**
+   * Channels of a mixer that carry the attached mix and nothing else, directly or through other units. Solo leaves
+   * those alone (see the mixer adapter).
+   */
+  _mediaChannels(mixerId) {
+    const known = new Map(); // Output jack -> carries only the attached mix. A jack seen again inside a loop does not.
+    const onlyMedia = ({ device, port }) => {
+      const key = `${device} ${port}`;
+      if (known.has(key)) return known.get(key);
+      known.set(key, false);
+      const entry = this._entries.get(device);
+      const { role, ports = [], paths = [] } = entry?.descriptor ?? {};
+      if (entry?.adapterName === 'media-playback') known.set(key, true);
+      else if (role !== 'source' && role !== 'instrument') {
+        const jacks = ports.filter(p => ['audio', 'midi'].includes(p.type) && !p.sidechain && paths.some(([from, to]) => from === p.id && to === port)).map(p => p.id);
+        const feeds = this._model.cables.filter(cable => cable.to.device === device && jacks.includes(cable.to.port));
+        known.set(key, feeds.length > 0 && feeds.every(cable => onlyMedia(cable.from)));
+      }
+      return known.get(key);
+    };
+    return this._model.cables.filter(cable => cable.to.device === mixerId && onlyMedia(cable.from)).map(cable => cable.to.port);
   }
 
   _syncProject(force = false) {
@@ -138,6 +183,13 @@ export class RackRuntime {
     const { model, order } = this._validate(state);
     this._report = { unresolved: [], errors: [], ignoredParams: [], order };
     this._model = model;
+    // The first mixer in device order plays the project. One that loses that place gives it up before any parameter
+    // is pushed: it would forward its own values to the project otherwise.
+    const mixerId = model.devices.find(device => this._registry.resolve(device, this._descriptor(device.kind)).name === 'mixer')?.id ?? null;
+    const holder = this._mixer;
+    const successor = this._entries.get(mixerId);
+    if (holder && mixerId !== null && holder !== successor && this._entries.get(holder.id) === holder && model.devices.some(device => device.id === holder.id)) this._bind(holder, null);
+    this._mixerId = mixerId;
     const seen = new Set();
     for (const device of model.devices) {
       seen.add(device.id);
@@ -148,6 +200,14 @@ export class RackRuntime {
       this._entries.delete(id);
       this._retireEntry(entry);
     }
+    const mixer = this._entries.get(mixerId);
+    if (mixer && mixer !== holder) {
+      holder?.adapter.releaseStrips?.();
+      if (mixer === successor) this._bind(mixer, this._routing);
+      this._mixer = mixer;
+    }
+    for (const entry of this._entries.values()) entry.adapter.setMediaChannels?.(this._mediaChannels(entry.id));
+    this._connectClick();
     this._reconcileCables();
     this._updateMains();
     return this.getReport();
@@ -398,6 +458,7 @@ export class RackRuntime {
     };
     const { name, factory } = this._registry.resolve(device, descriptor);
     entry.adapterName = name;
+    if (name === 'mixer' && device.id !== this._mixerId) services.routing = null;
     try {
       entry.adapter = factory(this.context, { id: device.id, kind: device.kind, params: device.params, plugin: device.plugin, bypassed: device.bypassed }, services);
       if (!entry.adapter || typeof entry.adapter !== 'object') throw new Error('adapter returned no object');

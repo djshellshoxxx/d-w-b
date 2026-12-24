@@ -530,11 +530,18 @@ export class AudioEngine extends EventTarget {
   }
 
   _queueMidi(pitch, velocity, start, end, source, channel) {
+    // One note's end and the next one's start can be the same moment with different rounding. Give them one time and
+    // send the note-off first, or a plugin starts the new note and releases it at once.
+    for (const event of this._midiQueue) {
+      const noteOn = event.data[0] >= 0x90;
+      if (!noteOn && Math.abs(event.timestamp - start) < 1e-6) event.timestamp = start;
+      else if (noteOn && Math.abs(event.timestamp - end) < 1e-6) end = event.timestamp;
+    }
     this._midiQueue.push(
       { data: [0x90 | channel, pitch, Math.round(velocity * 127)], source, timestamp: start },
       { data: [0x80 | channel, pitch, 0], source, timestamp: end },
     );
-    this._midiQueue.sort((a, b) => a.timestamp - b.timestamp);
+    this._midiQueue.sort((a, b) => a.timestamp - b.timestamp || (a.data[0] >= 0x90) - (b.data[0] >= 0x90));
   }
 
   _retireSchedulingFailure(error, context, notify = true) {

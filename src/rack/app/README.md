@@ -54,6 +54,9 @@ Mapping table (`mappings.js`):
 | `mixer.gain1..8`, `pan`, `mute`, `solo` (N = 1, 2 ...) | `tracks[N - 1].gain/pan/mute/solo` |
 | `synth.waveform` (index into sine, triangle, sawtooth, square), `attack`, `release`, `cutoff` | `instrument.*` |
 
+Only the first mixer in device order is mapped (`ownsProject`): it plays the project's strips and master. A further mixer
+is an ordinary rack unit with its own values, and takes over when the first one is removed.
+
 Those parameters are never rack history. The chassis shows the project value (`overlayProject`, memoized per project and
 rack revision); a knob move is intercepted in the view dispatch and sent to the project as one command with a coalescing
 key, so one knob gesture is one project undo step (`GESTURE_MS` = 600 ms, same key, unchanged revision). Echoes of values

@@ -222,10 +222,11 @@ function migrateEffects(legacy) {
  * @returns {object} validated state
  */
 export function createDefaultRack() {
-  const dev = (id, kind) => ({ id, kind });
+  const dev = (id, kind, params = {}) => ({ id, kind, params });
   const devices = [
     dev('power', 'power'), dev('bridge', 'bridge'), dev('sequencer', 'sequencer'), dev('synth', 'synth'), dev('drums', 'drums'),
-    dev('mixer', 'mixer'), dev('eq', 'contour-eq'), dev('comp', 'press-compressor'), dev('delay', 'drift-delay'), dev('monitor', 'monitor'),
+    // Channel 5 is the Arranger, which plays the attached mix: full gain, the level it has in the WAV export.
+    dev('mixer', 'mixer', { gain5: 1 }), dev('eq', 'contour-eq'), dev('comp', 'press-compressor'), dev('delay', 'drift-delay'), dev('monitor', 'monitor'),
     dev('recorder', 'recorder'), dev('editor', 'audio-editor'), dev('arranger', 'arranger'), dev('export', 'export'),
     dev('wclap', 'plugin-wclap'), dev('wam', 'plugin-wam')
   ];

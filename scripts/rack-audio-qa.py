@@ -274,9 +274,10 @@ async ({ liveEnabled }) => {
     context.suspend(0.5).then(() => { probes.m = runtime.readMeters(); context.resume(); });
     const buf = await context.startRendering();
     const level = rms(buf, 0.2, 0.9);
-    // ch3 is a local strip (unity at 0.7 by raw gain 0.7), master = project master gain.
+    // ch3 is a local strip (raw gain 0.7), master = project master gain. The source is mono, so the centred pan
+    // gives each side 1/sqrt(2), as on the project channels and in the WAV export.
     const master = engine.project.master.gain;
-    near(S, 'ch3 -> master -> monitor level = amp * gain3 * master * monitor', level, 0.4 / Math.SQRT2 * 0.7 * master * MON, 0.4 / Math.SQRT2 * 0.7 * master * MON * 0.01);
+    near(S, 'ch3 -> master -> monitor level = amp * gain3 * centre pan * master * monitor', level, 0.4 / 2 * 0.7 * master * MON, 0.4 / 2 * 0.7 * master * MON * 0.01);
     check(S, 'mixer meter reads the real master peak', probes.m.mx.peak > 0.05, probes.m.mx);
     check(S, 'per-channel meter: ch3 live, ch4 silent', probes.m.mx.channels.ch3.peak > 0.05 && probes.m.mx.channels.ch4.peak === 0, probes.m.mx.channels);
     runtime.dispose();

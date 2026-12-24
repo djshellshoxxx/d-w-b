@@ -1,8 +1,13 @@
 // Mixer adapter: the rack's 8-channel line mixer. Channels 1..n bind, in order,
 // to the project tracks (keys, drums) so the existing mixer tool, project faders
 // and engine meters keep working; remaining channels are plain local strips.
-// Solo is global across both kinds. Aux sends tap the post-fader channel sum
-// (never the returns, so send->effect->return cannot loop). MIT.
+// Solo is global across both kinds, except that it never silences the attached mix
+// (the engine and the WAV export always play it). Aux sends tap the post-fader
+// channel sum (never the returns, so send->effect->return cannot loop). MIT.
+//
+// The engine has one set of project strips and one master, so only one mixer may
+// hold them: the runtime gives `routing` to the first mixer in the rack. Every
+// other mixer gets null and is a separate console with its own strips, master and solo.
 //
 // Source of truth: for bound channels and the master fader the PROJECT owns the
 // value (its AudioParams are driven by the engine). Rack param changes for them
@@ -42,15 +47,17 @@ export function createMixerAdapter(context, device, services = {}) {
   // Own master only when the engine's routed master is unavailable.
   let ownMaster = null;
   let meterOut = null;
+  let masterLevel = finiteOr(device?.params?.master, 0.7);
   let routing = services.routing ?? null;
-  if (!routing) {
+  const createOwnMaster = () => {
     const gain = context.createGain();
-    gain.gain.value = finiteOr(device?.params?.master, 0.7);
+    gain.gain.value = masterLevel;
     const analyser = context.createAnalyser();
     analyser.fftSize = 1024;
     gain.connect(analyser);
     ownMaster = { gain, analyser };
-  }
+  };
+  if (!routing) createOwnMaster();
 
   const bypass = createGate(context, true);
   const hpBypass = createGate(context, true);
@@ -79,6 +86,7 @@ export function createMixerAdapter(context, device, services = {}) {
     value: { gain: 0.7, pan: 0, mute: false, solo: false },
   }));
   const meterMap = new Map();
+  let mediaChannels = [];
   let projectSolo = false;
   let lastExternalSolo = null;
   let masterConnected = null;
@@ -111,7 +119,7 @@ export function createMixerAdapter(context, device, services = {}) {
       if (isAnalyser(strip.output)) channel.tap = strip.output;
       else { const m = createMeter(context, strip.output); channel.tap = m.analyser; channel.tapSource = strip.output; }
     } else {
-      channel.jack = createPortNode(context, 2);
+      channel.jack = createPortNode(context, 1); // like the project strips: a mono source keeps the mono pan law
       channel.gain = context.createGain();
       channel.pan = context.createStereoPanner();
       channel.jack.connect(channel.gain);
@@ -145,7 +153,7 @@ export function createMixerAdapter(context, device, services = {}) {
     const anySolo = extraSolo || projectSolo;
     for (const c of channels) {
       if (c.strip) continue;
-      const silent = c.value.mute || (anySolo && !c.value.solo);
+      const silent = c.value.mute || (anySolo && !c.value.solo && !mediaChannels.includes(c.id));
       slew(context, c.gain.gain, silent ? 0 : c.value.gain);
       slew(context, c.pan.pan, c.value.pan);
     }
@@ -157,7 +165,7 @@ export function createMixerAdapter(context, device, services = {}) {
 
   const bindAll = () => {
     tracks = services.getProject?.()?.tracks ?? [];
-    projectSolo = tracks.some(t => t.solo);
+    projectSolo = Boolean(routing) && tracks.some(t => t.solo);
     for (const c of channels) bindChannel(c);
     connectMaster();
     applyLocal();
@@ -176,9 +184,9 @@ export function createMixerAdapter(context, device, services = {}) {
   }
   channelSetters['hp-level'] = v => slew(context, hp.gain, levelToGain(Number(v)));
   channelSetters.master = v => {
-    const value = clamp(Number(v), 0, 1);
-    if (routing) services.setMaster?.(value);
-    else if (ownMaster) slew(context, ownMaster.gain.gain, value);
+    masterLevel = clamp(Number(v), 0, 1);
+    if (routing) services.setMaster?.(masterLevel);
+    else if (ownMaster) slew(context, ownMaster.gain.gain, masterLevel);
   };
 
   const outputs = dict();
@@ -201,21 +209,29 @@ export function createMixerAdapter(context, device, services = {}) {
     bind(next) {
       for (const c of channels) unbindChannel(c);
       routing = next ?? null;
-      if (!routing && !ownMaster) {
-        const gain = context.createGain();
-        const analyser = context.createAnalyser();
-        analyser.fftSize = 1024;
-        gain.connect(analyser);
-        ownMaster = { gain, analyser };
-      }
+      if (!routing && !ownMaster) createOwnMaster();
       if (routing && ownMaster) { safeDisconnect(ownMaster.gain); ownMaster = null; }
       lastExternalSolo = null;
       bindAll();
     },
+    /**
+     * This mixer is being removed and another one takes the project strips now: they enter the shared master once. The
+     * master still leaves through this unit's cables too until they have faded out (8 ms).
+     */
+    releaseStrips() {
+      for (const c of channels) if (c.strip) safeDisconnect(c.strip.output, chSum);
+      lastExternalSolo = false; // The engine's solo flag now belongs to the next mixer.
+    },
+    /** Channel ids that carry the attached mix and nothing else. */
+    setMediaChannels(ids) {
+      if (ids.join() === mediaChannels.join()) return;
+      mediaChannels = ids;
+      applyLocal();
+    },
     /** Called with the validated project whenever it changes (solo awareness). */
     onProject(project) {
       tracks = project?.tracks ?? tracks;
-      const solo = tracks.some(t => t.solo);
+      const solo = Boolean(routing) && tracks.some(t => t.solo);
       if (solo !== projectSolo) { projectSolo = solo; applyLocal(); }
     },
     setBypassed(value) {
