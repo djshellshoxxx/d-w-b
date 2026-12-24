@@ -155,6 +155,11 @@ export function front(ctx) {
     setKeyDisabled(redo.btn, t?.canRedo === false, t?.canRedo === false ? 'Nothing to redo' : undefined);
     save.setLamp(t?.saveStatus === 'unsaved' || t?.saveStatus === 'saving');
     attach.setLamp(!!t?.attachedMix);
+    // Loop is unavailable while a mix is attached (old #loop was disabled). Announce it with aria-disabled but keep the
+    // key live: pressing it still reaches the project, which refuses with a notice that explains why.
+    const loopLocked = !!t?.attachedMix;
+    loop.control.setAttribute('aria-disabled', loopLocked ? 'true' : 'false');
+    if (loopLocked) loop.control.title = 'Loop is unavailable while a mix is attached'; else loop.control.removeAttribute('title');
     const peers = t?.peers;
     for (let i = 0; i < 12; i++) links.set(i, peers?.[i]?.connected === true, peers?.[i] ? `${peers[i].name}: ${peers[i].connected ? 'connected' : 'not connected'}` : 'No peer');
     if (typeof t?.master === 'number') { /* master level is a rack param (level); the app mirrors it, nothing to paint */ }
