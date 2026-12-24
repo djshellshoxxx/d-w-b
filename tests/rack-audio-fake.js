@@ -86,6 +86,7 @@ export class FakeContext extends EventTarget {
   createChannelMerger(n) { return new FakeNode(this, 'merger', { channels: n }); }
   createOscillator() { return new FakeNode(this, 'oscillator', { waveform: 'sine' }); }
   createBufferSource() { return new FakeNode(this, 'source'); }
+  createScriptProcessor(size, inputs, outputs) { return new FakeNode(this, 'script', { bufferSize: size, inputChannels: inputs, outputChannels: outputs, onaudioprocess: null }); }
   createMediaStreamSource(stream) { return new FakeNode(this, 'mediastream', { stream }); }
   createBuffer(_c, length) { return { getChannelData: () => new Float32Array(length) }; }
   async resume() { this.state = 'running'; }

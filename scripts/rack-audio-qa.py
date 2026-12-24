@@ -395,6 +395,83 @@ async ({ liveEnabled }) => {
     check(S, 'left-only through the patchbay: right stays silent (stereo image kept)', rms(tl.buffer, 0.1, 0.5, 1) < 1e-4, rms(tl.buffer, 0.1, 0.5, 1));
   }
 
+  // ---- S10: Press compressor keyed by its SIDECHAIN jack (real AudioWorklet, then the ScriptProcessor fallback) ----------
+  {
+    const S = 'S10 Press sidechain keying';
+    const core = await import('/src/rack/core/rack-state.js');
+    const deps = await audio.loadCoreDeps();
+    const keyed = await import('/src/rack/audio/keyed-compressor.js');
+    const COMP = { threshold: -30, ratio: 4, attack: 1, release: 120 };
+    const MAIN_AMP = 0.3, KEY_AMP = 0.9, KEY_AT = 0.5;
+    // Stand-ins: a real `synth` unit plays the main tone, a real `drums` unit plays the key (their adapters are swapped for oscillators).
+    const tone = (freq, amp, startAt = 0) => (context) => {
+      const osc = context.createOscillator(); osc.frequency.value = freq; osc.start(0);
+      const level = context.createGain(); level.gain.value = amp;
+      const gate = context.createGain(); gate.gain.setValueAtTime(startAt > 0 ? 0 : 1, 0); if (startAt > 0) gate.gain.setValueAtTime(1, startAt);
+      const out = context.createGain();
+      osc.connect(level); level.connect(gate); gate.connect(out);
+      return { inputs: {}, outputs: { out }, params: {}, dispose() { try { osc.stop(); } catch {} out.disconnect(); } };
+    };
+    const rack = (cables) => {
+      const unit = (id, kind, params = {}) => ({ id, kind, name: id, bypassed: false, collapsed: false, params });
+      return core.validateRack({ version: 1, cabinets: [{ id: 'one', slots: ['main', 'key', 'cmp', 'mon'] }], view: 'front', selection: [],
+        devices: [unit('main', 'synth'), unit('key', 'drums'), unit('cmp', 'press-compressor', COMP), unit('mon', 'monitor', { level: 0.8 })], cables });
+    };
+    const wire = (id, from, fp, to, tp) => ({ id, from: { device: from, port: fp }, to: { device: to, port: tp } });
+    const withKey = [wire('c1', 'main', 'out', 'cmp', 'in'), wire('c2', 'key', 'out', 'cmp', 'sidechain'), wire('c3', 'cmp', 'out', 'mon', 'in')];
+    const noKey = [withKey[0], withKey[2]];
+    const play = async (cables, { worklet = true, seconds = 1.2 } = {}) => {
+      const context = new OfflineAudioContext(2, Math.ceil(seconds * SR), SR);
+      if (!worklet) Object.defineProperty(context, 'audioWorklet', { value: undefined });
+      const registry = createDefaultRegistry();
+      registry.register('synth', tone(440, MAIN_AMP));
+      registry.register('drums', tone(1000, KEY_AMP, KEY_AT));
+      const runtime = new RackRuntime({ context, registry, deps });
+      const report = runtime.apply(rack(cables));
+      const adapter = runtime.getAdapter('cmp');
+      await adapter.whenKeyReady();
+      const probe = {};
+      context.suspend(1.0).then(() => { probe.meters = runtime.readMeters().cmp; context.resume(); });
+      const buffer = await context.startRendering();
+      probe.after = runtime.readMeters().cmp;
+      runtime.flush();
+      runtime.dispose();
+      return { buffer, report, probe };
+    };
+    // reference: the textbook design in float64 on the very samples the stand-ins make
+    const refReduction = (seconds) => {
+      const frames = Math.ceil(seconds * SR), main = new Float32Array(frames), key = new Float32Array(frames);
+      for (let n = 0; n < frames; n++) { main[n] = MAIN_AMP * Math.sin(2 * Math.PI * 440 * n / SR); key[n] = n / SR >= KEY_AT ? KEY_AMP * Math.sin(2 * Math.PI * 1000 * n / SR) : 0; }
+      const out = new Float32Array(frames), st = { gr: 0 };
+      keyed.keyedCompressorBlock(st, [main], [key], [out], frames, SR, COMP.threshold, COMP.ratio, COMP.attack, COMP.release);
+      return out;
+    };
+    const ref = refReduction(1.2);
+    const refRms = (t0, t1) => { const w = ref.subarray(Math.round(t0 * SR), Math.round(t1 * SR)); let s = 0; for (const v of w) s += v * v; return Math.sqrt(s / w.length) * MON / Math.SQRT2 * Math.SQRT2; };
+    const analytic = (20 * Math.log10(KEY_AMP) - COMP.threshold) * (1 - 1 / COMP.ratio);
+    for (const mode of ['worklet', 'script']) {
+      const label = mode === 'worklet' ? 'AudioWorklet' : 'ScriptProcessor fallback';
+      const A = await play(withKey, { worklet: mode === 'worklet' });
+      check(S, `${label}: the rack validated and every cable resolved`, A.report.unresolved.length === 0 && A.report.errors.length === 0 && A.report.audioCables === 3, A.report);
+      check(S, `${label}: the adapter reports the sidechain as keyed`, A.probe.meters.sidechain === 'keyed', A.probe.meters);
+      const before = rms(A.buffer, 0.1, 0.45), after = rms(A.buffer, 0.8, 1.15);
+      near(S, `${label}: before the key starts the tone is untouched (unity, no make-up)`, before, MAIN_AMP / Math.SQRT2 * MON, MAIN_AMP / Math.SQRT2 * MON * 0.005);
+      near(S, `${label}: key at ${db(KEY_AMP).toFixed(1)} dBFS above the ${COMP.threshold} dB threshold: reduction (dB) = (level - threshold)(1 - 1/ratio)`, -db(after / before), analytic, 0.35, 'dB');
+      near(S, `${label}: level matches the float64 reference on the same samples (ratio)`, after / refRms(0.8, 1.15), 1, 0.01);
+      check(S, `${label}: the key itself is not heard (1 kHz bin vs 440 Hz bin)`, goertzel(A.buffer, 1000, 0.8, 1.15) < goertzel(A.buffer, 440, 0.8, 1.15) * 0.01, { k: goertzel(A.buffer, 1000, 0.8, 1.15), m: goertzel(A.buffer, 440, 0.8, 1.15) });
+      check(S, `${label}: reduction ripples nowhere near the key level (no pumping at the key period): window rms stays steady`, Math.abs(db(rms(A.buffer, 0.8, 0.95) / rms(A.buffer, 1.0, 1.15))) < 0.2, { a: rms(A.buffer, 0.8, 0.95), b: rms(A.buffer, 1.0, 1.15) });
+      check(S, `${label}: live gain-reduction reading is the keyed reduction`, Math.abs(A.probe.meters.gainReduction - analytic) < 1.5, A.probe.meters);
+      check(S, `${label}: finite samples`, allFinite(A.buffer));
+    }
+    // the same rack without the key cable: the compressor keys itself, the key tone has no influence at all
+    const open = await play(noKey);
+    check(S, 'no key cable: sidechain reports open (self-keyed)', open.probe.meters.sidechain === 'open', open.probe.meters);
+    near(S, 'no key cable: the main tone level does not change when the (unpatched) key tone starts', db(rms(open.buffer, 0.8, 1.15) / rms(open.buffer, 0.1, 0.45)), 0, 0.05, 'dB');
+    check(S, 'no key cable: the native compressor reports a real reduction for the loud main tone', open.probe.meters.gainReduction > 0 && open.probe.meters.gainReduction < 60, open.probe.meters.gainReduction);
+    const base = await play(withKey, { worklet: true });
+    check(S, 'keyed vs unkeyed differ after the key starts (the key really keys)', Math.abs(db(rms(base.buffer, 0.8, 1.15) / rms(open.buffer, 0.8, 1.15))) > 10, db(rms(base.buffer, 0.8, 1.15) / rms(open.buffer, 0.8, 1.15)));
+  }
+
   // ---- S8: live (real-time) -----------------------------------------------------------------------------
   if (!liveEnabled) skip('S8 live engine + fake microphone', 'disabled with --no-live');
   else {

@@ -299,26 +299,35 @@ def scenario_viewer(browser, base, report, shots):
     b, watch_b = open_rack(context, base, session, ignore=('Failed to load resource',))
     wait(b, 'r.owner === false')
     report.check('viewer', 'the second tab is a read-only viewer', api(b, 'r.writable') is False)
-    # INFO: a close-up inside the viewer while an owner exists
+    # a close-up inside the viewer while an owner exists: it may show the rack, it must not change it
     api(b, 'r.openTool(arg)', 'eq')
     frame = effects_frame(b)
-    page_state = ''
-    try:
-        linked(frame, 8000)
-        page_state = 'linked'
-    except Exception:  # noqa: BLE001
-        page_state = 'standalone'
+    linked(frame, 15000)
     start_a = rack_param(a, 'eq', 'mid')
-    if page_state == 'linked':
-        key_on(b, slider(frame, 'eq', 'mid'), 'End')
-        a.wait_for_timeout(900)
-        wrote = rack_param(a, 'eq', 'mid') != start_a
-        report.add('viewer', 'while an owner exists, a close-up inside the VIEWER tab links to the owner', 'INFO', f'linked; its knob edit {"CHANGED" if wrote else "did not change"} the owner\'s rack (the protocol has no page identity)')
-        if wrote:
-            api(a, 'r.undo()')
-            wait(a, f'r.state.devices.find(d => d.id === "eq").params.mid === {start_a}', 5000)
-    else:
-        report.add('viewer', 'while an owner exists, a close-up inside the VIEWER tab links to the owner', 'INFO', 'stayed standalone')
+    stats_a = api(a, 'r.sync')
+    report.check('viewer', 'the viewer\'s close-up shows the owner\'s rack, read only (READ ONLY, knobs and bypass disabled)',
+                 frame.locator('#link-state').inner_text() == 'READ ONLY' and frame.locator('#device-rack input[data-parameter]').first.is_disabled() and frame.locator('#device-rack [data-action="bypass"]').first.is_disabled()
+                 and float(slider(frame, 'eq', 'mid').input_value()) == start_a, frame.locator('#link-state').inner_text())
+    # a forced change event on a re-enabled knob must still not reach the owner (the page refuses it)
+    frame.evaluate("""() => { const input = document.querySelector('#device-rack [data-id="eq"] input[data-parameter="mid"]');
+      input.disabled = false; input.value = '12'; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); }""")
+    a.wait_for_timeout(900)
+    report.check('viewer', 'a forced change on the viewer\'s close-up knob is not sent: the owner\'s rack and command count are unchanged',
+                 rack_param(a, 'eq', 'mid') == start_a and api(a, 'r.sync')['commands'] == stats_a['commands'], f"{rack_param(a, 'eq', 'mid')} vs {start_a}; commands {stats_a['commands']} -> {api(a, 'r.sync')['commands']}")
+    # INFO (protocol limit): a viewer tab that talks to the channel directly, not through this client
+    b.evaluate("""(session) => new Promise(resolve => {
+      const channel = new BroadcastChannel('daewaeb-rack:' + session);
+      const env = (type, fields) => ({ app: 'daewaeb', proto: 'rack', v: 1, session, sender: 'raw-viewer', type, ...fields });
+      channel.postMessage(env('rack-hello', { kind: 'raw' }));
+      setTimeout(() => { channel.postMessage(env('rack-command', { requestId: 'raw1', revision: 0, command: { type: 'setParam', id: 'eq', param: 'mid', value: 11 } })); setTimeout(() => { channel.close(); resolve(); }, 300); }, 300);
+    })""", session)
+    a.wait_for_timeout(500)
+    raw_wrote = rack_param(a, 'eq', 'mid') == 11
+    report.add('viewer', 'protocol limit: a viewer tab sending raw channel messages (not via the client)', 'INFO',
+               'the owner ' + ('ACCEPTED it and changed its rack' if raw_wrote else 'refused it') + ' (the channel carries no page identity; the read-only guard is cooperative)')
+    if raw_wrote:
+        api(a, 'r.undo()')
+        wait(a, f'r.state.devices.find(d => d.id === "eq").params.mid === {start_a}', 5000)
     b.locator('.dwb-closeup button', has_text='Close').first.click()
     b.wait_for_function('!document.querySelector(".dwb-closeup")')
     report.check('viewer', 'the viewer\'s own rack dispatch is refused', api(b, "r.dispatch({type: 'setParam', id: 'eq', param: 'mid', value: 5})").get('ok') is False)
@@ -334,7 +343,7 @@ def scenario_viewer(browser, base, report, shots):
     frame = effects_frame(b)
     b.wait_for_timeout(3000)
     report.check('viewer', 'its close-up cannot link: nobody answers (a viewer\'s rack host ignores every message)', frame.locator('#link-state').inner_text() == 'NOT ATTACHED' and frame.evaluate('document.body.dataset.rackLink') is None)
-    key_on(b, slider(frame, 'eq', 'mid'), 'End')
+    key_on(b, frame.locator('#device-rack [data-kind="eq"] input[data-parameter="mid"]').first, 'End')
     b.wait_for_timeout(700)
     stats1 = api(b, 'r.sync')
     report.check('viewer', 'a knob move there writes nothing to the rack (state, undo depth unchanged)', api(b, 'JSON.stringify(r.state.devices.find(d => d.id === "eq").params)') == before and api(b, 'JSON.stringify(r.undoDepth)') == depth)

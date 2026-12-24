@@ -27,7 +27,7 @@ const history = [];
 let layoutGeneration = 0;
 // Rack link (close-up / session pages only, see "rack link" at the end of this file). While `active`, the layout shown
 // is the rack's own effect devices: edits become rack commands, nothing is read from or written to local storage.
-const rack = { active: false, client: null, layoutFromRack: null, pending: new Map(), timers: new Map(), dragging: null };
+const rack = { active: false, readOnly: false, client: null, layoutFromRack: null, pending: new Map(), timers: new Map(), dragging: null };
 const RACK_DEBOUNCE_MS = 160;
 const RACK_HOLD_MS = 4000;
 try {
@@ -475,12 +475,23 @@ function paintParam(device, key) {
   updateLadder(row, device);
 }
 
+// The rack page that embeds or opened this one (same origin), when there is one: a viewer page (not the session owner)
+// shows the rack but must not change it, and the owner would otherwise accept the close-up's commands for it.
+function rackPageOf(win) {
+  try { return win && !win.closed && win.__dawRack ? win.__dawRack : null; } catch { return null; }
+}
+function rackReadOnly() {
+  const api = rackPageOf(window.parent !== window ? window.parent : null) ?? rackPageOf(window.opener);
+  return api ? api.writable !== true : false;
+}
+const rackEditable = () => rack.active && rack.client?.status === 'connected' && !rack.readOnly;
+
 function decorateRack() {
   if (!rack.active) return;
-  const live = rack.client?.status === 'connected';
+  const editable = rackEditable();
   for (const button of $('device-rack').querySelectorAll('[data-action="up"],[data-action="down"],[data-action="remove"]')) button.disabled = true;
   for (const grip of $('device-rack').querySelectorAll('.rack-grip')) grip.draggable = false;
-  for (const control of $('device-rack').querySelectorAll('input[data-parameter],[data-action="bypass"]')) control.disabled = !live;
+  for (const control of $('device-rack').querySelectorAll('input[data-parameter],[data-action="bypass"]')) control.disabled = !editable;
   for (const select of $('connection-list').querySelectorAll('select')) select.disabled = true;
   for (const label of $('device-rack').querySelectorAll('.device-footnote > span:nth-child(2)')) label.textContent = 'RACK DEVICE';
 }
@@ -489,12 +500,18 @@ function updateRackLink() {
   if (!rack.active) return;
   const live = rack.client?.status === 'connected';
   document.body.dataset.rackLink = live ? 'connected' : 'lost';
-  $('mode-text').textContent = live ? 'Linked to the rack · live settings' : 'Rack not answering';
-  $('link-state').textContent = live ? 'ATTACHED' : 'NOT ANSWERING';
+  $('mode-text').textContent = !live ? 'Rack not answering' : rack.readOnly ? 'Linked to the rack · read only' : 'Linked to the rack · live settings';
+  $('link-state').textContent = !live ? 'NOT ANSWERING' : rack.readOnly ? 'READ ONLY' : 'ATTACHED';
   $('link-detail').textContent = live ? `Rack session ${session} · revision ${rack.client.revision}` : 'Showing the last known settings';
-  $('link-note').textContent = live
-    ? 'Knobs and bypass here change the rack\'s own Contour, Press and Drift units and can be undone in the rack. Placement and routing are edited in the rack.'
-    : 'Editing is paused until the rack answers again.';
+  $('link-note').textContent = !live ? 'Editing is paused until the rack answers again.'
+    : rack.readOnly ? 'Another page owns this session, so this page can show the rack but not change it. Claim control in the rack to edit.'
+      : 'Knobs and bypass here change the rack\'s own Contour, Press and Drift units and can be undone in the rack. Placement and routing are edited in the rack.';
+  const notes = document.querySelectorAll('.rack-notes .side-unit:first-child p');
+  if (notes.length >= 3) {
+    notes[0].textContent = 'Placement, signal order and routing belong to the rack: change them there.';
+    notes[1].textContent = 'This page edits the settings and bypass of the rack\'s effect units and shows the rack\'s changes as they happen.';
+    notes[2].textContent = 'Undo and Redo are the rack\'s own (Ctrl+Z in the rack page); this page\'s Undo is off while it is linked.';
+  }
   $('save-indicator').textContent = 'Linked to the rack · nothing is saved on this page';
   $('rack-open').disabled = true;
   decorateRack();
@@ -507,6 +524,7 @@ function applyRackState() {
   if (!rack.client?.state) return;
   const layout = rack.layoutFromRack(rack.client.state);
   const first = !rack.active;
+  rack.readOnly = rackReadOnly();
   const previous = state;
   const structureChanged = first || rackStructure(layout) !== rackStructure(previous);
   const changed = first || rackSignature(layout) !== rackSignature(previous);
@@ -541,7 +559,11 @@ function applyRackState() {
     }
   }
   updateRackLink();
-  if (first) notify(`Linked to the rack (session ${session}): showing its ${state.devices.length} effect device(s). Settings and bypass you change here are rack edits; undo them in the rack.`);
+  if (first) {
+    notify(rack.readOnly
+      ? `Linked to the rack (session ${session}) read only: another page owns it. Showing its ${state.devices.length} effect device(s).`
+      : `Linked to the rack (session ${session}): showing its ${state.devices.length} effect device(s). Settings and bypass you change here are rack edits; undo them in the rack.`);
+  }
 }
 
 function onRackStatus() {
@@ -552,6 +574,7 @@ function onRackStatus() {
 }
 
 function rackSchedule(device, key, value) {
+  if (!rackEditable()) return;
   const id = `${device.id}:${key}`;
   rack.pending.set(id, { id: device.id, key, value, sent: false, until: 0 });
   clearTimeout(rack.timers.get(id));
@@ -580,6 +603,7 @@ async function rackFlush(id) {
 }
 
 async function rackBypass(device, name) {
+  if (!rackEditable()) return;
   const next = !device.bypassed;
   const result = await rack.client.bypass(device.id, next);
   notify(result.ok ? `${name} ${next ? 'bypassed' : 'enabled'} in the rack. Undo it there.` : `${name} was not changed: ${result.error}`, !result.ok);
@@ -604,7 +628,12 @@ async function linkRack() {
   client.addEventListener('state', applyRackState);
   client.addEventListener('status', onRackStatus);
   if (!client.start()) return;
-  window.addEventListener('pagehide', () => { flushRackPending(); client.stop(); });
+  // The embedding rack page may gain or lose ownership while this page is open.
+  const watch = setInterval(() => {
+    const next = rackReadOnly();
+    if (rack.active && next !== rack.readOnly) { rack.readOnly = next; updateRackLink(); }
+  }, 1000);
+  window.addEventListener('pagehide', () => { clearInterval(watch); flushRackPending(); client.stop(); });
 }
 
 if (new URLSearchParams(location.search).has('session') && session === querySession && typeof BroadcastChannel === 'function') linkRack();
