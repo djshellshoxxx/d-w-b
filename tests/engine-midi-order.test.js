@@ -57,3 +57,13 @@ test('notes that really overlap or leave a gap keep their own times', () => {
     [0x90, 60, 1], [0x90, 60, 2], [0x80, 60, 2.00001], [0x80, 60, 3], [0x90, 64, 3.00001], [0x80, 64, 4],
   ]);
 });
+
+test('another pitch or channel at almost the same moment does not move a release', () => {
+  const engine = new AudioEngine();
+  engine._queueMidi(60, 1, 1, 2, 'sequence', 0);
+  engine._queueMidi(60, 1, 2, 3, 'sequence', 0);
+  engine._queueMidi(64, 1, 2 + 5e-7, 3, 'sequence', 0);
+  engine._queueMidi(60, 1, 2 + 6e-7, 3, 'sequence', 9);
+  const ofKeys60 = engine._midiQueue.filter(m => m.data[1] === 60 && (m.data[0] & 0x0f) === 0);
+  assert.deepEqual(ofKeys60.map(m => [m.data[0], m.timestamp]), [[0x90, 1], [0x80, 2], [0x90, 2], [0x80, 3]]);
+});

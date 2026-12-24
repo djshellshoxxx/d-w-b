@@ -533,6 +533,7 @@ export class AudioEngine extends EventTarget {
     // One note's end and the next one's start can be the same moment with different rounding. Give them one time and
     // send the note-off first, or a plugin starts the new note and releases it at once.
     for (const event of this._midiQueue) {
+      if (event.data[1] !== pitch || (event.data[0] & 0x0f) !== channel) continue;
       const noteOn = event.data[0] >= 0x90;
       if (!noteOn && Math.abs(event.timestamp - start) < 1e-6) event.timestamp = start;
       else if (noteOn && Math.abs(event.timestamp - end) < 1e-6) end = event.timestamp;
