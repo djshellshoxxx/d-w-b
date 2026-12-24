@@ -2,10 +2,12 @@
 
 Leaving asks only for work that is in neither local recovery nor a file: not after a save, not for restored work, and
 not for undo history. Opening a file (or starting a new take) asks whenever the current work is in no file, also after
-local recovery saved it or restored it, and a refusal keeps the work with its undo and redo.
+local recovery saved it or restored it, and a refusal keeps the work with its undo and redo. That includes audio which was
+only imported and work which only redo still holds. Closing a close-up first saves work that only a file holds.
 Capture uses a real AudioWorklet and a synthetic MediaStream; this is no microphone or speaker qualification.
 """
 import argparse
+import re
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
@@ -27,6 +29,13 @@ TOOLS = [
     ('/arranger/', '#arr-', 'import', 'open', 'Song.daewaeb-arrangement', 'save', 'Portable arrangement opened.', 'recovery', 'Local recovery saved.',
      fill('#arr-start-0'), ('100', '200', '300', '400'), lambda page, value: expect(page.locator('#arr-start-0')).to_have_value(value)),
 ]
+
+
+# Keyed by id prefix: the recovery database, and one element per imported file in the tools that hold several.
+DATABASES = {'#editor-': 'daewaeb-editor-recovery', '#media-': 'daewaeb-media-recovery', '#arr-': 'daewaeb-arranger-recovery'}
+LANES = {'#media-': '#media-tracks .media-strip', '#arr-': '#arr-lanes .arr-lane'}
+# Written by the page's own code once its initial restore has ended.
+RESTORED = re.compile(r'recovery (ready|restored)\.|No local arrangement saved yet\.|Recovered local arrangement\.')
 
 
 class Questions:
@@ -113,6 +122,84 @@ def check_editing_tool(browser, origin, tool):
         context.close()
 
 
+def check_import_and_redo(browser, origin, tool):
+    """Opening a file also asks for audio nobody edited since its import, and for work that only redo still holds."""
+    path, prefix, add, open_field, name, save, _, status, saved, *_ = tool
+    context, errors = browser.new_context(accept_downloads=True), []
+    try:
+        page = context.new_page()
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        questions = Questions(page)
+        part = lambda suffix: page.locator(prefix + suffix)
+        lanes = page.locator(LANES[prefix])
+        page.goto(origin + path, wait_until='domcontentloaded')
+        expect(part(status)).to_contain_text(RESTORED, timeout=SLOW)
+        part(add).set_input_files(clip())
+        expect(lanes).to_have_count(1, timeout=SLOW)
+        with page.expect_download() as download:
+            part(save).click()
+        song = {'name': name, 'mimeType': 'application/octet-stream', 'buffer': Path(download.value.path()).read_bytes()}
+        part(add).set_input_files(clip())
+        expect(lanes).to_have_count(2, timeout=SLOW)
+        expect(part(status)).to_contain_text(saved, timeout=SLOW)
+
+        part(open_field).set_input_files(song)
+        questions.expect(1)
+        expect(lanes).to_have_count(2)
+        for left in (1, 0):
+            part('undo').click()
+            expect(lanes).to_have_count(left)
+        part(open_field).set_input_files(song)
+        questions.expect(2)
+        for back in (1, 2):
+            part('redo').click()
+            expect(lanes).to_have_count(back)
+        assert not errors, errors
+        print(f'{path}: opening a file asks for imported audio without an edit and for work that only redo holds: passed', flush=True)
+    finally:
+        context.close()
+
+
+def check_closeup_save(browser, origin, tool):
+    """The rack's close-up code around the real page: a failed save, a portable file, Close, and the tool opened again."""
+    path, prefix, add, _, _, save, _, status, saved, edit, values, shows = tool
+    context, errors = browser.new_context(accept_downloads=True), []
+    try:
+        page = context.new_page()
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        page.add_init_script(STORAGE)
+        questions = Questions(page)
+        frame = page.frame_locator('.dwb-closeup iframe')
+        part = lambda suffix: frame.locator(prefix + suffix)
+        # Any page of the app can host the close-up. The long wait keeps a slow machine from being asked.
+        page.goto(origin + '/recorder/', wait_until='domcontentloaded')
+        page.evaluate("""async () => {
+          const {CloseupManager} = await import('/src/rack/ui/closeup.js');
+          window.closeup = new CloseupManager({flushMs: 60000});
+        }""")
+
+        def open_tool():
+            assert page.evaluate("url => closeup.open({tool: 'tool', url, title: 'Tool'})", path) is True
+            expect(part(status)).to_contain_text(RESTORED, timeout=SLOW)
+
+        open_tool()
+        part(add).set_input_files(clip())
+        expect(part(status)).to_contain_text(saved, timeout=SLOW)
+        page.evaluate("name => { document.querySelector('.dwb-closeup iframe').contentWindow.failNextWrite = name; }", DATABASES[prefix])
+        edit(frame, values[0])
+        expect(part(status)).to_contain_text('storage is full. The next edit will try again.', timeout=SLOW)
+        with page.expect_download():
+            part(save).click()
+        assert page.evaluate('async () => await closeup.close()') is True
+        questions.expect(0)
+        open_tool()
+        shows(frame, values[0])
+        assert not errors, errors
+        print(f'{path}: closing a close-up saves work that only a file holds, without a question: passed', flush=True)
+    finally:
+        context.close()
+
+
 def check_recorder_guards(browser, origin):
     context, errors = browser.new_context(accept_downloads=True), []
     try:
@@ -169,6 +256,9 @@ def check_recorder_guards(browser, origin):
 def check_unsaved_work(browser, origin):
     for tool in TOOLS:
         check_editing_tool(browser, origin, tool)
+        if tool[1] in LANES:
+            check_import_and_redo(browser, origin, tool)
+        check_closeup_save(browser, origin, tool)
     check_recorder_guards(browser, origin)
 
 

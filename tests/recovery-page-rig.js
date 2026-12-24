@@ -80,14 +80,27 @@ export async function openPage(file, { overrides = {}, expose = [] } = {}) {
   window.confirm = globals.confirm;
   const run = new Function(...Object.keys(globals), `'use strict';${source}\nreturn {${expose.join(',')}};`);
   const api = run(...Object.values(globals));
+  const flush = async () => {
+    const waits = [];
+    await fire(window, 'dwb-flush', { detail: { waitUntil: promise => waits.push(promise) } });
+    return waits;
+  };
+  const asks = async isTrusted => (await fire(window, 'beforeunload', { isTrusted })).defaultPrevented;
   return {
     api, window, $: byId, text: id => byId(id).textContent,
     /** What the rack does before it removes a close-up: returns the promises the page asked it to wait for. */
-    async flush() {
-      const waits = [];
-      await fire(window, 'dwb-flush', { detail: { waitUntil: promise => waits.push(promise) } });
-      return waits;
-    },
-    async guarded() { return (await fire(window, 'beforeunload')).defaultPrevented; }
+    flush,
+    /** Whether the browser would ask before it leaves the page. */
+    guarded: () => asks(true),
+    /**
+     * Close the page as the rack does (src/rack/ui/closeup.js): it asks the page with a scripted beforeunload event, lets
+     * it save, and asks again. Returns how many saves it waited for and whether it would then ask the user.
+     */
+    async close() {
+      if (!await asks(false)) return { saves: 0, asks: false };
+      const waits = await flush();
+      await Promise.all(waits);
+      return { saves: waits.length, asks: await asks(false) };
+    }
   };
 }

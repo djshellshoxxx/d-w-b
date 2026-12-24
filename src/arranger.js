@@ -316,8 +316,9 @@ function render(){
 }
 async function load(input,operation,replace){
   const files=[...input.files];input.value='';if(!files.length||busy)return;
-  // Saved local recovery is no reason to skip the question: it holds the current arrangement only.
-  if(replace&&mix.tracks.length&&(!inFile()||hasDraft())&&!confirm('Replace current arrangement? Save a portable backup first.'))return;
+  // Saved local recovery is no reason to skip the question: it holds the current arrangement only. An empty arrangement
+  // still has work to lose while redo holds some; undo survives the opening.
+  if(replace&&(mix.tracks.length||history.canRedo)&&(!inFile()||hasDraft())&&!confirm('Replace current arrangement? Save a portable backup first.'))return;
   cancelDrag();stop();busy=true;controls();
   try{
     const next=await operation(files);
@@ -395,10 +396,18 @@ function hasDraft(){
     return (input&&input.valueAsNumber!==start)||(first&&first.valueAsNumber!==from)||(end&&end.valueAsNumber!==to);
   });
 }
-onFlushRequest(window,()=>knownBaseline&&dirty?flushRecovery():null);
+let flushed=false; // The rack has requested a save and not asked again yet.
+onFlushRequest(window,()=>{
+  if(!knownBaseline||!dirty)return null;
+  flushed=true;return flushRecovery();
+});
 // Leaving loses only what is in neither local recovery nor a portable file. A save under way counts as unsaved, so that
 // the rack waits for it.
 const unsaved=()=>dirty&&(saving||!inFile())||busy&&!restoring||hasDraft();
-window.addEventListener('beforeunload',e=>{if(unsaved()){e.preventDefault();e.returnValue='';}});
+// To close a close-up the rack asks with a scripted event, requests a save on yes and asks again. Its first question also
+// counts an arrangement in a file whose last recovery save failed: without the save, recovery would keep an older one. The
+// second does not, because the file holds the work. The browser's own question saves nothing, so it never counts this.
+function outdated(){const retry=!flushed&&dirty&&knownBaseline;flushed=false;return retry;}
+window.addEventListener('beforeunload',e=>{if(!e.isTrusted&&outdated()||unsaved()){e.preventDefault();e.returnValue='';}});
 window.addEventListener('pagehide',()=>{cancelDrag();stop();});
 void restore();

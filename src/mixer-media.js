@@ -303,8 +303,9 @@ $('media-import').addEventListener('change', event => runFile(event.target, asyn
 }));
 $('media-open').addEventListener('change', event => runFile(event.target, async ([file]) => {
   const candidate = await readMediaMix(file);
-  // Saved local recovery is no reason to skip the question: it holds the current mix only.
-  if (mix.tracks.length && !inFile() && !window.confirm('Replace the current media mix? Save a portable mix first to keep it.')) {
+  // Saved local recovery is no reason to skip the question: it holds the current mix only. An empty mix still has work
+  // to lose while redo holds some; undo survives the opening.
+  if ((mix.tracks.length || editHistory.canRedo) && !inFile() && !window.confirm('Replace the current media mix? Save a portable mix first to keep it.')) {
     feedback('Open cancelled. Existing mix retained.');
     return;
   }
@@ -397,12 +398,25 @@ $('media-play').addEventListener('click', async () => {
 });
 $('media-stop').addEventListener('click', stopPreview);
 bindKnobDrag($('media-tracks'), 'input.mx-pan-input', { resetValue: () => 0 });
-onFlushRequest(window, () => recoveryReady && dirty ? flushRecovery() : null);
+let flushed = false; // The rack has requested a save and not asked again yet.
+onFlushRequest(window, () => {
+  if (!recoveryReady || !dirty) return null;
+  flushed = true;
+  return flushRecovery();
+});
 // Leaving loses only what is in neither local recovery nor a portable mix. A scheduled or running save counts as
 // unsaved, so that the rack waits for it.
 const unsaved = () => dirty && (checkpointTimer !== null || checkpointRun !== null || !inFile());
+// To close a close-up the rack asks with a scripted event, requests a save on yes and asks again. Its first question also
+// counts a mix in a file whose last recovery save failed: without the save, recovery would keep an older one. The second
+// does not, because the file holds the work. The browser's own question saves nothing, so it never counts this.
+function outdated() {
+  const retry = !flushed && dirty && recoveryReady;
+  flushed = false;
+  return retry;
+}
 window.addEventListener('beforeunload', event => {
-  if (unsaved()) { event.preventDefault(); event.returnValue = ''; }
+  if (!event.isTrusted && outdated() || unsaved()) { event.preventDefault(); event.returnValue = ''; }
 });
 window.addEventListener('pagehide', () => { stopPreview(); if (context) { context.close().catch(() => {}); context = null; } });
 render();

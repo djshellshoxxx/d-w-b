@@ -11,8 +11,12 @@ let committed=null,downloaded=null;
 const recovery=new RecorderRecoveryStore();
 const drafts=new RecorderDraftStore();
 let draftAvailable=false,draftToken=null,draftTake=null;
+// Set while the shown partial copy is all that is left of its take, and once that copy was downloaded.
+let draftAlone=false,draftDownloaded=false;
 let stalePartial=false; // The partial copy of a finished, saved take could not be removed yet.
-const draftStatus=(text,t)=>{$('draft-status').textContent=text;$('draft-status').dataset.tone=t||'';};
+// What the partial-copy line says once a new take starts, when it speaks of the finished one; empty when it does not.
+let nextTakeStatus='';
+const draftStatus=(text,t,next='')=>{$('draft-status').textContent=text;$('draft-status').dataset.tone=t||'';nextTakeStatus=next;};
 let restoring=true,saving=false,knownBaseline=false,recoveryToken=null;
 let pendingSave=null; // Set while the last recording is being stored.
 const tone=(el,t)=>{el.dataset.tone=t||'';};
@@ -99,8 +103,8 @@ function checkpointDraft(s){
     }
   })().finally(()=>{s.pendingDraft=null;});
 }
-function showDraft(take){
-  draftTake=take;stalePartial=false;
+function showDraft(take,alone=true){
+  draftTake=take;draftAlone=alone;draftDownloaded=false;stalePartial=false;
   draftStatus('Recovered active recording: '+take.frames+' frames. '+(draftAvailable
     ? 'Download or explicitly discard before recording again.'
     : 'Download this partial recording before reloading. Discard is unavailable in this page.')+' The finalized take is unchanged.');
@@ -110,7 +114,7 @@ async function persistFinished(s,take){
   try{
     const saved=await checkpoint(take);
     await s.pendingDraft;
-    if(s.savedDraft&&!saved)showDraft(s.savedDraft);
+    if(s.savedDraft&&!saved)showDraft(s.savedDraft,false);
     else if(saved&&(s.savedDraft||stalePartial)){
       // The finished take replaces its own partial, so the partial never locks Start. The token is the last one
       // this page saved: a partial that another page discarded or replaced is not touched. An earlier take's partial
@@ -121,9 +125,11 @@ async function persistFinished(s,take){
       }catch(error){
         const transient=stalePartial=isTransientRecoveryError(error);
         if(!transient)draftAvailable=false;
-        draftStatus(transient
-          ? 'The partial copy of '+(s.savedDraft?'this':'an earlier')+' take was not removed: '+sentence(error.message)+' The finalized take is saved. The partial copy may show again after a reload.'
-          : 'Partial recovery is paused in this page: '+sentence(error.message)+' The finalized take is saved. Reload to resume partial recovery.','warn');
+        const reason=sentence(error.message);
+        if(transient)draftStatus('The partial copy of '+(s.savedDraft?'this':'an earlier')+' take was not removed: '+reason+' The finalized take is saved. The partial copy may show again after a reload.','warn',
+          'The partial copy of an earlier take was not removed: '+reason+' It may show again after a reload.');
+        else draftStatus('Partial recovery is paused in this page: '+reason+' The finalized take is saved. Reload to resume partial recovery.','warn',
+          'Partial recovery is paused in this page: '+reason+' Reload to resume partial recovery.');
       }
     }else if(saved&&s.draftPaused)draftStatus('No active recovery pending.');
     // Do not advertise a completed checkpoint while its partial-take cleanup is pending.
@@ -213,6 +219,7 @@ async function start(){
   // Local recovery offers only the last take, so a new one asks unless this one was downloaded.
   if(last&&last!==downloaded&&!confirm('Replace the last take if this recording succeeds? Download it first to keep it.'))return;
   stopPreview();
+  if(nextTakeStatus)draftStatus(nextTakeStatus,'warn');
   const s={};active=s;++deviceGeneration;controls();feedback('');
   $('progress').textContent='0 frames';clock(0,0);meter(0,true);state('Requesting microphone access…');
   try{
@@ -306,7 +313,7 @@ $('save').onclick=()=>{
   if(!last)return;downloadWav(last,'daewaeb-take.wav');downloaded=last;
   feedback('WAV download requested. Verify the file before closing.');
 };
-$('draft-download').onclick=()=>{if(draftTake)downloadWav(draftTake,'daewaeb-partial-take.wav');};
+$('draft-download').onclick=()=>{if(draftTake){downloadWav(draftTake,'daewaeb-partial-take.wav');draftDownloaded=true;}};
 $('draft-discard').onclick=discardDraft;
 // Before the rack removes this page, let a take that was already stopped finish saving. A running recording is left
 // alone; beforeunload asks about it.
@@ -315,8 +322,10 @@ onFlushRequest(window,()=>{
   return pendingSave;
 });
 // Leaving loses a running recording, one that is still being stored, and a take that is in neither local recovery nor a
-// downloaded file.
-const unsaved=()=>active||pendingSave||last&&last!==committed&&last!==downloaded;
+// downloaded file. The same goes for a partial copy that is all that is left of its take: when this page cannot use the
+// stored partial copy any more, another page may have removed it.
+const unsaved=()=>active||pendingSave||last&&last!==committed&&last!==downloaded||
+  draftTake&&draftAlone&&!draftAvailable&&!draftDownloaded;
 window.addEventListener('beforeunload',e=>{if(unsaved()){e.preventDefault();e.returnValue='';}});
 window.addEventListener('pagehide',event=>{
   const s=active;

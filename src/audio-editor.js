@@ -337,11 +337,19 @@ for(const side of ['left','right']) $('split-'+side).addEventListener('click',()
     feedback('Split '+side+' project download requested. Current project and history are unchanged.');
   } catch(error){feedback(error.message);}
 });
-onFlushRequest(window,()=>recoveryReady&&dirty&&editor?flushRecovery():null);
+let flushed=false; // The rack has requested a save and not asked again yet.
+onFlushRequest(window,()=>{
+  if(!recoveryReady||!dirty||!editor)return null;
+  flushed=true;return flushRecovery();
+});
 // Leaving loses only what is in neither local recovery nor a file. A scheduled or running save counts as unsaved, so
 // that the rack waits for it.
 const unsaved=()=>dirty&&(checkpointTimer!==null||checkpointRun!==null||!inFile());
-window.addEventListener('beforeunload',event=>{if(unsaved()){event.preventDefault();event.returnValue='';}});
+// To close a close-up the rack asks with a scripted event, requests a save on yes and asks again. Its first question also
+// counts a project in a file whose last recovery save failed: without the save, recovery would keep an older version. The
+// second does not, because the file holds the work. The browser's own question saves nothing, so it never counts this.
+function outdated(){const retry=!flushed&&dirty&&recoveryReady;flushed=false;return retry;}
+window.addEventListener('beforeunload',event=>{if(!event.isTrusted&&outdated()||unsaved()){event.preventDefault();event.returnValue='';}});
 window.addEventListener('pagehide',()=>{cancelDrag();stop();context?.close().catch(()=>{});context=null;});
 draw();
 restoreRecovery();
