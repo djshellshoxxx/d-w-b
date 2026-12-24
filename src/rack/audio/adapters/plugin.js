@@ -31,7 +31,7 @@
 // disposed, pending params are replayed, retries are single-flight, and
 // dispose() aborts an in-flight load/retry through the AbortSignal. MIT.
 import { createGate, dbToGain, paramTable, slew } from './common.js';
-import { base64ToBytes, bytesToBase64, createMeter, createPortNode, dict, safeDisconnect } from '../util.js';
+import { base64ToBytes, bytesToBase64, createMeter, createPortNode, dict, endsNotes, safeDisconnect } from '../util.js';
 
 /** Longest the async state refresh waits for a plugin's own state round trip. */
 const REFRESH_TIMEOUT_MS = 3000;
@@ -404,9 +404,9 @@ export function createPluginAdapter(context, device, services = {}) {
         return live.setParam(id, value) !== false;
       } catch { return false; /* Ignore a faulty plugin parameter. */ }
     },
-    /** Deliver a timestamped MIDI message ({t,status,d1,d2}) to the plugin. */
+    /** Deliver a timestamped MIDI message ({t,status,d1,d2}) to the plugin. While bypassed it still gets releases: a note it holds would come back otherwise. */
     midi(message) {
-      if (!instance || bypassed || !message) return;
+      if (!instance || !message || (bypassed && !endsNotes(message))) return;
       const bytes = [message.status, message.d1, message.d2];
       try {
         if (typeof instance.send === 'function') instance.send(bytes, message.t);

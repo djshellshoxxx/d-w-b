@@ -9,11 +9,13 @@
 // outputs and bypassed/removed sources are silent; effects pass through when
 // bypassed. Meters read real AnalyserNode data only. MIDI cables carry
 // {t,status,d1,d2} messages (audio-clock time) from the engine scheduler to the
-// instruments they are patched to. MIT.
+// instruments they are patched to; a drums jack carries the drum channel and the
+// other jacks the rest. An instrument that loses the cable (or the source) its
+// notes came by is told to release the ones it still holds. MIT.
 import { createDefaultRegistry } from './adapters/index.js';
 import { FALLBACK_DEPS, loadCoreDeps } from './core-deps.js';
 import { normaliseRackState, topoOrder as fallbackTopoOrder } from './graph-utils.js';
-import { RAMP_SECONDS, dict, isForbiddenKey, ramp, readAnalyser, safeDisconnect } from './util.js';
+import { RAMP_SECONDS, dict, endsNotes, isForbiddenKey, ramp, readAnalyser, safeDisconnect } from './util.js';
 
 const DEFAULT_DEPS = await loadCoreDeps();
 
@@ -21,6 +23,9 @@ const DEFAULT_DEPS = await loadCoreDeps();
 export const RETIRE_MS = 30;
 
 const MAX_MIDI_MESSAGES_PER_EVENT = 1;
+/** The engine plays its drums on this channel; this jack carries that channel and nothing else. */
+const DRUM_CHANNEL = 9;
+const DRUM_JACK = 'midi-out-drums';
 
 function identityOf(device) {
   const p = device.plugin;
@@ -36,6 +41,19 @@ function validMidi(data) {
   for (const byte of data) if (!Number.isInteger(byte) || byte < 0 || byte > 255) return null;
   if (data[0] < 0x80) return null;
   return { status: data[0], d1: data[1] ?? 0, d2: data[2] ?? 0 };
+}
+
+/**
+ * Do the MIDI routes into a device bring messages of `channel` from `source`? The engine (source null) plays the project through every sequencer,
+ * split over its jacks; a message injected by a device arrives by any cable from that device.
+ * @param {Map<string, Set<string>>|undefined} routes source device -> its patched MIDI jacks
+ */
+function carries(routes, source, channel) {
+  if (!routes || source !== null) return Boolean(routes?.has(source));
+  for (const jacks of routes.values()) {
+    for (const jack of jacks) if ((jack === DRUM_JACK) === (channel === DRUM_CHANNEL)) return true;
+  }
+  return false;
 }
 
 function inertAdapter() {
@@ -67,7 +85,7 @@ export class RackRuntime {
     this._edges = new Map();
     this._pending = new Set();
     this._model = { devices: [], cables: [] };
-    this._midiRoutes = new Map();
+    this._midiRoutes = new Map(); // Destination -> source -> the source's jacks that are patched to it.
     this._routing = null;
     this._clickBus = null;
     this._mixerId = null; // The mixer that plays the project's strips and master ...
@@ -227,8 +245,10 @@ export class RackRuntime {
       if (from.type === 'midi' && to.type === 'midi') {
         const source = this._entries.get(cable.from.device);
         if (source && !source.bypassed) {
-          if (!this._midiRoutes.has(cable.to.device)) this._midiRoutes.set(cable.to.device, new Set());
-          this._midiRoutes.get(cable.to.device).add(cable.from.device);
+          if (!this._midiRoutes.has(cable.to.device)) this._midiRoutes.set(cable.to.device, new Map());
+          const routes = this._midiRoutes.get(cable.to.device);
+          if (!routes.has(cable.from.device)) routes.set(cable.from.device, new Set());
+          routes.get(cable.from.device).add(cable.from.port);
         }
         continue;
       }
@@ -247,6 +267,7 @@ export class RackRuntime {
     for (const [id, want] of desired) {
       if (!this._edges.has(id)) this._edges.set(id, this._createEdge(want.from, want.to));
     }
+    this._releaseLostNotes();
     this._notifyMidiSources();
     this._notifyPatched(patched);
   }
@@ -317,7 +338,7 @@ export class RackRuntime {
       ...this._report,
       devices: this._entries.size,
       audioCables: this._edges.size,
-      midiRoutes: [...this._midiRoutes].map(([to, from]) => ({ to, from: [...from] })),
+      midiRoutes: [...this._midiRoutes].map(([to, routes]) => ({ to, from: [...routes.keys()] })),
       pendingRetirements: this._pending.size,
       adapters: Object.fromEntries([...this._entries].map(([id, e]) => [id, e.adapterName])),
     };
@@ -438,7 +459,7 @@ export class RackRuntime {
   }
 
   _createEntry(device, descriptor, identity) {
-    const entry = { id: device.id, kind: device.kind, identity, descriptor, settled: false, bypassed: false, params: new Map(), adapter: null, adapterName: '', midiKey: '' };
+    const entry = { id: device.id, kind: device.kind, identity, descriptor, settled: false, bypassed: false, params: new Map(), adapter: null, adapterName: '', midiKey: '', held: new Map() };
     // Project-owned values (track faders, master, instrument shape) are only
     // forwarded for changes after creation, never as the initial rack defaults.
     const guard = fn => (typeof fn === 'function' ? (...args) => (entry.settled ? fn(...args) : undefined) : undefined);
@@ -557,7 +578,7 @@ export class RackRuntime {
 
   _notifyMidiSources() {
     for (const [id, entry] of this._entries) {
-      const sources = [...(this._midiRoutes.get(id) ?? [])];
+      const sources = [...(this._midiRoutes.get(id)?.keys() ?? [])];
       const key = `${entry.midiGated}:${sources.join(',')}`;
       if (key === entry.midiKey) continue;
       entry.midiKey = key;
@@ -585,14 +606,40 @@ export class RackRuntime {
     this._deliver({ ...parsed, t, source: detail.source }, null);
   }
 
-  _deliver(message, onlyFrom) {
+  /** @param {string|null} source the device that injected the message, null for the engine */
+  _deliver(message, source) {
     let delivered = 0;
-    for (const [destination, sources] of this._midiRoutes) {
-      if (onlyFrom !== null && !sources.has(onlyFrom)) continue;
+    for (const [destination, routes] of this._midiRoutes) {
+      if (!carries(routes, source, message.status & 0x0f)) continue;
       const entry = this._entries.get(destination);
-      if (!entry || entry.bypassed || typeof entry.adapter.midi !== 'function') continue;
+      if (!entry || typeof entry.adapter.midi !== 'function') continue;
+      if (entry.bypassed && !endsNotes(message)) continue;
+      this._trackHeld(entry, message, source);
       try { entry.adapter.midi(message); delivered += MAX_MIDI_MESSAGES_PER_EVENT; } catch { /* One faulty unit must not stop the others. */ }
     }
     return delivered;
+  }
+
+  /** Count the notes a device was sent and not yet told to release, per source and channel (one pitch can sound more than once). */
+  _trackHeld(entry, message, source) {
+    const type = message.status & 0xf0, channel = message.status & 0x0f, pitch = message.d1;
+    const key = `${source ?? ''} ${channel}`; // No device id is empty.
+    if (type === 0xb0 && endsNotes(message)) entry.held.delete(key);
+    if (type !== 0x80 && type !== 0x90) return;
+    const { notes } = entry.held.get(key) ?? { notes: new Map() };
+    const count = (notes.get(pitch) ?? 0) + (endsNotes(message) ? -1 : 1);
+    if (count > 0) notes.set(pitch, count); else notes.delete(pitch);
+    if (notes.size) entry.held.set(key, { source, channel, notes }); else entry.held.delete(key);
+  }
+
+  /** Notes whose cable or source is gone will never get their note-off: release them now. Nothing is sent to a device that holds none. */
+  _releaseLostNotes() {
+    for (const [id, entry] of this._entries) {
+      for (const [key, { source, channel }] of entry.held) {
+        if (carries(this._midiRoutes.get(id), source, channel)) continue;
+        entry.held.delete(key);
+        try { entry.adapter.midi({ status: 0xb0 | channel, d1: 123, d2: 0, t: this.context.currentTime }); } catch { /* One faulty unit must not stop the others. */ }
+      }
+    }
   }
 }
