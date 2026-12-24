@@ -4,7 +4,7 @@
 // scales the whole panel exactly. Components return `{el, set(), get(), destroy()}` and emit
 // bubbling `input`/`change` CustomEvents `{param, value, norm}`. DOM+SVG only, zero dependencies. MIT licence.
 import {
-  paramDef, valueToNorm, normToValue, formatValue, parseValue, dragNorm, keyNorm, wheelNorm, jackShape, PORT_STYLE
+  paramDef, valueToNorm, normToValue, formatValue, parseValue, dragNorm, keyNorm, wheelNorm, nudgeValue, jackShape, PORT_STYLE
 } from './model.js';
 
 export { paramDef, valueToNorm, normToValue, formatValue, parseValue };
@@ -207,6 +207,38 @@ export function led(o = {}) {
   };
 }
 
+// ------------------------------------------------------------------ disabled controls
+
+/** Keys a kit control acts on. Others (Tab, page shortcuts) pass through a disabled control. */
+const CONTROL_KEYS = new Set([' ', 'Enter', 'F2', 'Delete', 'Backspace', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End']);
+const GUARDED = new WeakSet();
+
+/**
+ * Enable / disable a kit knob, fader or key. A disabled control stays focusable so it can explain itself, but
+ * ignores pointer, wheel, key and double-click input and tells assistive tech.
+ * @param {{control:HTMLElement}} ctl
+ * @param {boolean} disabled
+ * @param {string} [why] tooltip explaining why
+ */
+export function setControlDisabled(ctl, disabled, why) {
+  const c = ctl.control;
+  if (!GUARDED.has(c)) {
+    GUARDED.add(c);
+    const off = () => c.dataset.disabled === '1';
+    for (const type of ['pointerdown', 'click', 'dblclick']) c.addEventListener(type, e => { if (off()) { e.stopImmediatePropagation(); e.preventDefault(); } }, true);
+    // Not cancelled: the page may still scroll.
+    c.addEventListener('wheel', e => { if (off()) e.stopImmediatePropagation(); }, { capture: true, passive: true });
+    for (const type of ['keydown', 'keyup']) c.addEventListener(type, e => {
+      if (!off() || !CONTROL_KEYS.has(e.key)) return;
+      e.stopImmediatePropagation();
+      if (e.key === 'Enter' || e.key === ' ') e.preventDefault(); // a button would turn these into a click
+    }, true);
+  }
+  c.dataset.disabled = disabled ? '1' : '0';
+  c.setAttribute('aria-disabled', disabled ? 'true' : 'false');
+  if (why) c.title = why; else c.removeAttribute('title');
+}
+
 // ------------------------------------------------------------------ knob
 
 /**
@@ -296,7 +328,7 @@ export function knob(opts = {}) {
   control.addEventListener('wheel', e => {
     if (e.deltaY === 0) return;
     e.preventDefault();
-    commitNorm(wheelNorm({ norm: valueToNorm(value, def), deltaY: e.deltaY, def, fine: e.shiftKey || e.ctrlKey }));
+    commit(nudgeValue(value, wheelNorm({ norm: valueToNorm(value, def), deltaY: e.deltaY, def, fine: e.shiftKey || e.ctrlKey }), def));
     bus.fire('change', { param: opts.param, value });
   }, { passive: false, signal });
   control.addEventListener('keydown', e => {
@@ -306,7 +338,7 @@ export function knob(opts = {}) {
     const next = keyNorm(e.key, { norm: valueToNorm(value, def), def, shift: e.shiftKey });
     if (next === null || e.altKey || e.ctrlKey || e.metaKey) return;
     e.preventDefault();
-    commitNorm(next);
+    commit(nudgeValue(value, next, def));
     bus.fire('change', { param: opts.param, value });
   }, { signal });
   control.addEventListener('dblclick', e => { e.preventDefault(); openEntry(); }, { signal });
@@ -409,12 +441,12 @@ export function fader(opts = {}) {
   const end = e => { if (drag && e.pointerId === drag.id) { drag = null; delete control.dataset.active; bus.fire('change', { param: opts.param, value }); } };
   control.addEventListener('pointerup', end, { signal });
   control.addEventListener('pointercancel', end, { signal });
-  control.addEventListener('wheel', e => { if (!e.deltaY) return; e.preventDefault(); commit(normToValue(wheelNorm({ norm: valueToNorm(value, def), deltaY: e.deltaY, def, fine: e.shiftKey }), def)); }, { passive: false, signal });
+  control.addEventListener('wheel', e => { if (!e.deltaY) return; e.preventDefault(); commit(nudgeValue(value, wheelNorm({ norm: valueToNorm(value, def), deltaY: e.deltaY, def, fine: e.shiftKey || e.ctrlKey }), def)); }, { passive: false, signal });
   control.addEventListener('keydown', e => {
     if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); commit(def.initial); return; }
     const next = keyNorm(e.key, { norm: valueToNorm(value, def), def, shift: e.shiftKey });
     if (next === null || e.altKey || e.ctrlKey || e.metaKey) return;
-    e.preventDefault(); commit(normToValue(next, def)); bus.fire('change', { param: opts.param, value });
+    e.preventDefault(); commit(nudgeValue(value, next, def)); bus.fire('change', { param: opts.param, value });
   }, { signal });
   paint();
   return {

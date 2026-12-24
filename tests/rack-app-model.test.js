@@ -125,3 +125,18 @@ test('focusDomain: structural controls and the rear view are the rack domain', (
   assert.equal(focusDomain({ closest: () => null }, true), 'rack');
   assert.equal(focusDomain(null), null);
 });
+
+test('the coalescing time window reaches the history', async t => {
+  let now = 1000;
+  t.mock.method(performance, 'now', () => now);
+  const model = new RackModel({ store: makeStore() });
+  await model.load();
+  const target = eq(model.state);
+  const param = Object.keys(target.params)[0];
+  const meta = { coalesce: 'g', coalesceMs: 600 };
+  model.apply({ type: 'setParam', id: target.id, param, value: 1 }, meta);
+  now += 5000;
+  model.apply({ type: 'setParam', id: target.id, param, value: 2 }, meta);
+  assert.equal(model.undoDepth, 2);
+  await model.close();
+});

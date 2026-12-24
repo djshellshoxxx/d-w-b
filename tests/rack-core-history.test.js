@@ -167,3 +167,38 @@ test('generic History works with plain values', () => {
   assert.equal(h.redo().state, 5);
   assert.equal(h.apply({ add: 0 }).state, 5);
 });
+
+test('a coalescing time window splits separate gestures; without one the key alone merges', t => {
+  let now = 1000;
+  t.mock.method(performance, 'now', () => now);
+  const h = new RackHistory(createDefaultRack());
+  const meta = { coalesce: 'param:eq:low', coalesceMs: 600 };
+  h.apply(param('eq', 1), meta);
+  now += 500; h.apply(param('eq', 2), meta);
+  now += 500; h.apply(param('eq', 3), meta);
+  assert.equal(h.undoDepth, 1, 'the window restarts on every merge, so a long drag stays one step');
+  now += 2500; h.apply(param('eq', 4), meta);
+  assert.equal(h.undoDepth, 2);
+  h.undo();
+  assert.equal(eq(h).params.low, 3, 'the first adjustment is recoverable');
+
+  const open = new RackHistory(createDefaultRack());
+  open.apply(param('eq', 1), { coalesce: 'plugin-state:eq' });
+  now += 60_000; open.apply(param('eq', 2), { coalesce: 'plugin-state:eq' });
+  assert.equal(open.undoDepth, 1, 'callers that give no window keep merging');
+});
+
+test('an edit never merges into the step left on top by undo or redo', () => {
+  const h = new RackHistory(createDefaultRack());
+  const meta = { coalesce: 'param:eq:low', coalesceMs: 600 };
+  h.apply(param('eq', 1), meta);
+  h.apply({ type: 'collapse', id: 'eq', value: true });
+  h.undo();
+  h.apply(param('eq', 2), meta);
+  assert.equal(h.undoDepth, 2);
+  h.undo();
+  assert.equal(eq(h).params.low, 1);
+  h.redo();
+  h.apply(param('eq', 3), meta);
+  assert.equal(h.undoDepth, 3, 'a redone step is sealed too');
+});

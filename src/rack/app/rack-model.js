@@ -129,7 +129,7 @@ export class RackModel extends EventTarget {
    * Apply a rack command. Transient commands (select, setView, flip) are allowed on a read-only page and are neither
    * recorded nor saved.
    * @param {object} command
-   * @param {{label?:string, coalesce?:string}} [meta]
+   * @param {{label?:string, coalesce?:string, coalesceMs?:number}} [meta]
    * @returns {{changed:boolean, transient:boolean}}
    * @throws {Error} code `read-only` when this page does not own the rack; RackError for invalid commands
    */
@@ -142,7 +142,7 @@ export class RackModel extends EventTarget {
       throw error;
     }
     const before = this.#history.state;
-    const result = this.#history.apply(command, { label: meta.label ?? label(command), ...(meta.coalesce ? { coalesce: meta.coalesce } : {}) });
+    const result = this.#history.apply(command, { label: meta.label ?? label(command), ...(meta.coalesce ? { coalesce: meta.coalesce, coalesceMs: meta.coalesceMs } : {}) });
     const changed = this.#history.state !== before;
     if (changed) {
       if (!result.transient && !transient) this.#persist();

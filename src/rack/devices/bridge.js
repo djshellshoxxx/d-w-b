@@ -2,7 +2,7 @@
 // bar.beat.tick, tempo, signature, project name, save and session state; transport keys (Play, Pause, Stop,
 // Loop, Click, Panic); tempo data encoder; master level; project keys (New, Open, Save, Undo, Redo,
 // Checkpoints, Attach mix, Export); twelve session LEDs (lit only for a peer whose handshake completed);
-// phones jack + level on the front. Keys emit actions, the app implements them. Params: tempo, level,
+// phones jack + level on the front (no feed yet, so the level knob is disabled). Keys emit actions, the app implements them. Params: tempo, level,
 // hp-level. Telemetry: see live-contract `bridge`. Missing readings show an em dash. MIT licence.
 import {
   panel, wireLifecycle, makeAction, ensureDeviceStyles, ledRow, h, tintPanel, sectionItems, stateKey, button, keyGlyph, setKeyDisabled,
@@ -67,8 +67,8 @@ export function spec(device, descriptor) {
         { type: 'knob', param: 'tempo', label: 'Tempo', style: 'encoder', size: 22, min: descriptor.params.tempo.min, max: descriptor.params.tempo.max, step: 1, initial: descriptor.params.tempo.initial, unit: ' BPM', value: v('tempo') }] },
       { caption: 'Output', items: [
         { type: 'knob', param: 'level', label: 'Master', style: 'skirt', size: 16, cap: 'silver', min: 0, max: 1, step: 0.01, initial: descriptor.params.level.initial, value: v('level') },
-        { type: 'knob', param: 'hp-level', label: 'Level', size: 10, cap: 'silver', min: 0, max: 1, step: 0.01, initial: descriptor.params['hp-level'].initial, value: v('hp-level') },
-        { type: 'jack', param: 'headphone', portType: 'audio', dir: 'out', shape: 'trs', label: 'Phones' }] },
+        { type: 'knob', param: 'hp-level', label: 'Level', disabled: 'The Bridge has no headphone feed yet', size: 10, cap: 'silver', min: 0, max: 1, step: 0.01, initial: descriptor.params['hp-level'].initial, value: v('hp-level') },
+        { type: 'jack', param: 'headphone', portType: 'audio', dir: 'out', shape: 'trs', label: 'Phones', title: 'No feed: nothing is sent to this output' }] },
       { caption: 'Project', items: [{ type: 'spacer', w: 80, h: 40 }] }
     ]
   };

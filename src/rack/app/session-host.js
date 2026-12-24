@@ -3,14 +3,14 @@
 // time per control, an exclusive "replacing" state for whole-project changes, error notices, MIDI statistics,
 // coalesced project edits (one undo step per knob gesture) and the unload guard. Takes the controller as a seam, so
 // the logic runs in node against a fake. MIT licence.
+import { GESTURE_MS } from '../core/history.js';
 import { RateCounter } from './live.js';
 
 /** Messages the controller reports that mean something went wrong (same rule as the old Bridge page). */
 export const ERROR_STATUS = /failed|unavailable|did not respond|invalid/i;
 
 const MIDI_LOG = 8;
-/** Edits of one control closer together than this are one gesture (one project undo step). */
-export const GESTURE_MS = 600;
+export { GESTURE_MS }; // one gesture = one project undo step
 const hex = byte => byte.toString(16).padStart(2, '0').toUpperCase();
 
 /**

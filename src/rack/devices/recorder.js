@@ -1,8 +1,8 @@
 // RC-3 Take Recorder (3U, after the Alesis ADAT HD24 / Tascam DA-30): slate unit with a tape-counter screen (real
 // elapsed time in a 7-segment readout plus the real recorder state), REC / STOP / PLAY keys whose lamps follow the
-// reported state, INPUT and MONITOR knobs, a horizontal stereo ladder from the real input peaks, a 48 V key that is
+// reported state, INPUT knob, a MONITOR knob that is disabled (there is no input monitoring), a horizontal stereo ladder from the real input peaks, a 48 V key that is
 // honestly disabled unless the host reports it can switch phantom power (browsers cannot), and the front MIC (XLR),
-// LINE IN and PHONES jacks. The screen opens the Recorder close-up (action `open`).
+// LINE IN and PHONES jacks (PHONES has no feed). The screen opens the Recorder close-up (action `open`).
 // Telemetry: see live-contract `recorder` (state, elapsedSec, peak, peakL, peakR, inputs, channels, phantomSupported). MIT licence.
 import {
   panel, wireLifecycle, makeAction, ensureDeviceStyles, h, segment, ladder, chip, linkStatus, tintPanel, sectionItems, stateKey, decorateKnob,
@@ -76,13 +76,13 @@ export function spec(device, descriptor) {
       { caption: 'Transport', items: [{ type: 'spacer', w: 52, h: 34 }] },
       { caption: 'Input', items: [
         { type: 'knob', param: 'input-gain', label: 'Input', size: 16, cap: 'silver', min: 0, max: 1, step: 0.01, initial: descriptor.params['input-gain'].initial, value: v('input-gain') },
-        { type: 'knob', param: 'monitor', label: 'Monitor', size: 16, cap: 'silver', min: 0, max: 1, step: 0.01, initial: descriptor.params.monitor.initial, value: v('monitor') },
+        { type: 'knob', param: 'monitor', label: 'Monitor', disabled: 'Input monitoring is not available', size: 16, cap: 'silver', min: 0, max: 1, step: 0.01, initial: descriptor.params.monitor.initial, value: v('monitor') },
         { type: 'button', param: 'phantom', label: '48 V', mode: 'toggle', led: 'red', key: 'black', w: 11, h: 7, on: v('phantom') >= 0.5, legend: 'below' }] },
       { caption: 'Level', items: [{ type: 'spacer', w: 60, h: 22 }] },
       { caption: 'Front inputs', items: [
         { type: 'jack', param: 'mic', portType: 'audio', dir: 'in', shape: 'xlr', label: 'Mic' },
         { type: 'jack', param: 'in', portType: 'audio', dir: 'in', shape: 'trs', label: 'Line' },
-        { type: 'jack', param: 'headphone', portType: 'audio', dir: 'out', shape: 'trs', label: 'Phones' }] }
+        { type: 'jack', param: 'headphone', portType: 'audio', dir: 'out', shape: 'trs', label: 'Phones', title: 'No feed: nothing is sent to this output' }] }
     ]
   };
 }

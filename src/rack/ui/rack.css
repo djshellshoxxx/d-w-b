@@ -154,6 +154,7 @@
 .dwb-knob[data-style="encoder"] .dwb-knob__cap { width: 100%; height: 100%; background: repeating-conic-gradient(from 0deg, #2a2b2e 0 3deg, #0d0d0f 3deg 6deg); box-shadow: inset 0 0 0 calc(.8 * var(--mm)) #1a1b1e, inset 0 0 calc(2 * var(--mm)) rgba(0,0,0,.8), 0 calc(.8 * var(--mm)) calc(1.8 * var(--mm)) rgba(0,0,0,.6); }
 .dwb-knob[data-style="encoder"] .dwb-knob__cap::after { inset: 26%; -webkit-mask: none; mask: none; background: radial-gradient(circle at 35% 30%, #555, #131314 75%); box-shadow: inset 0 0 0 1px rgba(255,255,255,.12); }
 .dwb-knob[data-style="encoder"] .dwb-knob__ptr::before { top: 12%; height: 14%; width: max(2px, calc(1.4 * var(--mm))); background: var(--accent); }
+.dwb-knob[aria-disabled="true"], .dwb-fader[aria-disabled="true"], .dwb-btn[aria-disabled="true"] { opacity: .42; cursor: not-allowed; filter: saturate(.5); touch-action: auto; }
 .dwb-knob__entry { position: absolute; left: 50%; top: 50%; width: max(72px, 120%); transform: translate(-50%, -50%); z-index: 40; font: 700 13px/1.2 var(--mono); color: #fff; background: #101114; border: 2px solid var(--select); border-radius: 4px; padding: 4px 6px; text-align: center; outline: none; user-select: text; -webkit-user-select: text; }
 
 /* ---------------------------------------------------------------- fader */

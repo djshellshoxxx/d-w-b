@@ -5,7 +5,7 @@
 import { normalizeSpec, groupRearPorts, jackName, jackShape, cableKind, CABLE_COLORS, cableColor, hashSeed } from './model.js';
 import { getKind } from '../core/device-kinds.js';
 import {
-  h, ensureDefs, knob, fader, button, led, lcd, segment, ladder, screen, jack, legend, caption, nameplate, ear, vents, handle, screw, s
+  h, ensureDefs, setControlDisabled, knob, fader, button, led, lcd, segment, ladder, screen, jack, legend, caption, nameplate, ear, vents, handle, screw, s
 } from './kit.js';
 
 /** Rear finish per device role (olive/teal like Reason's NN-19 and Subtractor backs). */
@@ -31,6 +31,7 @@ function buildItem(item, ctx) {
     default: c = { el: h('span', { class: 'dwb-spacer', style: { '--w': item.w ?? 4, '--h': item.h ?? 4 }, 'aria-hidden': 'true' }), kind: 'spacer', destroy() {} };
   }
   if (item.title) c.el.title = item.title;
+  if (item.disabled && c.control) setControlDisabled(c, true, item.disabled);
   return c;
 }
 

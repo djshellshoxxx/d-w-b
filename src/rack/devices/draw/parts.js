@@ -1,13 +1,15 @@
 // Shared building blocks for the rack device fronts: action routing, panel lifecycle wiring (params + live
 // telemetry), knob scale numerals, key glyphs, openable screens, disabled keys, scroll rails and the
 // "panel with composite controls" helpers. DOM + kit only, no app logic. MIT licence.
-import { h, knob, fader, button, led, ladder, legend, segment, lcd, screen, jack, paramDef, formatValue } from '../../ui/kit.js';
+import { h, knob, fader, button, led, ladder, legend, segment, lcd, screen, jack, paramDef, formatValue, setControlDisabled } from '../../ui/kit.js';
 import { panel } from '../../ui/panel.js';
 import { sanitizeLive, sanitizeMeter } from '../live-contract.js';
 import { ensureDeviceStyles } from './css.js';
 import { EM_DASH } from './scene.js';
 
 export { h, knob, fader, button, led, ladder, legend, segment, lcd, screen, jack, panel, paramDef, formatValue, EM_DASH, ensureDeviceStyles };
+/** Disabled keys (and knobs) share the kit's one mechanism. */
+export { setControlDisabled as setKeyDisabled };
 
 /** Action name every tool-representing screen emits. */
 export const OPEN_ACTION = 'open';
@@ -160,24 +162,6 @@ export function keyGlyph(keyCtl, name) {
   svg.setAttribute('viewBox', '0 0 16 16'); svg.setAttribute('class', 'dwb-dev-glyph'); svg.setAttribute('aria-hidden', 'true'); svg.setAttribute('focusable', 'false');
   const p = document.createElementNS(NS, 'path'); p.setAttribute('d', d); svg.append(p);
   keyCtl.control.append(svg);
-}
-
-/**
- * Enable / disable a kit button. A disabled key ignores pointer and keyboard activation (capture guard)
- * and says so to assistive tech.
- * @param {{control:HTMLButtonElement}} keyCtl
- * @param {boolean} disabled
- * @param {string} [why] tooltip explaining why
- */
-export function setKeyDisabled(keyCtl, disabled, why) {
-  const c = keyCtl.control;
-  if (!c.dataset.guard) {
-    c.dataset.guard = '1';
-    for (const type of ['pointerdown', 'click', 'keydown', 'keyup']) c.addEventListener(type, e => { if (c.dataset.disabled === '1') { e.stopImmediatePropagation(); e.preventDefault(); } }, true);
-  }
-  c.dataset.disabled = disabled ? '1' : '0';
-  c.setAttribute('aria-disabled', disabled ? 'true' : 'false');
-  if (why) c.title = why; else c.removeAttribute('title');
 }
 
 /**

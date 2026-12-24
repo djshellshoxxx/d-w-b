@@ -5,6 +5,7 @@
 import { previewRemove } from '../core/rack-state.js';
 import { getKind } from '../core/device-kinds.js';
 import { portOf } from '../core/patch-graph.js';
+import { GESTURE_MS } from '../core/history.js';
 import {
   planRack, earPx, effectiveSide, insertionFor, keyboardMove, stepMove, moveStops, indexCables, describeRemoval, portPhrase, keyedDiff
 } from './model.js';
@@ -17,9 +18,17 @@ const EDITABLE = 'input, textarea, select, [contenteditable=""], [contenteditabl
 const INTERACTIVE = 'button, [role="slider"], input, select, textarea, a, .dwb-jack, .dwb-cable, .dwb-menu, .dwb-screen';
 
 /**
+ * Undo metadata of one knob or fader edit: edits of the same control merge while they belong to one gesture.
+ * @param {string} id device id
+ * @param {string} param
+ * @returns {{coalesce:string, coalesceMs:number}}
+ */
+export const knobEdit = (id, param) => ({ coalesce: `param:${id}:${param}`, coalesceMs: GESTURE_MS });
+
+/**
  * @typedef {object} RackViewOptions
  * @property {() => object} getState latest validated rack state (authoritative)
- * @property {(cmd: object, meta?: {label?: string, coalesce?: string}) => any} dispatch apply a rack command; may return a result or throw
+ * @property {(cmd: object, meta?: {label?: string, coalesce?: string, coalesceMs?: number}) => any} dispatch apply a rack command; may return a result or throw
  * @property {(device: object, ctx: object) => (HTMLElement|null)} renderFront faceplate builder; `ctx = {state, device, descriptor, dispatch, setParam, compact, live}`
  * @property {(device: object, ctx: object) => (HTMLElement|null)} [renderRear] optional rear override (default: auto-generated rearPanel)
  * @property {{plain?: boolean, contrast?: 'normal'|'high', motion?: 'auto'|'reduce'}} [theme]
@@ -400,7 +409,7 @@ export class RackView {
     const descriptor = getKind(device.kind);
     let node = null;
     const compact = this.#plan?.cabinets.find(c => c.slots.some(s => s.deviceId === device.id))?.layout === 'compact';
-    const ctx = { state, device, descriptor, dispatch: (c, m) => this.#run(c, m), setParam: (param, value) => this.#run({ type: 'setParam', id: device.id, param, value }, { coalesce: `param:${device.id}:${param}` }), compact, live: this.#live };
+    const ctx = { state, device, descriptor, dispatch: (c, m) => this.#run(c, m), setParam: (param, value) => this.#run({ type: 'setParam', id: device.id, param, value }, knobEdit(device.id, param)), compact, live: this.#live };
     try {
       if (side === 'front') node = device.collapsed ? this.#collapsedPanel(device, descriptor) : this.#opts.renderFront(device, ctx);
       else node = device.collapsed ? this.#collapsedPanel(device, descriptor) : (this.#opts.renderRear?.(device, ctx) ?? rearPanel(descriptor, device, indexCables(state), { state, number: state.devices.findIndex(d => d.id === device.id) + 1 }));
@@ -600,7 +609,7 @@ export class RackView {
     if (action === 'chassis:expand') { e.stopPropagation(); if (value === 1) this.#run({ type: 'collapse', id, value: false }); return; }
     if (action) { this.#opts.onAction?.(device, action, value); this.el.dispatchEvent(new CustomEvent('dwb-action', { detail: { id, action, value } })); return; }
     if (param === 'power') { this.#run({ type: 'bypass', id, value: value < 0.5 }); return; }
-    if (param && Object.hasOwn(getKind(device.kind)?.params ?? {}, param) && Number.isFinite(value)) this.#run({ type: 'setParam', id, param, value }, { label: `Set ${param}`, coalesce: `param:${id}:${param}` });
+    if (param && Object.hasOwn(getKind(device.kind)?.params ?? {}, param) && Number.isFinite(value)) this.#run({ type: 'setParam', id, param, value }, { label: `Set ${param}`, ...knobEdit(id, param) });
   }
 
   #onClick(e) {

@@ -1,6 +1,9 @@
 // Generic bounded undo/redo over immutable snapshots, with transactions and coalescing.
 // Command-agnostic: the caller injects `apply(state, command) -> {state, transient?}`. MIT licence.
 
+/** Longest pause between two edits of one control that still belong to the same gesture. */
+export const GESTURE_MS = 600;
+
 /**
  * Bounded snapshot history. States must be treated as immutable values.
  */
@@ -50,8 +53,9 @@ export class History {
   /**
    * Apply a command. A throwing command leaves state and history untouched.
    * @param {object} command
-   * @param {{label?:string, coalesce?:string}} [options] `coalesce`: consecutive commands with the same
-   *   key merge into one undo step (knob drags).
+   * @param {{label?:string, coalesce?:string, coalesceMs?:number}} [options] `coalesce`: consecutive commands
+   *   with the same key merge into one undo step (knob drags). `coalesceMs`: merge only when the previous merge
+   *   is more recent than this; without it the key alone decides. Undo and redo always end a merge.
    * @returns {object} the apply result
    */
   apply(command, options = {}) {
@@ -61,15 +65,16 @@ export class History {
     this.#state = result.state;
     if (result.transient) return result;
     if (this.#depth > 0) { this.#txDirty = true; return result; }
-    this.#record(before, result.state, options.label ?? command?.type ?? '', options.coalesce);
+    this.#record(before, result.state, options.label ?? command?.type ?? '', options.coalesce, options.coalesceMs);
     return result;
   }
 
-  #record(before, after, label, key) {
+  #record(before, after, label, key, windowMs = Infinity) {
     const top = this.#undo[this.#undo.length - 1];
     this.#redo.length = 0;
-    if (key !== undefined && top && top.key === key && top.after === before) { top.after = after; return; }
-    this.#undo.push({ before, after, label, key });
+    const at = performance.now();
+    if (key !== undefined && top && top.key === key && top.after === before && at - top.at < windowMs) { top.after = after; top.at = at; return; }
+    this.#undo.push({ before, after, label, key, at });
     if (this.#undo.length > this.#limit) this.#undo.shift();
   }
 
@@ -127,6 +132,8 @@ export class History {
     this.#state = this.#preserve(prev, label === 'undo' ? entry.before : entry.after);
     to.push(entry);
     if (to.length > this.#limit) to.shift();
+    const top = this.#undo[this.#undo.length - 1];
+    if (top) top.key = undefined;
     return { state: this.#state, changes: this.#diff(prev, this.#state), label: entry.label };
   }
 
