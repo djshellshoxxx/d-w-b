@@ -409,14 +409,15 @@ onFlushRequest(window, () => {
 const unsaved = () => dirty && (checkpointTimer !== null || checkpointRun !== null || !inFile());
 // To close a close-up the rack asks with a scripted event, requests a save on yes and asks again. Its first question also
 // counts a mix in a file whose last recovery save failed: without the save, recovery would keep an older one. The second
-// does not, because the file holds the work. The browser's own question saves nothing, so it never counts this.
-function outdated() {
-  const retry = !flushed && dirty && recoveryReady;
+// counts only work in no file, also while a slow save still runs. The browser's own question saves nothing.
+function guarded(byRack) {
+  if (!byRack) return unsaved();
+  const again = flushed;
   flushed = false;
-  return retry;
+  return dirty && (again ? !inFile() : recoveryReady || unsaved());
 }
 window.addEventListener('beforeunload', event => {
-  if (!event.isTrusted && outdated() || unsaved()) { event.preventDefault(); event.returnValue = ''; }
+  if (guarded(!event.isTrusted)) { event.preventDefault(); event.returnValue = ''; }
 });
 window.addEventListener('pagehide', () => { stopPreview(); if (context) { context.close().catch(() => {}); context = null; } });
 render();

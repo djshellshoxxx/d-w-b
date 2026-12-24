@@ -94,12 +94,13 @@ export async function openPage(file, { overrides = {}, expose = [] } = {}) {
     guarded: () => asks(true),
     /**
      * Close the page as the rack does (src/rack/ui/closeup.js): it asks the page with a scripted beforeunload event, lets
-     * it save, and asks again. Returns how many saves it waited for and whether it would then ask the user.
+     * it save, and asks again. Returns how many saves it waited for and whether it would then ask the user. The rack does
+     * not wait for ever: `slow` asks again while the save still runs.
      */
-    async close() {
+    async close({ slow = false } = {}) {
       if (!await asks(false)) return { saves: 0, asks: false };
       const waits = await flush();
-      await Promise.all(waits);
+      if (!slow) await Promise.all(waits);
       return { saves: waits.length, asks: await asks(false) };
     }
   };

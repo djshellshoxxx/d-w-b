@@ -403,11 +403,16 @@ onFlushRequest(window,()=>{
 });
 // Leaving loses only what is in neither local recovery nor a portable file. A save under way counts as unsaved, so that
 // the rack waits for it.
-const unsaved=()=>dirty&&(saving||!inFile())||busy&&!restoring||hasDraft();
+const unfinished=()=>busy&&!restoring||hasDraft();
+const unsaved=()=>dirty&&(saving||!inFile())||unfinished();
 // To close a close-up the rack asks with a scripted event, requests a save on yes and asks again. Its first question also
 // counts an arrangement in a file whose last recovery save failed: without the save, recovery would keep an older one. The
-// second does not, because the file holds the work. The browser's own question saves nothing, so it never counts this.
-function outdated(){const retry=!flushed&&dirty&&knownBaseline;flushed=false;return retry;}
-window.addEventListener('beforeunload',e=>{if(!e.isTrusted&&outdated()||unsaved()){e.preventDefault();e.returnValue='';}});
+// second counts only work in no file, also while a slow save still runs. The browser's own question saves nothing.
+function guarded(byRack){
+  if(!byRack)return unsaved();
+  const again=flushed;flushed=false;
+  return dirty&&(again?!inFile():knownBaseline)||(again?unfinished():unsaved());
+}
+window.addEventListener('beforeunload',e=>{if(guarded(!e.isTrusted)){e.preventDefault();e.returnValue='';}});
 window.addEventListener('pagehide',()=>{cancelDrag();stop();});
 void restore();

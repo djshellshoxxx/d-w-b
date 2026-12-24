@@ -272,6 +272,21 @@ for (const tool of TOOLS) {
     tool.shows(await open(), 2);
   });
 
+  test(`${tool.name}: a close-up whose save is too slow asks only for work that is in no file`, async t => {
+    const storage = useFakeStorage(t);
+    let gate = null, release;
+    const page = await loaded({ ...downloads([]), [tool.Store.name]: class extends tool.Store { async save(...args) { await gate; return super.save(...args); } } });
+    for (const inFile of [true, false]) {
+      storage.failPut = quota();
+      await tool.edit(page, inFile ? 1 : 2);
+      await says(page, /storage is full/);
+      if (inFile) await fire(page.$(tool.file.save), 'click');
+      gate = new Promise(resolve => { release = resolve; });
+      assert.deepEqual(await page.close({ slow: true }), { saves: 1, asks: !inFile });
+      release(); await says(page, tool.saved);
+    }
+  });
+
   test(`${tool.name}: with recovery off for good, work in a file closes without a save or a question`, async t => {
     useFakeStorage(t);
     const page = await loaded(downloads([])), other = await open();
@@ -325,7 +340,7 @@ for (const tool of TOOLS) {
 }
 
 test('arranger: a running import and a typed, not applied trim count as unsaved work', async t => {
-  useFakeStorage(t);
+  const storage = useFakeStorage(t);
   const [, , arranger] = TOOLS, files = [], asked = questions();
   const page = await arranger.open({ ...quick, ...downloads(files), confirm: asked.confirm });
   await until(() => arranger.ready.test(page.text('arr-recovery')), 'the restore');
@@ -340,6 +355,12 @@ test('arranger: a running import and a typed, not applied trim count as unsaved 
   assert.equal(await page.guarded(), true);
   await pick(page, 'arr-open', new File([files[0]], 'Song.daewaeb-arrangement'));
   assert.equal(asked.count, 1); assert.equal(page.$('arr-trim-from-0').value, '100');
+  // Also after the rack has requested a save, which cannot store a value that is not applied.
+  storage.failPut = quota();
+  await arranger.edit(page, 1); await until(() => /storage is full/.test(page.text('arr-recovery')), 'the failed save');
+  await fire(page.$('arr-save'), 'click');
+  page.$('arr-trim-from-0').value = '200';
+  assert.deepEqual(await page.close(), { saves: 1, asks: true });
 });
 
 // The recorder saves whole takes and, while recording, a partial copy after 1 s and then every 5 s.
@@ -564,6 +585,22 @@ test('recorder: a downloaded take needs no question for its own partial copy', a
   assert.equal(await page.guarded(), false, 'the file holds the whole take');
 });
 
+test('recorder: a downloaded partial copy does not answer for a later one', async t => {
+  useFakeStorage(t);
+  let broken = false;
+  const page = await openRecorder({ ...downloads([]), RecorderTake: class extends RecorderTake { finish() { if (broken) throw new Error('Injected finalization failure'); return super.finish(); } } });
+  broken = true;
+  await page.start(); await page.capture(RATE); await page.says('draft-status', 'Active recovery saved: 8000 frames.');
+  page.stop(); await page.says('draft-status', 'Recovered active recording: 8000 frames. Download or explicitly discard');
+  page.$('rec-draft-download').onclick(); page.$('rec-draft-discard').onclick(); await page.says('draft-status', NO_DRAFT);
+  await page.start(); await page.capture(RATE); await page.says('draft-status', 'Active recovery saved: 8000 frames.');
+  const other = await openRecorder();
+  other.$('rec-draft-discard').onclick(); await other.says('draft-status', NO_DRAFT);
+  await page.capture(5 * RATE); await page.says('draft-status', 'Active recovery not updated: Another page changed');
+  page.stop(); await page.says('draft-status', 'Recovered active recording: 8000 frames. Download this partial recording');
+  assert.equal(await page.guarded(), true, 'the second partial copy is only here');
+});
+
 for (const [failure, saved, later] of [
   [quota(), 'The partial copy of this take was not removed: Local media recovery storage is full. The finalized take is saved. The partial copy may show again after a reload.',
     'The partial copy of an earlier take was not removed: Local media recovery storage is full. It may show again after a reload.'],
@@ -658,6 +695,9 @@ for (const partial of ['fails', 'is not due']) {
         assert.equal(page.text('rec-draft-status'), NO_DRAFT);
       }
     }
+    await page.start();
+    assert.equal(page.text('rec-draft-status'), NO_DRAFT, 'the removed copy is not spoken of again');
+    page.stop();
   });
 }
 

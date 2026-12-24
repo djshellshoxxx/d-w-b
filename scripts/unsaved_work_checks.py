@@ -15,7 +15,7 @@ from playwright.sync_api import expect, sync_playwright
 from recovery_retry_checks import MICROPHONE, STORAGE, clip, fill, record, trim
 
 SLOW = 15000
-# The same question that the browser and the rack ask before they remove a page.
+# The question that the rack asks before it removes a page. The browser's own question is covered in tests/recovery-retry.test.js.
 GUARDED = "!window.dispatchEvent(new Event('beforeunload', {cancelable: true}))"
 AT_START = f"document.addEventListener('DOMContentLoaded', () => {{ window.guardedAtStart = {GUARDED}; }})"
 
