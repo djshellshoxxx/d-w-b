@@ -141,6 +141,16 @@ def record(page, seconds):
     page.wait_for_function("seconds => parseFloat(document.querySelector('#rec-progress').textContent.split('· ')[1] || '0') >= seconds", arg=seconds, timeout=30000)
 
 
+def discard_partial(page):
+    """On a slow machine a short take reaches 1 s. The page then keeps its partial copy, and Start locked, until the user
+    decides about it. Returns whether there was one."""
+    page.wait_for_function("() => ['#rec-start', '#rec-draft-discard'].some(id => !document.querySelector(id).disabled)", timeout=15000)
+    partial = page.locator('#rec-draft-discard').is_enabled()
+    if partial:
+        page.locator('#rec-draft-discard').click()
+    return partial
+
+
 def check_recorder_retry(browser, origin):
     context, errors = browser.new_context(), []
     try:
@@ -150,10 +160,7 @@ def check_recorder_retry(browser, origin):
         record(page, .2)
         page.locator('#rec-stop').click()
         expect(page.locator('#rec-recovery')).to_contain_text('The next take will try again.', timeout=15000)
-        # On a slow machine the take reaches 1 s, and the page keeps its partial copy until the user decides about it.
-        page.wait_for_function("() => ['#rec-start', '#rec-draft-discard'].some(id => !document.querySelector(id).disabled)", timeout=15000)
-        if page.locator('#rec-draft-discard').is_enabled():
-            page.locator('#rec-draft-discard').click()
+        discard_partial(page)
         record(page, .4)
         page.locator('#rec-stop').click()
         expect(page.locator('#rec-recovery')).to_contain_text('Local recovery saved.', timeout=15000)

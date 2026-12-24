@@ -12,7 +12,7 @@ from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
-from recovery_retry_checks import MICROPHONE, STORAGE, clip, fill, record, trim
+from recovery_retry_checks import MICROPHONE, STORAGE, clip, discard_partial, fill, record, trim
 
 SLOW = 15000
 # The question that the rack asks before it removes a page. The browser's own question is covered in tests/recovery-retry.test.js.
@@ -235,8 +235,9 @@ def check_recorder_guards(browser, origin):
         with page.expect_download():
             page.locator('#rec-save').click()
         assert not page.evaluate(GUARDED), 'a downloaded take'
+        asked = 2 + discard_partial(page)
         capture('Local recovery saved.')
-        questions.expect(2)
+        questions.expect(asked)
 
         last = take()
         questions.agree = False
@@ -245,7 +246,7 @@ def check_recorder_guards(browser, origin):
         expect(page.locator('#rec-start')).to_be_enabled(timeout=SLOW)
         assert take() == last and not page.evaluate(GUARDED), 'a restored take'
         page.locator('#rec-start').click()
-        questions.expect(3)
+        questions.expect(asked + 1)
         assert take() == last
         assert not errors, errors
         print('Recorder: leaving asks while recording, finalizing or unsaved, not for a saved, downloaded or restored take; a new take asks before it replaces one that was not downloaded: passed', flush=True)
