@@ -1227,6 +1227,13 @@ def check_recorder_preview_interruption(browser, origin):
         context.close()
 
 
+def heard_frames(page):
+    """Wait until the recorder shows sound, and return the frames it shows then. The stream starts with silence while the
+    synthetic input gets going, on a slow machine for longer than the first chunk of frames."""
+    page.wait_for_function("() => document.querySelector('#rec-level').value > 0", timeout=15000)
+    return int(page.locator('#rec-progress').inner_text().split()[0])
+
+
 def check_recorder(browser, origin):
     """Native AudioWorklet graph using synthetic MediaStream input, not physical microphone."""
     context=browser.new_context(accept_downloads=True)
@@ -1260,7 +1267,7 @@ def check_recorder(browser, origin):
         assert page.evaluate('navigator.mediaDevices.getUserMedia===window.fixtureGetUserMedia')
         page.locator('#rec-start').click()
         expect(page.locator('#rec-state')).to_have_text('Recording',timeout=15000)
-        expect(page.locator('#rec-progress')).not_to_have_text('0 frames',timeout=15000)
+        heard_frames(page)
         page.locator('#rec-stop').click()
         expect(page.locator('#rec-state')).to_have_text('Recording stopped.',timeout=10000)
         assert page.evaluate('window.fixtureTracks.every(t=>t.readyState==="ended")')
@@ -1330,7 +1337,7 @@ def check_recorder(browser, origin):
         page.evaluate('window.holdRecording=false')
         page.locator('#rec-start').click()
         expect(page.locator('#rec-state')).to_have_text('Recording',timeout=15000)
-        expect(page.locator('#rec-progress')).not_to_have_text('0 frames',timeout=15000)
+        heard_frames(page)
         # Explicitly exercise a retained partial checkpoint, not a race against
         # the first-second threshold when finalized recovery rejects this writer.
         expect(page.locator('#rec-draft-status')).to_contain_text('Active recovery saved:',timeout=15000)
@@ -1409,8 +1416,7 @@ def check_recorder(browser, origin):
         }""")
         page.locator('#rec-start').click()
         expect(page.locator('#rec-state')).to_have_text('Recording',timeout=15000)
-        expect(page.locator('#rec-progress')).not_to_have_text('0 frames',timeout=15000)
-        minimum=int(page.locator('#rec-progress').inner_text().split()[0])
+        minimum=heard_frames(page)
         page.evaluate('window.captureContext.suspend()')
         expect(page.locator('#rec-state')).to_have_text('Recording interrupted; captured portion retained.',timeout=2500)
         assert page.evaluate('window.fixtureTracks.every(t=>t.readyState==="ended")')
@@ -1424,8 +1430,7 @@ def check_recorder(browser, origin):
         # Repeat with the input track's ended event; stop() itself does not dispatch ended.
         page.locator('#rec-start').click()
         expect(page.locator('#rec-state')).to_have_text('Recording',timeout=15000)
-        expect(page.locator('#rec-progress')).not_to_have_text('0 frames',timeout=15000)
-        minimum=int(page.locator('#rec-progress').inner_text().split()[0])
+        minimum=heard_frames(page)
         page.evaluate("""() => {
             const track=window.fixtureTracks[0];
             track.stop();track.dispatchEvent(new Event('ended'));
@@ -1444,8 +1449,7 @@ def check_recorder(browser, origin):
         # independently of event delivery, without weakening the injected-event case.
         page.locator('#rec-start').click()
         expect(page.locator('#rec-state')).to_have_text('Recording',timeout=15000)
-        expect(page.locator('#rec-progress')).not_to_have_text('0 frames',timeout=15000)
-        minimum=int(page.locator('#rec-progress').inner_text().split()[0])
+        minimum=heard_frames(page)
         page.evaluate('window.fixtureTracks.forEach(t=>t.stop())')
         assert page.evaluate('window.fixtureTracks.every(t=>t.readyState==="ended")')
         expect(page.locator('#rec-state')).to_have_text('Recording interrupted; captured portion retained.',timeout=2500)
@@ -1478,7 +1482,7 @@ def check_recorder(browser, origin):
         denied.evaluate(fixture)
         denied.locator('#rec-start').click()
         expect(denied.locator('#rec-state')).to_have_text('Recording',timeout=15000)
-        expect(denied.locator('#rec-progress')).not_to_have_text('0 frames',timeout=15000)
+        heard_frames(denied)
         # Finalized storage denial does not deny the separate active draft store.
         # Require the draft to exist instead of depending on a sub-second capture.
         expect(denied.locator('#rec-draft-status')).to_contain_text('Active recovery saved:',timeout=15000)
