@@ -73,7 +73,7 @@ jobs:
           pactl set-default-sink daewaeb_ci
           pactl list short sinks
           echo 'PULSE_SINK=daewaeb_ci' >> "$GITHUB_ENV"
-      - run: python scripts/browser-smoke.py ${{ matrix.browser }}
+      - run: python scripts/browser-smoke.py ${{ matrix.browser }} --jobs 3
   pages-package:
     name: Pages package and project-path smoke
     needs: [node, browser]
