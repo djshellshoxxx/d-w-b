@@ -29,7 +29,11 @@ pieces (BroadcastChannel, AudioContext, clocks) are injected, so the tests use f
   read-only viewers: the owner badge says so, a standing tray warning says so, rack and project edits are refused with
   a message (`READ_ONLY_MESSAGE`), and the chassis snaps back to the shown rack (`freshState`). Selecting a unit,
   switching front/rear and the cable view are transient and stay allowed. **Claim control** (Studio dialog or the tray
-  action) takes over when the owner is gone; the new owner reloads the rack from the store.
+  action) takes over when the owner is gone; the new owner reads the stored rack before it may write. When that is the
+  rack it shows already, it keeps its view, selection and undo history.
+- Until the page knows who owns the session it holds no lock, but takes rack edits: they stay in the page (`dirty`) and are
+  saved once it has the rack. When another page owns or changed the rack meanwhile, the stored rack is shown instead
+  and a warning says that they were not kept. Project controls, import and reset have to wait and say so.
 - A viewer never creates an `AudioContext`, a runtime, or a store writer.
 - The owner creates the context only inside a user gesture (capture-phase `pointerdown`/`keydown`/`touchend`, or after
   Claim when the browser already reports user activation). `context.resume()` is called synchronously before the first

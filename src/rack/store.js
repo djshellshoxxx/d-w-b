@@ -943,6 +943,7 @@ export class RackStore extends EventTarget {
    */
   async importFile(file, { save = true } = {}) {
     const { rack, migrated } = await readRackFile(file);
+    if (save) await this.flush(); // the backup is a copy of what is stored
     const commit = save ? await this.save(rack, { immediate: true, backup: 'pre-import' }) : null;
     return { rack, migrated, commit };
   }
@@ -965,7 +966,8 @@ export class RackStore extends EventTarget {
   async close({ flush = true } = {}) {
     if (this.#closed) return;
     let failure = null;
-    if (flush && this.#pending && this.#writer) { try { await this.flush(); } catch (error) { failure = error; } }
+    // Also a write that is under way has to end before another page may read the rack.
+    if (flush && (this.#pending || this.#running) && this.#writer) { try { await this.flush(); } catch (error) { failure = error; } }
     this.#closed = true;
     this.#dropPending(new RackStoreError('The rack store is closed.', 'closed'));
     this.releaseWriter();

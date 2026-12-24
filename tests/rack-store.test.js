@@ -719,6 +719,16 @@ test('importFile saves with a pre-import backup and a failed import changes noth
   assert.deepEqual(backend.snapshot(), afterGood);
 });
 
+test('importFile saves the edit that is still waiting first, so the backup holds it', async () => {
+  const { store } = await ready();
+  await store.save(variant(createDefaultRack(), 12), { immediate: true });
+  const edited = variant(createDefaultRack(), 14);
+  store.save(edited);
+  const bytes = new TextEncoder().encode(encodeRackFile(variant(createDefaultRack(), 13)));
+  const { commit } = await store.importFile({ size: bytes.byteLength, arrayBuffer: async () => bytes.buffer.slice(0) });
+  assert.equal((await store.readBackup(commit.backups[0].slot)).text, serializeRack(edited));
+});
+
 test('downloadRackFile drives an anchor through the injected DOM seam', () => {
   const log = [];
   const link = { hidden: false, remove: () => log.push('remove'), click: () => log.push('click') };
@@ -856,6 +866,40 @@ test('a lock granted just as it is given up is freed, not claimed', async () => 
   await tick();
   assert.equal(store.writer, false);
   assert.equal(locks.held.size, 0);
+});
+
+test('close waits for a write that is under way before it frees the lock', async () => {
+  const locks = fakeLocks(), backend = new MemoryBackend(), run = backend.run.bind(backend);
+  const store = new RackStore({ backend, locks, timers: manualTimers() });
+  await store.acquireWriter();
+  await store.load();
+  let write;
+  backend.run = async (mode, work) => { await new Promise(resolve => { write = resolve; }); return run(mode, work); };
+  store.save(variant(createDefaultRack(), 5), { immediate: true });
+  await tick();
+  assert.equal(store.dirty, false, 'nothing is waiting any more');
+  const closing = store.close();
+  await tick();
+  assert.equal(locks.held.size, 1);
+  write();
+  await closing;
+  await tick();
+  assert.equal(locks.held.size, 0);
+  assert.equal(primary(backend).revision, 1);
+});
+
+test('a lock given up between its grant and the answer to it is freed, not claimed', async () => {
+  const locks = fakeLocks(); // grants at once: the store holds the lock before acquireWriter has reported it
+  const store = new RackStore({ backend: new MemoryBackend(), locks, timers: manualTimers() });
+  const asking = store.acquireWriter();
+  assert.equal(locks.held.size, 1);
+  store.releaseWriter();
+  assert.equal(await asking, false);
+  await tick();
+  assert.equal(store.writer, false);
+  assert.equal(locks.held.size, 0);
+  assert.equal(await store.acquireWriter(), true);
+  await store.close();
 });
 
 // ---------------------------------------------------------------- IndexedDB backend over the fake

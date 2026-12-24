@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { RackStore, MemoryBackend, encodeRackFile } from '../src/rack/store.js';
 import { createDefaultRack, applyCommand, serializeRack } from '../src/rack/core/rack-state.js';
-import { RackModel, chooseDomain, focusDomain, READ_ONLY_MESSAGE } from '../src/rack/app/rack-model.js';
+import { RackModel, chooseDomain, focusDomain, READ_ONLY_MESSAGE, STARTING_MESSAGE, RACK_HELD_MESSAGE } from '../src/rack/app/rack-model.js';
 import { queueLocks } from './rack-store-fake.js';
 
 const makeStore = (backend = new MemoryBackend(), options = {}) => new RackStore({ session: 'qa', backend, locks: null, debounceMs: 0, ...options });
@@ -62,7 +62,7 @@ test('a read-only page refuses edits with a clear message but still allows view 
   assert.throws(() => model.apply({ type: 'bypass', id: eq(model.state).id }), error => error.code === 'read-only' && error.message === READ_ONLY_MESSAGE);
   assert.doesNotThrow(() => model.apply({ type: 'setView', view: 'rear' }));
   await assert.rejects(model.importFile(fileOf('x')), error => error.code === 'read-only');
-  assert.throws(() => model.resetToDefault(), error => error.code === 'read-only');
+  await assert.rejects(async () => model.resetToDefault(), error => error.code === 'read-only');
   assert.equal(model.canUndo, false);
   await model.close();
 });
@@ -102,7 +102,7 @@ test('import replaces the rack in one undo step and keeps a pre-import backup; h
   assert.ok((await store.listBackups()).some(b => b.reason === 'pre-import'), 'the replaced rack is kept');
   model.undo();
   assert.equal(model.state.devices.some(d => d.kind === 'contour-eq'), true);
-  model.resetToDefault();
+  await model.resetToDefault();
   assert.equal(model.state.devices.length, createDefaultRack().devices.length);
   assert.ok(model.exportText().startsWith('DAEWAEB-RACK') || model.exportText().length > 20);
   await model.close();
@@ -180,9 +180,10 @@ test('taking over waits for the holder and loads its last edits before this page
   await first.close(); await second.close();
 });
 
-test('the lock is held but edits are refused until the stored rack has been read', async () => {
+test('after a claim the lock is held but edits are refused until the stored rack has been read', async () => {
   const { backend, first } = await pair();
   await first.load({ write: false });
+  await first.release(); // a viewer: it no longer counts as starting
   const run = backend.run.bind(backend);
   let open;
   const gate = new Promise(resolve => { open = resolve; });
@@ -191,7 +192,7 @@ test('the lock is held but edits are refused until the stored rack has been read
   await tick();
   assert.equal(first.store.writer, true);
   assert.equal(first.writable, false);
-  assert.throws(() => first.apply({ type: 'bypass', id: eq(first.state).id }), error => error.code === 'read-only');
+  assert.throws(() => first.apply({ type: 'bypass', id: eq(first.state).id }), error => error.code === 'read-only' && error.message === STARTING_MESSAGE);
   open();
   await taking;
   assert.equal(first.writable, true);
@@ -259,3 +260,332 @@ test('release or close while waiting ends the wait', async () => {
     assert.equal(locks.held.size, 0, leave);
   }
 });
+
+/** Hold every read of the backend after it was made. `open(n)` lets the n-th one finish. */
+function gateReads(backend) {
+  const run = backend.run.bind(backend), gates = [];
+  backend.run = async (mode, work) => {
+    const value = await run(mode, work);
+    if (mode === 'readonly') await new Promise(resolve => gates.push(resolve));
+    return value;
+  };
+  return { gates, open: async at => { gates[at](); await tick(); }, off: () => { backend.run = run; } };
+}
+
+const storedRack = backend => JSON.parse(backend.snapshot().get('rack:qa').latest.json);
+const storedEq = backend => storedRack(backend).devices.find(d => d.kind === 'contour-eq');
+const discarded = model => { const seen = []; model.addEventListener('discarded', event => seen.push(event.detail)); return seen; };
+
+test('what the user does while the page starts is kept when it gets the rack: edits, undo, view, selection and a flipped unit', async () => {
+  const { backend, first } = await pair();
+  await first.load({ write: false });
+  const lost = discarded(first);
+  const { id } = eq(first.state);
+  first.apply({ type: 'bypass', id, value: true });
+  first.apply({ type: 'setView', view: 'rear' });
+  first.apply({ type: 'flip', id, side: 'front' });
+  first.apply({ type: 'select', ids: [id] });
+  assert.equal(first.writable, false, 'nothing may be written before the lock is held');
+  assert.equal(first.dirty, true, 'leaving now would lose the edit');
+  assert.equal(first.canUndo, true);
+  assert.equal(backend.snapshot().size, 0);
+  const shown = first.state;
+  const reads = gateReads(backend);
+  const taking = first.takeOver();
+  await tick();
+  first.apply({ type: 'bypass', id: 'comp', value: true }); // the read is still running
+  reads.off();
+  await reads.open(0);
+  await taking;
+  assert.equal(first.writable, true);
+  assert.equal(first.undoDepth, 2);
+  assert.deepEqual([first.state.view, first.state.selection, eq(first.state).side], ['rear', [id], 'front']);
+  assert.notEqual(first.state, shown);
+  await first.flush();
+  assert.equal(first.dirty, false);
+  assert.equal(storedEq(backend).bypassed, true);
+  assert.equal(storedRack(backend).devices.find(d => d.id === 'comp').bypassed, true);
+  assert.deepEqual(lost, []);
+  await first.close();
+});
+
+test('a flip while the page starts survives the takeover and saves nothing', async () => {
+  const { backend, first } = await pair();
+  await first.load({ write: false });
+  first.apply({ type: 'setView', view: 'rear' });
+  await first.takeOver();
+  assert.equal(first.state.view, 'rear');
+  assert.equal(first.dirty, false);
+  assert.equal(backend.snapshot().size, 0);
+  await first.close();
+});
+
+test('edits made while starting never go over a rack that another page saved meanwhile, and that is said', async () => {
+  const { backend, first, second } = await pair();
+  await first.load();
+  await second.load({ write: false });
+  const lost = discarded(second);
+  second.apply({ type: 'bypass', id: 'comp', value: true });
+  first.apply({ type: 'bypass', id: eq(first.state).id, value: true });
+  await first.release();
+  await second.takeOver();
+  assert.equal(bypassed(second), true, 'the newer rack is shown');
+  assert.equal(second.state.devices.find(d => d.id === 'comp').bypassed ?? false, false);
+  assert.equal(second.undoDepth, 0);
+  assert.equal(second.dirty, false);
+  assert.equal(lost.length, 1);
+  assert.match(lost[0], /not kept/);
+  assert.equal(storedEq(backend).bypassed, true);
+  await first.close(); await second.close();
+});
+
+test('a page that starts as a viewer takes back what was edited meanwhile, says so, and then refuses edits', async () => {
+  const { backend, first, second } = await pair();
+  await first.load();
+  await second.load({ write: false });
+  const lost = discarded(second);
+  const { id } = eq(second.state);
+  second.apply({ type: 'bypass', id, value: true });
+  await second.release();
+  assert.equal(bypassed(second), false);
+  assert.equal(second.dirty, false);
+  assert.equal(lost.length, 1);
+  assert.match(lost[0], /not kept/);
+  assert.throws(() => second.apply({ type: 'bypass', id }), error => error.code === 'read-only' && error.message === READ_ONLY_MESSAGE);
+  await second.release();
+  assert.equal(lost.length, 1);
+  assert.equal(backend.snapshot().size, 0);
+  await first.close(); await second.close();
+});
+
+test('an edit made while starting and undone again leaves nothing to save or to report', async () => {
+  const { first } = await pair();
+  await first.load({ write: false });
+  const lost = discarded(first);
+  first.apply({ type: 'bypass', id: eq(first.state).id, value: true });
+  assert.equal(first.dirty, true);
+  first.undo();
+  assert.equal(first.dirty, false);
+  first.redo();
+  assert.equal(first.dirty, true);
+  first.undo();
+  await first.release();
+  assert.deepEqual(lost, []);
+  await first.close();
+});
+
+test('import and reset wait until the page has the rack, and say that it is still starting', async () => {
+  const { first } = await pair();
+  await first.load({ write: false });
+  await assert.rejects(first.importFile(fileOf(encodeRackFile(createDefaultRack()))), error => error.code === 'read-only' && error.message === STARTING_MESSAGE);
+  await assert.rejects(async () => first.resetToDefault(), error => error.message === STARTING_MESSAGE);
+  await first.close();
+});
+
+test('an owner that waits for the lock is told which page to close, not to claim control', async () => {
+  const { first, second } = await pair();
+  await first.load();
+  await second.load({ write: false });
+  const taking = second.takeOver();
+  await tick();
+  assert.throws(() => second.apply({ type: 'bypass', id: 'comp' }), error => error.code === 'read-only' && error.message === RACK_HELD_MESSAGE);
+  assert.doesNotMatch(RACK_HELD_MESSAGE, /claim control/i);
+  await second.release();
+  const again = second.takeOver();
+  assert.equal(await taking, null);
+  await tick();
+  assert.throws(() => second.apply({ type: 'bypass', id: 'comp' }), error => error.message === RACK_HELD_MESSAGE, 'the second wait is still running');
+  await first.close();
+  await again;
+  second.apply({ type: 'bypass', id: 'comp' });
+  await second.close();
+});
+
+test('losing the rack and taking it back unchanged keeps the undo history and the view', async () => {
+  const { first } = await pair();
+  await first.load();
+  first.apply({ type: 'bypass', id: eq(first.state).id, value: true });
+  await first.release();
+  first.apply({ type: 'setView', view: 'rear' });
+  assert.equal(first.canUndo, false);
+  await first.takeOver();
+  assert.equal(first.undoDepth, 1);
+  assert.equal(first.state.view, 'rear');
+  first.undo();
+  assert.equal(bypassed(first), false);
+  await first.close();
+});
+
+test('a takeover that was superseded while it read the rack changes nothing when its read ends', async () => {
+  const { backend, first } = await pair();
+  await first.load({ write: false });
+  await first.release();
+  const reads = gateReads(backend);
+  const before = first.takeOver();
+  await tick();
+  await first.release();
+  const after = first.takeOver();
+  await tick();
+  assert.equal(reads.gates.length, 2);
+  await reads.open(0);
+  assert.equal(await before, null);
+  assert.equal(first.writable, false, 'the second read is still running');
+  await reads.open(1);
+  assert.ok(await after);
+  reads.off();
+  first.apply({ type: 'bypass', id: eq(first.state).id, value: true });
+  await first.flush();
+  assert.equal(storedEq(backend).bypassed, true);
+  await first.close();
+});
+
+test('a takeover right after a release that has not let go yet still reads the rack first', async () => {
+  const { backend, first } = await pair();
+  await first.load({ write: false });
+  await first.release();
+  const reads = gateReads(backend);
+  const before = first.takeOver();
+  await tick();
+  const releasing = first.release(); // the lock is held, the rack on screen has not been checked
+  const after = first.takeOver();
+  assert.equal(first.writable, false);
+  await releasing;
+  await tick();
+  await reads.open(0);
+  assert.equal(await before, null);
+  assert.equal(first.writable, false);
+  await reads.open(1);
+  assert.ok(await after);
+  assert.equal(first.writable, true);
+  reads.off();
+  await first.close();
+});
+
+test('a takeover given up before it read the rack does not read it', async () => {
+  const backend = new MemoryBackend();
+  const model = new RackModel({ store: makeStore(backend) }); // without Web Locks the lock is there at once
+  await model.load({ write: false });
+  await model.release();
+  const reads = gateReads(backend);
+  const taking = model.takeOver();
+  await model.release();
+  assert.equal(await taking, null);
+  await tick();
+  assert.equal(reads.gates.length, 0);
+  assert.equal(model.writable, false);
+  await model.close();
+});
+
+test('two calls to take over share one', async () => {
+  const { backend, first } = await pair();
+  await first.load({ write: false });
+  await first.release();
+  const reads = gateReads(backend);
+  const one = first.takeOver(), two = first.takeOver();
+  await tick();
+  assert.equal(first.takeOver(), one);
+  assert.equal(two, one);
+  assert.equal(first.writable, false);
+  assert.equal(reads.gates.length, 1);
+  await reads.open(0);
+  assert.ok(await one);
+  assert.equal(first.writable, true);
+  reads.off();
+  await first.close();
+});
+
+test('a release that finds a newer saved rack lets go of the lock and keeps this rack on screen until the next takeover', async () => {
+  const { backend, locks, first } = await pair();
+  await first.load();
+  await first.flush();
+  first.apply({ type: 'bypass', id: eq(first.state).id, value: true });
+  const other = new RackStore({ session: 'qa', backend, locks: null });
+  await other.acquireWriter();
+  await other.load();
+  await other.save(applyCommand(createDefaultRack(), { type: 'bypass', id: 'comp', value: true }).state, { immediate: true });
+  await assert.rejects(first.release(), error => error.code === 'conflict');
+  await tick();
+  assert.equal(locks.held.size, 0);
+  assert.equal(bypassed(first), true, 'the unsaved rack can still be exported');
+  assert.equal(first.dirty, true);
+  const lost = discarded(first);
+  await first.takeOver();
+  assert.equal(bypassed(first), false);
+  assert.equal(first.state.devices.find(d => d.id === 'comp').bypassed, true);
+  assert.equal(lost.length, 1);
+  await first.close(); await other.close();
+});
+
+test('an import that loses the rack while its file is read changes nothing and does not succeed', async () => {
+  const { backend, first } = await pair();
+  await first.load();
+  const text = encodeRackFile(applyCommand(createDefaultRack(), { type: 'removeDevice', id: eq(first.state).id }).state);
+  let read;
+  const importing = first.importFile({ size: text.length, arrayBuffer: () => new Promise(resolve => { read = () => resolve(new TextEncoder().encode(text).buffer); }) });
+  await first.release();
+  read();
+  await assert.rejects(importing, error => error.code === 'read-only');
+  assert.ok(eq(first.state));
+  assert.equal(backend.snapshot().size, 0);
+  await first.close();
+});
+
+for (const [name, replace] of [
+  ['reset', model => model.resetToDefault()],
+  ['import', model => model.importFile(fileOf(encodeRackFile(createDefaultRack())))]
+]) {
+  test(`${name} saves the edit that is still waiting first, so the backup holds the rack that was on screen`, async () => {
+    const { first } = await pair();
+    await first.load();
+    first.apply({ type: 'removeDevice', id: eq(first.state).id });
+    const shown = serializeRack(first.state);
+    const result = await replace(first);
+    assert.equal(result.saved, true);
+    assert.equal(result.backup, true);
+    const [backup] = await first.store.listBackups();
+    assert.equal(backup.reason, 'pre-import');
+    assert.equal((await first.store.readBackup(backup.slot)).text, shown);
+    assert.ok(eq(first.state));
+    await first.close();
+  });
+
+  test(`${name} leaves the rack alone when the waiting edit cannot be saved`, async () => {
+    const { backend, first } = await pair();
+    await first.load();
+    first.apply({ type: 'removeDevice', id: eq(first.state).id });
+    const depth = first.undoDepth;
+    backend.failWrites(new DOMException('full', 'QuotaExceededError'));
+    await assert.rejects(async () => replace(first), error => error.code === 'quota-exceeded' && /was not replaced/.test(error.message));
+    assert.equal(eq(first.state), undefined);
+    assert.equal(first.undoDepth, depth);
+    assert.equal(first.dirty, true, 'the edit is still waiting');
+    await first.close();
+  });
+
+  test(`${name} changes nothing when the rack is handed over while the waiting edit is saved`, async () => {
+    const { backend, first } = await pair();
+    await first.load();
+    first.apply({ type: 'removeDevice', id: eq(first.state).id });
+    const depth = first.undoDepth;
+    const replacing = replace(first);
+    await first.release();
+    await assert.rejects(replacing, error => error.code === 'read-only');
+    assert.equal(first.undoDepth, depth);
+    assert.equal(eq(first.state), undefined);
+    assert.equal(storedEq(backend), undefined);
+    await first.close();
+  });
+
+  test(`${name} says when the new rack could not be saved`, async () => {
+    const { backend, first } = await pair();
+    await first.load();
+    first.apply({ type: 'removeDevice', id: eq(first.state).id });
+    await first.flush();
+    backend.failWrites(new DOMException('full', 'QuotaExceededError'));
+    const result = await replace(first);
+    assert.deepEqual([result.saved, result.backup], [false, false]);
+    await first.flush();
+    assert.equal((await first.store.listBackups()).length, 1, 'the backup is made with the later save');
+    await first.close();
+  });
+}

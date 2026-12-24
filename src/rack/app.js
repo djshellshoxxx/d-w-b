@@ -13,7 +13,7 @@ import { RackView } from './ui/chassis.js';
 import { CloseupManager } from './ui/closeup.js';
 import { h } from './ui/kit.js';
 import { renderFront, preloadFronts } from './devices/index.js';
-import { RackModel, chooseDomain, focusDomain } from './app/rack-model.js';
+import { RackModel, chooseDomain, focusDomain, RACK_HELD_MESSAGE } from './app/rack-model.js';
 import { SessionHost } from './app/session-host.js';
 import { AudioHost } from './app/audio-host.js';
 import { TrayModel, StatusTray } from './app/status-tray.js';
@@ -228,11 +228,12 @@ export async function bootRack(options = {}) {
   function dispatch(command, meta = {}) {
     if (!view && !model.state) throw new Error('The rack is not ready yet.');
     const transient = isTransientCommand(command);
-    const route = routeCommand(command, model.state, owner() ? session.project : null);
+    // While starting, the values shown for the project are not the project's yet, so changes to those controls have to wait.
+    const route = routeCommand(command, model.state, owner() || model.starting ? session.project : null);
     try {
       if (route.project.length) {
         if (!owner()) {
-          const error = new Error('This page is read-only: another Bridge page owns this session. Claim control to edit.');
+          const error = new Error(session.ready ? 'This page is read-only: another Bridge page owns this session. Claim control to edit.' : 'The session is still starting, so this control cannot be changed yet. Try again in a moment.');
           error.code = 'read-only';
           throw error;
         }
@@ -340,6 +341,12 @@ export async function bootRack(options = {}) {
     popOutRequested: () => popOutKey
   });
 
+  /** Report an import or reset, and the backup only when there is one. */
+  function replaced(done, { saved, backup }) {
+    if (saved) post(backup ? `${done} The previous rack was kept as a backup.` : done, 'info');
+    else post(`${done} It is not saved yet and there is no backup of the previous rack. Undo brings that rack back.`, 'warning');
+  }
+
   const rackTools = {
     writable: rackWritable,
     // Plugins keep their settings to themselves until asked: bring the rack up to date before it is written out or replaced.
@@ -351,14 +358,13 @@ export async function bootRack(options = {}) {
     },
     importFile: async file => {
       await plugins?.persistAll({ includeOpen: true });
-      const { migrated } = await model.importFile(file);
-      post(migrated ? 'Rack imported and migrated. The previous rack was kept as a backup.' : 'Rack imported. The previous rack was kept as a backup.', 'info');
+      const result = await model.importFile(file);
+      replaced(result.migrated ? 'Rack imported and migrated.' : 'Rack imported.', result);
     },
     reset: async () => {
       if (!win.confirm('Reset the rack to the default layout? The current rack is kept as a backup and Undo brings it back.')) return;
       await plugins?.persistAll({ includeOpen: true });
-      model.resetToDefault();
-      post('Rack reset to the default layout.', 'info');
+      replaced('Rack reset to the default layout.', await model.resetToDefault());
     },
     backups: () => store.listBackups(),
     downloadBackup: async slot => {
@@ -366,7 +372,7 @@ export async function bootRack(options = {}) {
       if (!backup) throw new Error('That backup is no longer available.');
       downloadText(doc, rackBackupDownload(slot, backup.text));
     },
-    status: () => `${store.status.state}${rackWritable() ? '' : ' (read-only)'}`,
+    status: () => (model.starting ? 'starting' : `${store.status.state}${rackWritable() ? '' : ' (read-only)'}`),
     syncStats: () => ({ running: Boolean(sync?.running), ...(sync?.stats ?? { peers: 0, commands: 0 }) })
   };
 
@@ -379,6 +385,7 @@ export async function bootRack(options = {}) {
   async function afterOwnership() {
     if (!owner()) { handRackBack(); return; }
     if (!rackWritable()) await takeRack();
+    if (owner() && rackWritable()) for (const code of ['read-only-edit', 'rack-release']) tray.clear(code); // no longer true
     if (win.navigator?.userActivation?.hasBeenActive) gesture();
     paint({ poll: true });
   }
@@ -389,7 +396,7 @@ export async function bootRack(options = {}) {
     releasing = false; // taking over supersedes a handover that is still saving
     const notice = win.setTimeout(() => {
       slowTake = true;
-      post('Another page of this session still holds the rack. Close it to edit the rack here.', 'warning', 'rack-wait');
+      post(RACK_HELD_MESSAGE, 'warning', 'rack-wait');
       schedulePaint();
     }, RACK_WAIT_NOTICE_MS);
     const attempt = taking = model.takeOver()
@@ -403,16 +410,25 @@ export async function bootRack(options = {}) {
     return attempt;
   }
 
-  /** A page that does not own the session must not keep the rack lock: the owner is waiting for it. */
+  /**
+   * A page that does not own the session must not keep the rack lock: the owner is waiting for it. A page that has just
+   * started as a viewer never had it, and only stops taking edits.
+   */
   function handRackBack() {
-    if (!locks || !session.ready || destroyed || releasing || !(store.writer || taking)) return;
+    if (!locks || !session.ready || destroyed || releasing || !(store.writer || taking || model.starting)) return;
     releasing = true;
     taking = null;
     // The last thing each plugin reported goes into the rack while this page can still write it.
     handingBack = true;
     try { plugins?.persistNow(); } finally { handingBack = false; }
     model.release()
-      .catch(error => {
+      .then(() => { tray.clear('rack-release'); }, error => {
+        if (owner()) return; // taken back meanwhile: nothing is being handed over
+        if (error?.code === 'conflict') {
+          tray.clear('rack-release');
+          post('Another page saved a newer rack, so the last rack changes of this page are not saved. Export the rack file here to keep them; Claim control replaces them with the newer rack.', 'error', 'rack-release');
+          return;
+        }
         post(`${error?.message ?? 'The rack could not be saved.'} The rack has not been handed over.`, 'error', 'rack-release');
         win.clearTimeout(retryTimer);
         retryTimer = win.setTimeout(() => { if (!owner()) handRackBack(); }, RACK_RETRY_MS);
@@ -427,7 +443,8 @@ export async function bootRack(options = {}) {
     try {
       const host = await import('./devices/plugin-controller.js');
       plugins = new host.PluginController({
-        runtime: null, getState: () => model.state, dispatch: (command, meta) => dispatch(command, meta),
+        // While the rack is handed back nothing may paint: that ends the audio, and with it what the next plugin still holds.
+        runtime: null, getState: () => model.state, dispatch: (command, meta) => (handingBack ? model.apply(command, meta) : dispatch(command, meta)),
         services: { confirm: async message => win.confirm(String(message)), canStore: () => (owner() || handingBack) && rackWritable(), applyRack: () => paint(), onStored: () => { model.flush().catch(() => {}); } }
       });
       plugins.on?.('status', () => schedulePaint({ poll: true }));
@@ -456,6 +473,7 @@ export async function bootRack(options = {}) {
     paint({ poll: true });
     studio.render();
     await session.start();
+    tray.clear('read-only-edit'); // until here it said that the session is still starting
     await afterOwnership();
     paint({ poll: true });
   })();
@@ -463,7 +481,9 @@ export async function bootRack(options = {}) {
   // ------------------------------------------------------------------ wiring
   model.addEventListener('change', () => schedulePaint());
   model.addEventListener('save-error', event => post(event.detail?.message ?? 'The rack could not be saved.', 'error', 'save-failed'));
-  session.addEventListener('change', () => { audio.checkOwnership(); schedulePaint({ poll: true }); afterOwnership().catch(() => {}); });
+  model.addEventListener('discarded', event => post(event.detail, 'warning', 'rack-discarded'));
+  // The rack first: a page that lost the session stores what its plugins hold, and ending the audio drops that.
+  session.addEventListener('change', () => { afterOwnership().catch(() => {}); audio.checkOwnership(); schedulePaint({ poll: true }); });
   session.addEventListener('peers', () => schedulePaint({ poll: true }));
   session.addEventListener('midi', () => studio?.render());
   session.addEventListener('busy', () => schedulePaint());
