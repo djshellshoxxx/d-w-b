@@ -19,7 +19,17 @@ holds every correction found since; there is no other open correction branch.
 - The live Rack mix has the balance of the WAV export (Keys and Drums are about
   3 dB quieter live than before; exports are unchanged), one Mixer plays the
   project, and the metronome is audible.
-- Plugin settings are kept without pressing Store.
+- Plugin settings are kept without pressing Store. A plugin's held notes end on
+  Stop, Panic, bypass and a pulled cable, each MIDI jack plays its own part, and
+  notes start on their sample while the page is not blocked for longer than
+  about 40 ms.
+- Session and Rack control stay together in one tab, Rack backups import, and a
+  Rack that storage cannot deliver stays on screen as unsaved work.
+- The tools ask before a file or a new take replaces work that no file holds.
+- A Rack at rest writes nothing to the page.
+- Project edits no longer decode, copy or store an attached mix again. When the
+  browser loses a stored mix, the intact project is offered without it and
+  nothing is written over.
 
 Evidence and limits are in [qualification evidence](INTEGRATION_QUALIFICATION.md).
 

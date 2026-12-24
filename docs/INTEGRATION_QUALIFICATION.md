@@ -90,3 +90,30 @@ Firefox and WebKit evidence comes only from there. Physical audio hardware was
 not tested. #79 stays draft until #82 is merged into it and the mandatory gates
 are green on that head. Expansion of SDK, interchange and overdub scope and
 discretionary stress and fuzz work remain deferred.
+
+## Other corrections in draft #82
+
+The corrections came with regression checks. All 51 browser checks run for
+Chromium, Firefox and WebKit in the hosted workflow; the result for the current
+head is on [#82](https://github.com/djshellshoxxx/d-w-b/pull/82/checks).
+
+| Check | Observed result | Scope |
+| --- | --- | --- |
+| Full Node suite | 1,359 passed, zero failures | Node 22 |
+| Browser smoke | 51 of 51 passed | Local Chromium 159, not the CI-pinned build |
+| Pages package at `/d-w-b/` | Passed | Local Chromium 159 |
+| [Hosted run 51604592205](https://github.com/djshellshoxxx/d-w-b/actions/runs/51604592205) on `4fe073e` | Node, Chromium 49 of 49, Firefox 49 of 49, WebKit 47 of 49 | CI-pinned builds; predates the two attached-mix checks |
+| Files of a stored mix removed or cut on disk | Projects offered without the mix, the other generation intact, nothing written over | Chromium 159 |
+
+The two WebKit failures have one cause outside this code. WebKit 26.0 on Linux
+stands still after a dialog for as long as the audio of the page had been
+running ([WebKit bug 302391](https://bugs.webkit.org/show_bug.cgi?id=302391),
+fixed upstream in February 2026). The same delay put into Chromium fails both
+checks at the same lines. The checks now ask each question on a page whose audio
+has just started; no assertion was removed.
+
+Limits: a mix that the browser loses while a page is open is noticed at the next
+read, not by each save. The project of a closed session that lost its mix can be
+downloaded and opened in another session, not reopened in place. Plugin notes can be late when
+the page is blocked for longer than about 40 ms. Physical audio and touch
+hardware were not tested.
