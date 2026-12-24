@@ -77,6 +77,7 @@ export async function openPage(file, { overrides = {}, expose = [] } = {}) {
     document, window, navigator: {}, confirm: () => true, ResizeObserver: class { observe() {} },
     requestAnimationFrame: () => 0, getComputedStyle: () => ({ getPropertyValue: () => '' }), ...imported, ...overrides
   };
+  window.confirm = globals.confirm;
   const run = new Function(...Object.keys(globals), `'use strict';${source}\nreturn {${expose.join(',')}};`);
   const api = run(...Object.values(globals));
   return {

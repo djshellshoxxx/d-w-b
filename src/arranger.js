@@ -10,9 +10,13 @@ import { timelineViewport, pcmRangePeaks, dragStartFrame } from './core/arrangem
 const history=new ArrangementHistory();
 
 const $=id=>document.getElementById(id);
-let mix={name:'Arrangement',masterGain:1,tracks:[]},starts=[],busy=true,dirty=false;
+let mix={name:'Arrangement',masterGain:1,tracks:[]},starts=[],busy=true,restoring=true,dirty=false;
 const recovery=new ArrangementRecoveryStore();
 let recoveryToken=null,knownBaseline=false,saving=null,revision=0;
+// The revision last written to or opened from a portable file; null when this page knows of none. Undo and redo count as
+// changes too: opening another file drops what redo still holds.
+let fileRevision=null;
+const inFile=()=>fileRevision===revision;
 let context=null,source=null,generation=0;
 let drag=null,currentView=null;
 function feedback(message){$('arr-feedback').textContent=message;}
@@ -76,7 +80,7 @@ async function restore(){
       recoveryStatus(result.recoveredPrevious?'Recovered previous valid arrangement; latest snapshot was invalid.':'Recovered local arrangement.');
     }else recoveryStatus('No local arrangement saved yet.');
   }catch(error){recoveryStatus('Local recovery unavailable: '+error.message+' Open or save portable backups manually.');}
-  finally{busy=false;render();}
+  finally{busy=restoring=false;render();}
 }
 // Visual only: the bar-ruler labels and the vertical graticule behind every lane follow the visible window.
 // Nothing here touches the arrangement, history or audio; it only reads the viewport that geometry() already computed.
@@ -312,13 +316,14 @@ function render(){
 }
 async function load(input,operation,replace){
   const files=[...input.files];input.value='';if(!files.length||busy)return;
-  if(replace&&dirty&&!confirm('Replace current arrangement? Save a portable backup first.'))return;
+  // Saved local recovery is no reason to skip the question: it holds the current arrangement only.
+  if(replace&&mix.tracks.length&&(!inFile()||hasDraft())&&!confirm('Replace current arrangement? Save a portable backup first.'))return;
   cancelDrag();stop();busy=true;controls();
   try{
     const next=await operation(files);
     history.record({mix,starts},next);
     mix=next.mix;starts=next.starts;
-    dirty=true;revision++;void checkpoint();
+    dirty=true;revision++;if(replace)fileRevision=revision;void checkpoint();
     render();feedback(replace?'Portable arrangement opened.':'Audio imported. Save a portable arrangement to keep your work.');
   }catch(error){feedback(error.message+' Current arrangement preserved.');}
   finally{busy=false;controls();}
@@ -343,7 +348,7 @@ function download(blob,name){
   const a=document.createElement('a'),url=URL.createObjectURL(blob);a.href=url;a.download=name;
   document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);
 }
-$('arr-save').onclick=()=>{try{download(new Blob([encodeArrangement(mix,starts)]),'song.daewaeb-arrangement');feedback('Portable backup download requested. Verify it before leaving.');}catch(error){feedback(error.message);}};
+$('arr-save').onclick=()=>{try{download(new Blob([encodeArrangement(mix,starts)]),'song.daewaeb-arrangement');fileRevision=revision;feedback('Portable backup download requested. Verify it before leaving.');}catch(error){feedback(error.message);}};
 $('arr-export').onclick=()=>{try{download(encodeWav(renderArrangement(mix,starts)),'arrangement.wav');feedback('WAV export requested.');}catch(error){feedback(error.message);}};
 $('arr-play').onclick=async()=>{
   stop();const token=generation;
@@ -391,6 +396,9 @@ function hasDraft(){
   });
 }
 onFlushRequest(window,()=>knownBaseline&&dirty?flushRecovery():null);
-window.addEventListener('beforeunload',e=>{if(dirty||busy||hasDraft()){e.preventDefault();e.returnValue='';}});
+// Leaving loses only what is in neither local recovery nor a portable file. A save under way counts as unsaved, so that
+// the rack waits for it.
+const unsaved=()=>dirty&&(saving||!inFile())||busy&&!restoring||hasDraft();
+window.addEventListener('beforeunload',e=>{if(unsaved()){e.preventDefault();e.returnValue='';}});
 window.addEventListener('pagehide',()=>{cancelDrag();stop();});
 void restore();

@@ -956,9 +956,12 @@ def check_audio_editor(browser, origin):
         expect(other.locator('#editor-recovery-state')).to_have_text('Local editor recovery ready.')
         other.locator('#editor-file').set_input_files({'name': 'fixture.daewaeb-edit', 'mimeType': 'application/octet-stream', 'buffer': saved})
         expect(other.locator('#editor-info')).to_contain_text('32000 frames')
-        other.locator('#editor-undo').click()
+        # Ask in the same task as the edit, before local recovery can save it; once it is saved, leaving is free.
+        guarded = "!window.dispatchEvent(new Event('beforeunload', {cancelable: true}))"
+        assert other.evaluate("() => { document.querySelector('#editor-undo').click(); return " + guarded + '; }')
         expect(other.locator('#editor-info')).to_contain_text('48000 frames')
-        assert other.evaluate("() => !window.dispatchEvent(new Event('beforeunload', {cancelable:true}))")
+        expect(other.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.')
+        assert not other.evaluate(guarded)
         other.locator('#editor-redo').click()
         expect(other.locator('#editor-info')).to_contain_text('32000 frames')
         other.locator('#editor-file').set_input_files({'name': 'broken.daewaeb-edit', 'mimeType': 'application/octet-stream', 'buffer': saved[:-1]})
@@ -1758,6 +1761,12 @@ def check_arranger(browser, origin):
     context = browser.new_context(accept_downloads=True)
     try:
         page = context.new_page()
+        # Opening a file over an arrangement that is in no file asks first; this check always agrees.
+        asked = []
+        def agree(dialog):
+            asked.append(dialog.type)
+            dialog.accept()
+        context.on('dialog', agree)
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))
         page.goto(origin + '/arranger/', wait_until='domcontentloaded')
@@ -2307,6 +2316,7 @@ def check_arranger(browser, origin):
             verifier.locator('#arr-export').click()
         assert repaired.value.path().read_bytes() == quota_wav.value.path().read_bytes()
         assert not errors, errors
+        assert asked.count('confirm') == 4, asked  # not for a file opened right after another file, nor over an empty page
         print('Arranger native fault recovery: exact prior WAV and package, UI quota rollback, unchanged token and successful repair: passed', flush=True)
     finally:
         context.close()

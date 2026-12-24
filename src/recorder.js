@@ -5,18 +5,23 @@ import { RecorderDraftStore, draftCheckpointDue } from './core/recorder-draft.js
 import { isTransientRecoveryError, onFlushRequest } from './core/recovery-retry.js';
 const $=id=>document.getElementById('rec-'+id);
 const AudioContextClass=globalThis.AudioContext||globalThis.webkitAudioContext;
-let active=null,last=null,dirty=false,preview=null,previewSource=null,previewGeneration=0,deviceGeneration=0;
+let active=null,last=null,preview=null,previewSource=null,previewGeneration=0,deviceGeneration=0;
+// The take that local recovery holds, and the take that was last downloaded; null when this page knows of none.
+let committed=null,downloaded=null;
 const recovery=new RecorderRecoveryStore();
 const drafts=new RecorderDraftStore();
 let draftAvailable=false,draftToken=null,draftTake=null;
+let stalePartial=false; // The partial copy of a finished, saved take could not be removed yet.
 const draftStatus=(text,t)=>{$('draft-status').textContent=text;$('draft-status').dataset.tone=t||'';};
-let restoring=true,saving=false,knownBaseline=false,recoveryToken=null,pendingSave=null;
+let restoring=true,saving=false,knownBaseline=false,recoveryToken=null;
+let pendingSave=null; // Set while the last recording is being stored.
 const tone=(el,t)=>{el.dataset.tone=t||'';};
 const recoveryStatus=(text,t)=>{$('recovery').textContent=text;tone($('recovery'),t);};
 // Panel-lamp phase for the stylesheet only (REC lamp / key latch); the status text stays the source of truth.
 const deck=document.querySelector('.rec-deck');
 const PHASES=[[/^Recording$/,'rec'],[/^Requesting/,'arm'],[/^Finalizing/,'busy']];
 const state=text=>{$('state').textContent=text;if(deck)deck.dataset.phase=(PHASES.find(([re])=>re.test(text))||[0,''])[1];};
+const sentence=text=>/[.!?]$/.test(text)?text:text+'.';
 const feedback=(text,t)=>{$('feedback').textContent=text;tone($('feedback'),t);};
 // Display-only meter ladder + clock (the <meter> stays the accessible readout): dB-mapped, 30 segments, short peak hold.
 const SEGS=30,FLOOR_DB=60;let hold=0,holdAge=0;
@@ -62,7 +67,7 @@ function release(s){
   if(s.context){s.context.onstatechange=null;s.context.close().catch(()=>{});}
 }
 function showTake(take){
-  last=take;dirty=true;$('take').dataset.has='1';clock(take.frames/take.sampleRate,take.frames/(60*take.sampleRate));
+  last=take;$('take').dataset.has='1';clock(take.frames/take.sampleRate,take.frames/(60*take.sampleRate));
   $('take').textContent=take.frames+' frames · '+take.sampleRate+' Hz · '+take.channels.length+' channel(s)';
 }
 async function checkpoint(take){
@@ -70,10 +75,11 @@ async function checkpoint(take){
   recoveryStatus('Saving local recovery…');
   try{
     recoveryToken=await recovery.save(await take.wav.arrayBuffer(),recoveryToken);
+    committed=take;
     return true;
   }catch(error){
     knownBaseline=isTransientRecoveryError(error);
-    recoveryStatus('Recovery not saved: '+error.message+' Download WAV to preserve this take.'+(knownBaseline?' The next take will try again.':''),'warn');
+    recoveryStatus('Recovery not saved: '+sentence(error.message)+' Download WAV to preserve this take.'+(knownBaseline?' The next take will try again.':''),'warn');
     return false;
   }
 }
@@ -89,12 +95,12 @@ function checkpointDraft(s){
     }catch(error){
       // Not every block of audio may retry: a transient failure pauses this take only, anything else the whole page.
       if(isTransientRecoveryError(error))s.draftPaused=true;else draftAvailable=false;
-      draftStatus('Active recovery not updated: '+error.message+' Recording continues; download the finalized WAV.','warn');
+      draftStatus('Active recovery not updated: '+sentence(error.message)+' Recording continues; download the finalized WAV.','warn');
     }
   })().finally(()=>{s.pendingDraft=null;});
 }
 function showDraft(take){
-  draftTake=take;
+  draftTake=take;stalePartial=false;
   draftStatus('Recovered active recording: '+take.frames+' frames. '+(draftAvailable
     ? 'Download or explicitly discard before recording again.'
     : 'Download this partial recording before reloading. Discard is unavailable in this page.')+' The finalized take is unchanged.');
@@ -102,26 +108,27 @@ function showDraft(take){
 async function persistFinished(s,take){
   saving=true;controls();
   try{
-    const committed=await checkpoint(take);
+    const saved=await checkpoint(take);
     await s.pendingDraft;
-    if(s.savedDraft&&!committed)showDraft(s.savedDraft);
-    else if(s.savedDraft){
+    if(s.savedDraft&&!saved)showDraft(s.savedDraft);
+    else if(saved&&(s.savedDraft||stalePartial)){
       // The finished take replaces its own partial, so the partial never locks Start. The token is the last one
-      // this page saved: a partial that another page discarded or replaced is not touched.
+      // this page saved: a partial that another page discarded or replaced is not touched. An earlier take's partial
+      // that could not be removed is tried again here.
       try{
-        draftToken=await drafts.discard(draftToken);draftAvailable=true;
+        draftToken=await drafts.discard(draftToken);draftAvailable=true;stalePartial=false;
         draftStatus('No active recovery pending.');
       }catch(error){
-        const transient=isTransientRecoveryError(error);
+        const transient=stalePartial=isTransientRecoveryError(error);
         if(!transient)draftAvailable=false;
         draftStatus(transient
-          ? 'The partial copy of this take was not removed: '+error.message+' The finalized take is saved. The partial copy may show again after a reload.'
-          : 'Partial recovery is paused in this page: '+error.message+' The finalized take is saved. Reload to resume partial recovery.','warn');
+          ? 'The partial copy of '+(s.savedDraft?'this':'an earlier')+' take was not removed: '+sentence(error.message)+' The finalized take is saved. The partial copy may show again after a reload.'
+          : 'Partial recovery is paused in this page: '+sentence(error.message)+' The finalized take is saved. Reload to resume partial recovery.','warn');
       }
-    }else if(committed&&s.draftPaused)draftStatus('No active recovery pending.');
+    }else if(saved&&s.draftPaused)draftStatus('No active recovery pending.');
     // Do not advertise a completed checkpoint while its partial-take cleanup is pending.
     // Reloading at that point can recover the just-finalized draft and block a new take.
-    if(committed)recoveryStatus('Local recovery saved. Download a separate WAV backup.');
+    if(saved)recoveryStatus('Local recovery saved. Download a separate WAV backup.');
   }finally{saving=false;controls();}
 }
 async function discardDraft(){
@@ -134,7 +141,7 @@ async function discardDraft(){
   }catch(error){
     const transient=isTransientRecoveryError(error);
     if(!transient)draftAvailable=false;
-    draftStatus('Active recovery not discarded: '+error.message+' Download if needed, then '+(transient?'try again.':'reload.'),'warn');
+    draftStatus('Active recovery not discarded: '+sentence(error.message)+' Download if needed, then '+(transient?'try again.':'reload.'),'warn');
   }finally{saving=false;controls();}
 }
 async function restore(){
@@ -143,16 +150,16 @@ async function restore(){
     const result=await recovery.read();
     recoveryToken=result.token;knownBaseline=true;
     if(result.take){
-      showTake(result.take);
+      showTake(result.take);committed=result.take;
       recoveryStatus(result.recoveredPrevious?'Recovered previous valid take; latest snapshot was invalid. Download a backup.':'Recovered last locally saved take. Download a backup.');
     }else recoveryStatus('No local take saved yet.');
-  }catch(error){recoveryStatus('Local recovery unavailable: '+error.message+' Record and download manually.','warn');}
+  }catch(error){recoveryStatus('Local recovery unavailable: '+sentence(error.message)+' Record and download manually.','warn');}
   try{
     const result=await drafts.read();
     draftToken=result.token;draftAvailable=true;
     if(result.take)showDraft(result.take);
     else draftStatus('No active recovery pending.');
-  }catch(error){draftStatus('Active recovery unavailable: '+error.message+' Recording and WAV download remain available.','warn');}
+  }catch(error){draftStatus('Active recovery unavailable: '+sentence(error.message)+' Recording and WAV download remain available.','warn');}
   finally{restoring=false;state('Ready. Microphone permission is requested only when starting.');controls();devices();}
 }
 // Finalization can fail after a partial checkpoint has been queued. Keep the
@@ -166,8 +173,8 @@ async function retainFailedDraft(s){
     else draftStatus('No active recovery was acknowledged for the failed take.');
   }finally{saving=false;controls();}
 }
-const sentence=text=>/[.!?]$/.test(text)?text:text+'.';
 const inputLive=s=>s.stream.getAudioTracks().every(t=>t.readyState==='live');
+const track=save=>{pendingSave=save.finally(()=>{pendingSave=null;});};
 function finish(s,reason,keep=true){
   if(active!==s)return;
   active=null;release(s);
@@ -177,8 +184,8 @@ function finish(s,reason,keep=true){
       const take=s.take.finish(); showTake(take);
       state(reason==='limit'?'Recording reached the 60 second limit.':reason==='stopped'?'Recording stopped.':'Recording interrupted; captured portion retained.');
       feedback((reason==='stopped'||reason==='limit'?'':sentence(reason)+' ')+'Download WAV to keep this take.',reason==='stopped'||reason==='limit'?'':'warn');
-      pendingSave=persistFinished(s,take);
-    }catch(e){state('Recording could not be finalized.');feedback(e.message,'error');pendingSave=retainFailedDraft(s);}
+      track(persistFinished(s,take));
+    }catch(e){state('Recording could not be finalized.');feedback(e.message,'error');track(retainFailedDraft(s));}
   }else{
     state(reason==='stopped'?'Recording canceled.':'Recording unavailable or interrupted.');
     feedback(reason==='stopped'?'Previous take preserved.':sentence(reason)+' Previous take preserved.',reason==='stopped'?'':'error');
@@ -203,7 +210,8 @@ function stopCapture(reason='stopped'){
 }
 async function start(){
   if(active||restoring||saving||draftTake)return;
-  if(dirty&&!confirm('Replace the unsaved take if this recording succeeds?'))return;
+  // Local recovery offers only the last take, so a new one asks unless this one was downloaded.
+  if(last&&last!==downloaded&&!confirm('Replace the last take if this recording succeeds? Download it first to keep it.'))return;
   stopPreview();
   const s={};active=s;++deviceGeneration;controls();feedback('');
   $('progress').textContent='0 frames';clock(0,0);meter(0,true);state('Requesting microphone access…');
@@ -295,7 +303,7 @@ function downloadWav(take,name){
   setTimeout(()=>URL.revokeObjectURL(url),10000);
 }
 $('save').onclick=()=>{
-  if(!last)return;downloadWav(last,'daewaeb-take.wav');
+  if(!last)return;downloadWav(last,'daewaeb-take.wav');downloaded=last;
   feedback('WAV download requested. Verify the file before closing.');
 };
 $('draft-download').onclick=()=>{if(draftTake)downloadWav(draftTake,'daewaeb-partial-take.wav');};
@@ -304,9 +312,12 @@ $('draft-discard').onclick=discardDraft;
 // alone; beforeunload asks about it.
 onFlushRequest(window,()=>{
   if(active)return active.stopping?active.settled.then(()=>pendingSave):null;
-  return saving?pendingSave:null;
+  return pendingSave;
 });
-window.addEventListener('beforeunload',e=>{if(active||dirty){e.preventDefault();e.returnValue='';}});
+// Leaving loses a running recording, one that is still being stored, and a take that is in neither local recovery nor a
+// downloaded file.
+const unsaved=()=>active||pendingSave||last&&last!==committed&&last!==downloaded;
+window.addEventListener('beforeunload',e=>{if(unsaved()){e.preventDefault();e.returnValue='';}});
 window.addEventListener('pagehide',event=>{
   const s=active;
   if(s&&event.persisted)finish(s,'Page suspended',true);

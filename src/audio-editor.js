@@ -7,14 +7,17 @@ import { isTransientRecoveryError, onFlushRequest } from './core/recovery-retry.
 const $ = id => document.getElementById('editor-' + id);
 let editor, filename = 'edited', context, source, generation = 0, busy = true, drag = null, peaks = [];
 const recovery = new EditorRecoveryStore();
-let recoveryToken = null, recoveryReady = false, dirty = false, editVersion = 0, checkpointRun = null, checkpointTimer;
+let recoveryToken = null, recoveryReady = false, dirty = false, editVersion = 0, checkpointRun = null;
+let checkpointTimer = null; // Null when no save is scheduled.
+let fileVersion = null; // The version last written to or opened from a file; null when this page knows of none.
+const inFile = () => fileVersion === editVersion;
 function recoveryStatus(message) { $('recovery-state').textContent = message; }
 function scheduleCheckpoint() {
-  clearTimeout(checkpointTimer);
+  clearTimeout(checkpointTimer); checkpointTimer = null;
   if (recoveryReady && !checkpointRun && dirty) checkpointTimer = setTimeout(checkpoint,180);
 }
 function checkpoint() {
-  clearTimeout(checkpointTimer);
+  clearTimeout(checkpointTimer); checkpointTimer = null;
   if (!checkpointRun && recoveryReady && dirty && editor) checkpointRun = saveCheckpoint();
   return checkpointRun;
 }
@@ -205,8 +208,9 @@ $('file').addEventListener('change',async event=>{
     const bytes=await file.arrayBuffer();
     if(bytes.byteLength!==file.size) throw new Error('Incomplete WAV read.');
     const next=project?decodeEditorProject(bytes):{editor:new TrimEditor(bytes),name:file.name};
-    if ((dirty || editor?.hasHistory) && !confirm('Replace the current editor project? Save a portable project first.')) return;
-    editor=next.editor; filename=next.name; refresh(); markDirty();
+    // Saved local recovery is no reason to skip the question: it holds the current project only.
+    if (editor && !inFile() && !confirm('Replace the current editor project? Save a portable project first.')) return;
+    editor=next.editor; filename=next.name; refresh(); markDirty(); fileVersion=editVersion;
     feedback(project?'Editor project reopened with original audio and history.':'WAV loaded. Original audio is unchanged.');
   } catch(error) { feedback(error.message+' Existing audio retained.'); }
   finally { busy=false; $('file').disabled=false; $('controls').disabled=!editor; }
@@ -320,6 +324,7 @@ $('save-project').addEventListener('click',()=>{
   if(!editor||busy)return;
   try {
     download(encodeEditorProject(editor,filename),'application/octet-stream',downloadBase()+'.daewaeb-edit');
+    fileVersion=editVersion;
     feedback('Editor project download requested. Verify the file before leaving.');
   } catch(error){feedback(error.message);}
 });
@@ -333,7 +338,10 @@ for(const side of ['left','right']) $('split-'+side).addEventListener('click',()
   } catch(error){feedback(error.message);}
 });
 onFlushRequest(window,()=>recoveryReady&&dirty&&editor?flushRecovery():null);
-window.addEventListener('beforeunload',event=>{if(dirty || editor?.hasHistory){event.preventDefault();event.returnValue='';}});
+// Leaving loses only what is in neither local recovery nor a file. A scheduled or running save counts as unsaved, so
+// that the rack waits for it.
+const unsaved=()=>dirty&&(checkpointTimer!==null||checkpointRun!==null||!inFile());
+window.addEventListener('beforeunload',event=>{if(unsaved()){event.preventDefault();event.returnValue='';}});
 window.addEventListener('pagehide',()=>{cancelDrag();stop();context?.close().catch(()=>{});context=null;});
 draw();
 restoreRecovery();

@@ -1,4 +1,6 @@
 // A transient storage failure pauses local recovery until the next edit, never for the rest of the page.
+// Also the two questions about unsaved work: leaving asks only for work that is in neither browser recovery nor a
+// file, replacing asks for everything that is not in a file.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openPage, useFakeStorage, wavFile, quota, pause, until, fire } from './recovery-page-rig.js';
@@ -7,14 +9,24 @@ import { MediaRecoveryStore } from '../src/core/media-recovery.js';
 import { ArrangementRecoveryStore } from '../src/core/arranger-recovery.js';
 import { RecorderRecoveryStore } from '../src/core/recorder-recovery.js';
 import { RecorderDraftStore } from '../src/core/recorder-draft.js';
+import { RecorderTake } from '../src/core/recorder-take.js';
 import { MediaRecoveryError } from '../src/core/snapshot-recovery.js';
 
 // The pages wait 180 ms after an edit; run that ten times faster.
 const quick = { setTimeout: (run, ms) => setTimeout(run, ms / 10) };
 const noDrag = { bindKnobDrag() {}, createDial: () => ({ dial: {} }) };
+/** Collects the files a page downloads. */
+const downloads = files => ({ URL: class extends URL { static createObjectURL(blob) { files.push(blob); return 'blob:saved'; } static revokeObjectURL() {} } });
+async function pick(page, id, file) { page.$(id).files = [file]; await fire(page.$(id), 'change'); }
+/** Answers and counts the page's own questions; pass it to a page as an override. */
+function questions(answer = false) {
+  const asked = { count: 0, answer, confirm: () => { asked.count++; return asked.answer; } };
+  return asked;
+}
 const TOOLS = [{
   name: 'editor', status: 'editor-recovery-state', Store: EditorRecoveryStore,
   ready: /recovery (ready|restored)\./, saved: /^Local editor recovery saved\.$/,
+  file: { id: 'editor-file', name: 'Song.daewaeb-edit', save: 'editor-save-project' }, history: 'editor-',
   open: overrides => openPage('audio-editor.js', { overrides }),
   async load(page) { await fire(page.$('editor-file'), 'change', { target: { files: [await wavFile()], value: '' } }); },
   // Each edit is one more trim, so the frame count names the latest state.
@@ -23,6 +35,7 @@ const TOOLS = [{
 }, {
   name: 'media mixer', status: 'media-recovery-state', Store: MediaRecoveryStore,
   ready: /recovery (ready|restored)\./, saved: /^Local media recovery saved\.$/,
+  file: { id: 'media-open', name: 'Song.daewaeb-mix', save: 'media-save' }, history: 'media-',
   open: overrides => openPage('mixer-media.js', { overrides: { ...noDrag, ...overrides } }),
   async load(page) { page.$('media-import').files = [await wavFile()]; await fire(page.$('media-import'), 'change'); },
   async edit(page, n) { page.$('media-name').value = 'Mix ' + n; await fire(page.$('media-name'), 'change'); },
@@ -30,6 +43,7 @@ const TOOLS = [{
 }, {
   name: 'arranger', status: 'arr-recovery', Store: ArrangementRecoveryStore,
   ready: /No local arrangement saved yet\.|Recovered local arrangement\./, saved: /^Local recovery saved\./,
+  file: { id: 'arr-open', name: 'Song.daewaeb-arrangement', save: 'arr-save' }, history: 'arr-',
   async open(overrides) { const page = await openPage('arranger.js', { overrides }); page.$('arr-view').value = 'fit'; return page; },
   async load(page) { page.$('arr-import').files = [await wavFile()]; await fire(page.$('arr-import'), 'change'); },
   async edit(page, n) { page.$('arr-start-0').value = String(n * 100); await fire(page.$('arr-start-0'), 'change'); },
@@ -61,18 +75,24 @@ for (const tool of TOOLS) {
     const storage = useFakeStorage(t);
     let armed = false, attempts = 0;
     const page = await loaded({ [tool.Store.name]: class extends tool.Store {
-      save(...args) {
-        const write = super.save(...args);
+      async save(...args) {
         attempts++;
-        if (armed) { armed = false; storage.failPut = quota(); void tool.edit(page, 2); }
+        const write = super.save(...args);
+        if (!armed) return write;
+        armed = false; storage.failPut = quota();
+        write.catch(() => {});
+        // By now the page knows that this save is running, so the edit cannot start one of its own.
+        await pause(1);
+        await tool.edit(page, 2);
         return write;
       }
     } });
     armed = true; attempts = 0;
     await tool.edit(page, 1);
-    await until(() => attempts === 2, 'a second attempt');
+    await until(() => attempts === 2, 'a second attempt', 3000);
     await says(page, tool.saved);
     assert.equal(storage.failPut, null, 'the first attempt failed');
+    assert.equal(await page.guarded(), false);
     tool.shows(await open(), 2);
   });
 
@@ -111,6 +131,7 @@ for (const tool of TOOLS) {
     assert.deepEqual([first.length, waits.length], [1, 1]);
     await Promise.all([...first, ...waits]);
     assert.match(page.text(tool.status), tool.saved);
+    assert.equal(await page.guarded(), false, 'the flush resolves the leave prompt');
     tool.shows(await open(), 2);
   });
 
@@ -138,7 +159,101 @@ for (const tool of TOOLS) {
     assert.equal(await page.guarded(), true);
     tool.shows(await open(), 5);
   });
+
+  test(`${tool.name}: opening a file asks before it replaces work that is in no file, also when recovery saved it`, async t => {
+    useFakeStorage(t);
+    const files = [], asked = questions(), page = await open({ ...downloads(files), confirm: asked.confirm });
+    const key = name => page.$(tool.history + name);
+    await tool.load(page); await tool.edit(page, 3);
+    await fire(page.$(tool.file.save), 'click');
+    const song = () => new File([files[0]], tool.file.name);
+    await pick(page, tool.file.id, song());
+    assert.equal(asked.count, 0, 'the current state is the file that was just written');
+    await tool.edit(page, 4); await tool.edit(page, 5); await fire(key('undo'), 'click');
+    await says(page, tool.saved);
+    assert.equal(await page.guarded(), false, 'saved work with undo history leaves without a question');
+
+    await pick(page, tool.file.id, song());
+    assert.equal(asked.count, 1);
+    tool.shows(page, 4);
+    assert.deepEqual([key('undo').disabled, key('redo').disabled], [false, false]);
+    await fire(key('redo'), 'click'); tool.shows(page, 5);
+    await fire(key('undo'), 'click'); tool.shows(page, 4);
+
+    asked.answer = true;
+    await pick(page, tool.file.id, song());
+    assert.equal(asked.count, 2); tool.shows(page, 3);
+    await pick(page, tool.file.id, song());
+    assert.equal(asked.count, 2, 'the current state is the file that was just opened');
+    await tool.edit(page, 6); await fire(key('undo'), 'click');
+    asked.answer = false;
+    await pick(page, tool.file.id, song());
+    assert.equal(asked.count, 3, 'an undone edit is still work that redo can bring back');
+    await fire(key('redo'), 'click'); tool.shows(page, 6);
+    await says(page, tool.saved);
+
+    const again = questions(), reopened = await open({ confirm: again.confirm });
+    assert.equal(await reopened.guarded(), false);
+    await pick(reopened, tool.file.id, song());
+    assert.equal(again.count, 1, 'restored work is in no file that this page knows of');
+    tool.shows(reopened, 6);
+  });
+
+  test(`${tool.name}: work in a portable file needs no leave prompt when recovery cannot save it`, async t => {
+    const storage = useFakeStorage(t), files = [], page = await loaded(downloads(files));
+    storage.failPut = quota();
+    await tool.edit(page, 1);
+    await says(page, /storage is full/);
+    assert.equal(await page.guarded(), true);
+    await fire(page.$(tool.file.save), 'click');
+    assert.equal(files.length, 1);
+    assert.equal(await page.guarded(), false);
+    storage.failPut = quota();
+    await tool.edit(page, 2);
+    await says(page, /storage is full/);
+    assert.equal(await page.guarded(), true, 'the file does not hold the newer edit');
+  });
+
+  test(`${tool.name}: an opened file still being saved locally keeps the guard, so that the rack waits for it`, async t => {
+    useFakeStorage(t);
+    const files = [], page = await loaded(downloads(files));
+    await tool.edit(page, 1); await fire(page.$(tool.file.save), 'click');
+    await tool.edit(page, 2); await says(page, tool.saved);
+    await pick(page, tool.file.id, new File([files[0]], tool.file.name));
+    assert.equal(await page.guarded(), true);
+    await Promise.all(await page.flush());
+    assert.equal(await page.guarded(), false);
+    tool.shows(await open(), 1);
+  });
+
+  test(`${tool.name}: leaving while the page still loads its recovery asks nothing`, async t => {
+    useFakeStorage(t);
+    await loaded();
+    const page = await tool.open(quick);
+    assert.doesNotMatch(page.text(tool.status), tool.ready, 'the restore is still running');
+    assert.equal(await page.guarded(), false);
+    await says(page, tool.ready);
+    assert.equal(await page.guarded(), false);
+  });
 }
+
+test('arranger: a running import and a typed, not applied trim count as unsaved work', async t => {
+  useFakeStorage(t);
+  const [, , arranger] = TOOLS, files = [], asked = questions();
+  const page = await arranger.open({ ...quick, ...downloads(files), confirm: asked.confirm });
+  await until(() => arranger.ready.test(page.text('arr-recovery')), 'the restore');
+  page.$('arr-import').files = [await wavFile()];
+  const importing = fire(page.$('arr-import'), 'change');
+  assert.equal(await page.guarded(), true);
+  await importing;
+  await until(() => arranger.saved.test(page.text('arr-recovery')), 'the save');
+  await fire(page.$('arr-save'), 'click');
+  assert.equal(await page.guarded(), false);
+  page.$('arr-trim-from-0').value = '100';
+  assert.equal(await page.guarded(), true);
+  await pick(page, 'arr-open', new File([files[0]], 'Song.daewaeb-arrangement'));
+  assert.equal(asked.count, 1); assert.equal(page.$('arr-trim-from-0').value, '100');
+});
 
 // The recorder saves whole takes and, while recording, a partial copy after 1 s and then every 5 s.
 const RATE = 8000, SAVED = 'Local recovery saved. Download a separate WAV backup.', NO_DRAFT = 'No active recovery pending.';
@@ -154,7 +269,9 @@ async function openRecorder(overrides = {}) {
     createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
     async close() { this.state = 'closed'; }
   }
+  // The page's own timers must not keep Node running after a failed test or a download.
   const page = await openPage('recorder.js', { overrides: {
+    setTimeout: (...args) => setTimeout(...args).unref(), setInterval: (...args) => setInterval(...args).unref(),
     AudioContext, AudioWorkletNode, Option: class {}, globalThis: { AudioContext, AudioWorkletNode },
     navigator: { mediaDevices: { enumerateDevices: async () => [], getUserMedia: async () => stream } },
     resumePreviewContext: async () => {}, ...overrides
@@ -186,12 +303,14 @@ test('recorder: a take that could not be saved does not stop the next take from 
   storage.failPut = quota();
   await page.start(); await page.capture(2000); page.stop();
   await page.says('recovery', 'Recovery not saved: Local media recovery storage is full. Download WAV to preserve this take. The next take will try again.');
+  assert.equal(await page.guarded(), true, 'the only copy is in this page');
   storage.failPut = quota(); await pause(120);
   assert.ok(storage.failPut, 'no write without a new take');
   storage.failPut = null;
   await until(() => !page.disabled('start'), 'Start to unlock');
   await page.start(); await page.capture(4000); page.stop();
   await page.says('recovery', SAVED);
+  assert.equal(await page.guarded(), false);
   assert.deepEqual(await stored(), { take: 4000, partial: null });
 });
 
@@ -203,6 +322,7 @@ test('recorder: another page\'s take stays untouched and recovery stays off afte
     await page.start(); await page.capture(2000); page.stop();
     await page.says('recovery', text);
     assert.doesNotMatch(page.text('rec-recovery'), /try again/);
+    assert.equal(await page.guarded(), true);
   }
   assert.deepEqual(await stored(), { take: 6000, partial: null });
 });
@@ -301,4 +421,126 @@ test('recorder: a flush waits for the save of a stopped take, also while it is b
   assert.equal(page.text('rec-recovery'), SAVED);
   assert.deepEqual(await stored(), { take: RATE, partial: null });
   assert.deepEqual(await page.flush(), []);
+});
+
+test('recorder: a flush after a take that could not be finalized waits for its partial copy', async t => {
+  useFakeStorage(t);
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const page = await openRecorder({
+    RecorderDraftStore: class extends RecorderDraftStore { async save(...args) { await gate; return super.save(...args); } },
+    RecorderTake: class extends RecorderTake { finish() { throw new Error('Injected finalization failure'); } }
+  });
+  await page.start(); await page.capture(RATE); page.stop();
+  assert.equal(page.text('rec-state'), 'Recording could not be finalized.');
+  assert.equal(await page.guarded(), true, 'the partial copy is not stored yet');
+  const waits = await page.flush(); assert.equal(waits.length, 1);
+  let settled = false; waits[0].then(() => { settled = true; });
+  await pause(50); assert.equal(settled, false);
+  release(); await Promise.all(waits);
+  assert.deepEqual(await stored(), { take: null, partial: RATE });
+  assert.equal(page.disabled('draft-download'), false);
+  assert.equal(await page.guarded(), false, 'all that is left of the take is stored');
+});
+
+test('recorder: leaving asks while a take is recorded, finalized or saved, never for a saved or restored take', async t => {
+  useFakeStorage(t);
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  // Hold the removal of the partial copy: a page left at that point would offer it again after a reload.
+  const page = await openRecorder({ RecorderDraftStore: class extends RecorderDraftStore { async discard(...args) { await gate; return super.discard(...args); } } });
+  assert.equal(await page.guarded(), false);
+  await page.start(); await page.capture(RATE); assert.equal(await page.guarded(), true);
+  page.stop({ ack: false }); assert.equal(await page.guarded(), true);
+  page.port().onmessage({ data: { type: 'end', reason: 'stopped' } });
+  assert.equal(await page.guarded(), true);
+  await pause(60);
+  assert.deepEqual(await stored(), { take: RATE, partial: RATE });
+  assert.equal(await page.guarded(), true, 'the save is not finished yet');
+  release(); await page.says('recovery', SAVED);
+  assert.equal(await page.guarded(), false);
+  const reopened = await openRecorder();
+  assert.equal(reopened.text('rec-take').startsWith(RATE + ' frames'), true);
+  assert.equal(await reopened.guarded(), false);
+});
+
+test('recorder: a new take asks before it replaces one that was never downloaded', async t => {
+  const storage = useFakeStorage(t), files = [], asked = questions(), { confirm } = asked;
+  const page = await openRecorder({ confirm, ...downloads(files) });
+  await page.start(); await page.capture(2000); page.stop(); await page.says('recovery', SAVED);
+  assert.equal(asked.count, 0);
+  page.$('rec-start').onclick(); await pause(20);
+  assert.equal(asked.count, 1);
+  assert.equal(page.text('rec-state'), 'Recording stopped.'); assert.match(page.text('rec-take'), /^2000 frames/);
+  asked.answer = true;
+  await page.start(); await page.capture(4000); storage.failPut = quota(); page.stop();
+  await page.says('recovery', 'Recovery not saved:');
+  assert.equal(asked.count, 2); assert.equal(await page.guarded(), true);
+  page.$('rec-save').onclick();
+  assert.equal(files.length, 1); assert.equal(await page.guarded(), false, 'the take is in a file');
+  asked.answer = false;
+  await page.start(); await page.capture(6000); page.stop(); await page.says('recovery', SAVED);
+  assert.equal(asked.count, 2, 'a downloaded take is replaced without a question');
+  const reopened = await openRecorder({ confirm });
+  reopened.$('rec-start').onclick(); await pause(20);
+  assert.equal(asked.count, 3); assert.match(reopened.text('rec-take'), /^6000 frames/);
+});
+
+for (const partial of ['fails', 'is not due']) {
+  test(`recorder: a partial copy that could not be removed goes with the next saved take, whose own partial ${partial}`, async t => {
+    const storage = useFakeStorage(t);
+    let failures = 2;
+    const page = await openRecorder({ RecorderDraftStore: class extends RecorderDraftStore { discard(token) { if (failures-- > 0) storage.failPut = quota(); return super.discard(token); } } });
+    await page.start(); await page.capture(RATE);
+    await page.says('draft-status', 'Active recovery saved: 8000 frames.');
+    page.stop(); await page.says('recovery', SAVED);
+    for (const next of [2000, 4000]) {
+      await page.start();
+      if (partial === 'fails') storage.failPut = quota();
+      const frames = partial === 'fails' ? RATE + next : next;
+      await page.capture(frames); page.stop(); await page.says('recovery', SAVED);
+      const left = await stored(); assert.equal(left.take, frames);
+      if (next === 2000) {
+        assert.equal(left.partial, RATE);
+        assert.match(page.text('rec-draft-status'), /^The partial copy of an earlier take was not removed: .* may show again after a reload\.$/);
+      } else {
+        assert.equal(left.partial, null);
+        assert.equal(page.text('rec-draft-status'), NO_DRAFT);
+      }
+    }
+  });
+}
+
+test('recorder: partial copies are saved again once a finished take has replaced one', async t => {
+  useFakeStorage(t);
+  let failure = null;
+  const page = await openRecorder({ RecorderDraftStore: class extends RecorderDraftStore { async save(...args) { if (failure) { const error = failure; failure = null; throw error; } return super.save(...args); } } });
+  await page.start(); await page.capture(RATE);
+  await page.says('draft-status', 'Active recovery saved: 8000 frames.');
+  failure = new Error('Injected failure');
+  await page.capture(5 * RATE);
+  await page.says('draft-status', 'Active recovery not updated: Injected failure.');
+  await page.capture(5 * RATE);
+  assert.match(page.text('rec-draft-status'), /not updated/, 'an unknown failure stops partial copies for this take');
+  page.stop(); await page.says('recovery', SAVED);
+  await page.start(); await page.capture(RATE);
+  await page.says('draft-status', 'Active recovery saved: 8000 frames.');
+});
+
+test('recorder: status lines keep their sentences apart when an error has no full stop', async t => {
+  useFakeStorage(t);
+  const broken = method => ({ [method]: async () => { throw new Error('Injected failure'); } });
+  const wrap = (Store, method) => class extends Store { constructor() { super(); Object.assign(this, broken(method)); } };
+  const unread = await openRecorder({ RecorderRecoveryStore: wrap(RecorderRecoveryStore, 'read'), RecorderDraftStore: wrap(RecorderDraftStore, 'read') });
+  assert.equal(unread.text('rec-recovery'), 'Local recovery unavailable: Injected failure. Record and download manually.');
+  assert.equal(unread.text('rec-draft-status'), 'Active recovery unavailable: Injected failure. Recording and WAV download remain available.');
+  const uncommitted = await openRecorder({ RecorderRecoveryStore: wrap(RecorderRecoveryStore, 'save'), RecorderDraftStore: wrap(RecorderDraftStore, 'discard') });
+  await uncommitted.start(); await uncommitted.capture(RATE); uncommitted.stop();
+  await uncommitted.says('recovery', 'Recovery not saved: Injected failure. Download WAV');
+  await uncommitted.says('draft-status', 'Recovered active recording:');
+  uncommitted.$('rec-draft-discard').onclick();
+  await uncommitted.says('draft-status', 'Active recovery not discarded: Injected failure. Download');
+  const unsaved = await openRecorder({ RecorderDraftStore: wrap(RecorderDraftStore, 'save') });
+  unsaved.$('rec-draft-discard').onclick();
+  await unsaved.says('draft-status', 'Active recovery not discarded: Injected failure. Download');
 });

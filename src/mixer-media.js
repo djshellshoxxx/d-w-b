@@ -22,7 +22,11 @@ const recovery = new MediaRecoveryStore();
 let recoveryToken = null;
 let recoveryReady = false;
 let editVersion = 0;
-let checkpointTimer;
+// The version last written to or opened from a portable mix; null when this page knows of none. Undo and redo count as
+// changes too: opening another mix drops what redo still holds.
+let fileVersion = null;
+const inFile = () => fileVersion === editVersion;
+let checkpointTimer = null; // Null when no save is scheduled.
 let checkpointRun = null;
 
 function feedback(message, error = false) {
@@ -50,12 +54,12 @@ function recoveryStatus(message, error = false) {
   $('media-recovery-state').classList.toggle('error', error);
 }
 function scheduleCheckpoint() {
-  clearTimeout(checkpointTimer);
+  clearTimeout(checkpointTimer); checkpointTimer = null;
   if (!recoveryReady || checkpointRun || !dirty) return;
   checkpointTimer = setTimeout(checkpoint, 180);
 }
 function checkpoint() {
-  clearTimeout(checkpointTimer);
+  clearTimeout(checkpointTimer); checkpointTimer = null;
   if (!checkpointRun && recoveryReady && dirty) checkpointRun = saveCheckpoint();
   return checkpointRun;
 }
@@ -299,11 +303,13 @@ $('media-import').addEventListener('change', event => runFile(event.target, asyn
 }));
 $('media-open').addEventListener('change', event => runFile(event.target, async ([file]) => {
   const candidate = await readMediaMix(file);
-  if (dirty && !window.confirm('Replace the current unsaved media mix? Save it first to keep your changes.')) {
+  // Saved local recovery is no reason to skip the question: it holds the current mix only.
+  if (mix.tracks.length && !inFile() && !window.confirm('Replace the current media mix? Save a portable mix first to keep it.')) {
     feedback('Open cancelled. Existing mix retained.');
     return;
   }
   commit(candidate);
+  fileVersion = editVersion;
   render();
   feedback('Portable mix opened. Original media and controls restored.');
 }));
@@ -340,6 +346,7 @@ for (const direction of ['undo', 'redo']) {
 $('media-save').addEventListener('click', () => {
   try {
     download(new Blob([encodeMediaMix(mix)], { type: 'application/octet-stream' }), '.daewaeb-mix');
+    fileVersion = editVersion;
     feedback('Portable mix download requested. Verify the downloaded file; this does not confirm a recovery checkpoint.');
   } catch (error) { feedback(error.message, true); }
 });
@@ -391,8 +398,11 @@ $('media-play').addEventListener('click', async () => {
 $('media-stop').addEventListener('click', stopPreview);
 bindKnobDrag($('media-tracks'), 'input.mx-pan-input', { resetValue: () => 0 });
 onFlushRequest(window, () => recoveryReady && dirty ? flushRecovery() : null);
+// Leaving loses only what is in neither local recovery nor a portable mix. A scheduled or running save counts as
+// unsaved, so that the rack waits for it.
+const unsaved = () => dirty && (checkpointTimer !== null || checkpointRun !== null || !inFile());
 window.addEventListener('beforeunload', event => {
-  if (dirty) { event.preventDefault(); event.returnValue = ''; }
+  if (unsaved()) { event.preventDefault(); event.returnValue = ''; }
 });
 window.addEventListener('pagehide', () => { stopPreview(); if (context) { context.close().catch(() => {}); context = null; } });
 render();
