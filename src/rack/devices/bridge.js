@@ -61,7 +61,7 @@ export function spec(device, descriptor) {
     units: descriptor.units, name: device.name ?? descriptor.name, model: descriptor.model, deviceId: device.id,
     theme: { finish: 'black', accent: '#ffb000', legend: '#ffb000' },
     sections: [
-      { caption: 'Time', grow: 2, items: [{ type: 'screen', id: 'display', w: 98, h: 58, kind: 'vfd', tint: 'amber', label: 'Bridge display' }] },
+      { caption: 'Time', grow: 2, items: [{ type: 'screen', id: 'display', w: 184, h: 62, kind: 'vfd', tint: 'amber', label: 'Bridge display' }] },
       { caption: 'Transport', items: [{ type: 'spacer', w: 44, h: 28 }] },
       { caption: 'Tempo', items: [
         { type: 'knob', param: 'tempo', label: 'Tempo', style: 'encoder', size: 22, min: descriptor.params.tempo.min, max: descriptor.params.tempo.max, step: 1, initial: descriptor.params.tempo.initial, unit: ' BPM', value: v('tempo') }] },
@@ -95,12 +95,13 @@ export function front(ctx) {
   const rowOf = (attrs, ...kids) => h('div', { class: 'dwb-dev-vfdrow', ...attrs }, ...kids);
   const sp = (key, text = '') => h('span', { 'data-k': key, text });
   const refs = { elapsed: sp('elapsed'), bpm: sp('bpm'), sig: sp('sig'), project: sp('project'), save: sp('save'), session: sp('session'), mix: sp('mix'), linked: sp('linked') };
-  const field = (label, ref) => h('span', {}, h('span', { class: 'dim', text: `${label} ` }), ref);
+  refs.project.classList.add('name');
+  const field = (label, ref, attrs = {}) => h('span', attrs, h('span', { class: 'dim', text: `${label} ` }), ref);
   const grid = h('div', { class: 'dwb-dev-vfdgrid', style: { 'grid-template-columns': '1fr' } },
     seg.el,
-    rowOf({ 'data-split': '1' }, field('ELAPSED', refs.elapsed), field('TEMPO', refs.bpm), field('SIG', refs.sig)),
+    rowOf({ 'data-split': '1' }, field('ELAPSED', refs.elapsed, { 'data-wide': '1' }), field('TEMPO', refs.bpm), field('SIG', refs.sig)),
     rowOf({ 'data-split': '1', 'data-rule': '1' }, refs.project, refs.save),
-    rowOf({ 'data-split': '1' }, h('span', {}, refs.session), h('span', {}, h('span', { class: 'dim', text: 'LINKS ' }), refs.linked, h('span', { class: 'dim', text: '  MIX ' }), refs.mix)));
+    rowOf({ 'data-split': '1' }, h('span', {}, refs.session), h('span', {}, h('span', { class: 'dim', text: 'LINKS ' }), refs.linked, h('span', { 'data-wide': '1' }, h('span', { class: 'dim', text: '  MIX ' }), refs.mix))));
   el.dwb.byId.get('display').mount(grid);
 
   // --- transport

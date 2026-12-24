@@ -46,7 +46,15 @@ export const DEVICE_CSS = String.raw`
 .dwb-dev-r.warn { color: var(--sc-warn); } .dwb-dev-r.bad { color: var(--sc-bad); }
 .dwb-dev-vfdgrid { position: absolute; inset: 0; display: grid; align-content: center; gap: calc(1 * var(--mm)) calc(3 * var(--mm)); padding: calc(1.5 * var(--mm)) calc(2.4 * var(--mm)); box-sizing: border-box; color: var(--sc-ink); }
 .dwb-dev-vfdgrid .dwb-seg { background: transparent; box-shadow: none; padding: 0; justify-self: start; width: max(calc(var(--digits) * 12 * var(--mm)), calc(var(--digits) * 18px)); }
-.dwb-dev-vfdrow[data-split] { justify-content: space-between; width: 100%; }
+.dwb-dev-vfdrow[data-split] { justify-content: space-between; flex-wrap: nowrap; width: 100%; }
+.dwb-dev-vfdrow .name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; padding-block: .2em; margin-block: -.2em; }
+/* The Bridge display takes whatever width the rack leaves it: the bar/beat counter must never be cut off, so a narrow display drops the secondary fields instead of wrapping past its glass. */
+.dwb-cabinet[data-layout="rack"] .dwb-unit[data-kind="bridge"] .dwb-screen { flex: 1 1 auto; width: auto; min-width: calc(98 * var(--mm)); max-width: calc(var(--w) * var(--mm)); aspect-ratio: auto; height: calc(var(--h) * var(--mm)); }
+.dwb-unit[data-kind="bridge"] .dwb-screen__slot { container-type: inline-size; }
+.dwb-unit[data-kind="bridge"] .dwb-dev-vfdgrid .dwb-seg { margin-bottom: calc(1.6 * var(--mm)); }
+/* These wide screens give up a little width before the column beside them is cut by the panel edge. */
+.dwb-cabinet[data-layout="rack"] .dwb-unit:is([data-kind^="plugin-"], [data-kind="arranger"], [data-kind="audio-editor"]) .dwb-screen { flex: 1 1 auto; width: auto; min-width: calc(var(--w) * .8 * var(--mm)); max-width: calc(var(--w) * var(--mm)); }
+@container (max-width: 205px) { .dwb-dev-vfdgrid [data-wide] { display: none; } }
 .dwb-dev-vfdrow[data-rule] { border-top: 1px solid var(--sc-dim); padding-top: calc(1 * var(--mm)); width: 100%; }
 .dwb-dev-vfdrow[data-big] { font-size: max(11px, calc(4.6 * var(--mm))); }
 .dwb-dev-vfdrow { display: flex; flex-wrap: wrap; gap: calc(.6 * var(--mm)) calc(2 * var(--mm)); align-items: baseline; font: 700 max(9px, calc(3 * var(--mm)))/1.1 var(--mono); letter-spacing: .06em; text-transform: uppercase; text-shadow: 0 0 calc(1.3 * var(--mm)) var(--sc-dim); }

@@ -46,7 +46,7 @@ const HOST_CSS = `
 .c2-box { position: relative; display: flex; flex-direction: column; gap: calc(1.2 * var(--mm)); padding: calc(1.4 * var(--mm)) calc(1.8 * var(--mm)) calc(1.8 * var(--mm)); border: 1px solid rgba(var(--ink-rgb), .3); border-radius: calc(1 * var(--mm)); background: rgba(0,0,0,.18); }
 .c2-box > .c2-title { margin: 0; }
 .c2-row { display: flex; align-items: stretch; gap: calc(1.2 * var(--mm)); min-width: 0; }
-.c2-row > .dwb-lcd { flex: 0 0 auto; }
+.c2-row > .dwb-lcd { flex: 0 1 auto; min-width: 0; }
 .c2-enc__slot .dwb-legend { font-size: max(8px, calc(2.1 * var(--mm))); letter-spacing: 0; }
 .c2-select, .c2-url { box-sizing: border-box; flex: 1.8 1 0; min-width: 0; min-height: max(24px, calc(6.4 * var(--mm))); padding: 2px 4px; font: 700 max(10px, calc(2.6 * var(--mm)))/1.2 var(--font); color: #e9f3ff; background: #0b0d10; border: 1px solid rgba(255,255,255,.35); border-radius: 3px; letter-spacing: .03em; text-overflow: ellipsis; }
 .c2-select:focus-visible, .c2-url:focus-visible { outline: 2px solid var(--select); outline-offset: 1px; }

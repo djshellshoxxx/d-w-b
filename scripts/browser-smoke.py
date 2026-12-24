@@ -25,6 +25,7 @@ from bridge_stem_checks import check_bridge_stem_controls
 from bridge_transport_checks import check_bridge_urgent_transport
 from text_authority_probe import check_text_authority_probe
 from recovery_checks import check_recovery_regressions
+from rack_faceplate_checks import check_rack_faceplates
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -2920,6 +2921,7 @@ def run(browser_name):
                 expect(page.locator('.dwb-unit[data-kind="sequencer"]')).to_be_visible()
                 print('Bridge owner and rack: passed', flush=True)
                 check_rack_home(browser, origin)
+                check_rack_faceplates(browser, origin)
                 check_rack_signal_routing(browser, origin)
                 for route, selector in [('mixer', '#mixer-workspace'), ('piano-roll', '#piano-grid')]:
                     page.goto(origin + '/' + route + '/', wait_until='domcontentloaded')
