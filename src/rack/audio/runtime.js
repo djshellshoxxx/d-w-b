@@ -56,6 +56,11 @@ function carries(routes, source, channel) {
   return false;
 }
 
+/** One source and channel of what a device is sent. No device id is empty, so '' is the engine. */
+function partKey(source, channel) {
+  return `${source ?? ''} ${channel}`;
+}
+
 function inertAdapter() {
   return { inputs: dict(), outputs: dict(), params: dict(), portOrder: { in: [], out: [] }, dispose() {} };
 }
@@ -459,7 +464,7 @@ export class RackRuntime {
   }
 
   _createEntry(device, descriptor, identity) {
-    const entry = { id: device.id, kind: device.kind, identity, descriptor, settled: false, bypassed: false, params: new Map(), adapter: null, adapterName: '', midiKey: '', held: new Map(), sent: new WeakSet() };
+    const entry = { id: device.id, kind: device.kind, identity, descriptor, settled: false, bypassed: false, params: new Map(), adapter: null, adapterName: '', midiKey: '', held: new Map(), sent: new Map() };
     // Project-owned values (track faders, master, instrument shape) are only
     // forwarded for changes after creation, never as the initial rack defaults.
     const guard = fn => (typeof fn === 'function' ? (...args) => (entry.settled ? fn(...args) : undefined) : undefined);
@@ -623,8 +628,10 @@ export class RackRuntime {
       const entry = this._entries.get(destination);
       if (!entry || typeof entry.adapter.midi !== 'function') continue;
       if (entry.bypassed && !endsNotes(message)) continue;
-      if (entry.sent.has(event) || (ahead && !entry.adapter.midiAhead)) continue;
-      entry.sent.add(event);
+      const key = partKey(source, message.status & 0x0f);
+      if (entry.sent.get(key)?.has(event) || (ahead && !entry.adapter.midiAhead)) continue;
+      if (!entry.sent.has(key)) entry.sent.set(key, new WeakSet());
+      entry.sent.get(key).add(event);
       this._trackHeld(entry, message, source, ahead);
       try { entry.adapter.midi(message); delivered += MAX_MIDI_MESSAGES_PER_EVENT; } catch { /* One faulty unit must not stop the others. */ }
     }
@@ -634,7 +641,7 @@ export class RackRuntime {
   /** Count the notes a device was sent and not yet told to release, per source and channel (one pitch can sound more than once), and when the last release that was sent ahead takes effect. */
   _trackHeld(entry, message, source, ahead) {
     const type = message.status & 0xf0, channel = message.status & 0x0f, pitch = message.d1;
-    const key = `${source ?? ''} ${channel}`; // No device id is empty.
+    const key = partKey(source, channel);
     if (type === 0xb0 && endsNotes(message)) entry.held.delete(key);
     if (type !== 0x80 && type !== 0x90) return;
     if (!entry.held.has(key)) entry.held.set(key, { source, channel, notes: new Map(), until: 0 });
@@ -650,6 +657,7 @@ export class RackRuntime {
       for (const [key, { source, channel, notes, until }] of entry.held) {
         if (carries(this._midiRoutes.get(id), source, channel)) continue;
         entry.held.delete(key);
+        entry.sent.delete(key); // What is taken back here plays after all when the cable returns in time.
         if (!notes.size && until <= this.context.currentTime) continue;
         try { entry.adapter.midi({ status: 0xb0 | channel, d1: 123, d2: 0, t: this.context.currentTime }); } catch { /* One faulty unit must not stop the others. */ }
       }

@@ -35,6 +35,7 @@ from rack_controls_checks import check_rack_controls
 from rack_mix_checks import check_rack_mix
 from plugin_persistence_checks import check_plugin_persistence
 from closeup_guard_checks import check_closeup_guard
+from plugin_midi_checks import check_plugin_midi
 from rack_ownership_checks import check_rack_ownership
 from unsaved_work_checks import check_unsaved_work
 from recovery_retry_checks import check_recovery_retry
@@ -3280,6 +3281,7 @@ SLOW_CHECKS = (
     check_bridge_core,
     check_bridge_stem_controls,
     check_plugin_persistence,
+    check_plugin_midi,
     check_held_range_authority,
 )
 CHECKS = SLOW_CHECKS + (

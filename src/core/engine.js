@@ -81,6 +81,7 @@ export class AudioEngine extends EventTarget {
     this._cursor = 0;
     this._voices = new Set();
     this._midiQueue = [];
+    this._endingNotes = false;
     this._operation = 0;
     this._scheduledEvents = 0;
     this._lateTicks = 0;
@@ -640,14 +641,21 @@ export class AudioEngine extends EventTarget {
   }
 
   _allNotesOff(now) {
-    for (const channel of [0, 9]) emit(this, 'midi', { data: [0xb0 | channel, 123, 0], source: 'sequence', timestamp: now });
+    const nested = this._endingNotes;
+    this._endingNotes = true;
+    try {
+      for (const channel of [0, 9]) emit(this, 'midi', { data: [0xb0 | channel, 123, 0], source: 'sequence', timestamp: now });
+    } finally {
+      this._endingNotes = nested;
+    }
   }
 
   panic() {
     const idle = !this._voices.size && !this._midiQueue.length;
     this.pause();
-    // Pausing says all notes off only when this engine has something to cancel. Panic says it anyway, for a plugin that holds a note of its own.
-    if (idle && this.context) this._allNotesOff(this.context.currentTime);
+    // Pausing says all notes off only when this engine has something to cancel. Panic says it anyway, for a plugin that holds a note of its own,
+    // but not to a listener that calls Panic because it was just told so.
+    if (idle && this.context && !this._endingNotes) this._allNotesOff(this.context.currentTime);
   }
 
   getStats() {

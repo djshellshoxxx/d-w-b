@@ -278,6 +278,27 @@ test('a short note sent whole, start and end, is taken back when its cable goes'
   assert.equal(r.peak(0.03), 0);
 });
 
+test('a cable pulled and put back at once does not lose the note that was on its way', async t => {
+  for (const ahead of [0.035, 0.025, 0.015]) {
+    const r = await rig(t, { notes: [note(1, 60, 1)], bpm: 120, interval: 25 });
+    await r.engine.start();
+    r.run(0.45);
+    const [{ from, to }] = r.wanted;
+    r.run(from - ahead - r.context.currentTime);
+    r.cable(false);
+    r.run(0.005);
+    r.cable(true);
+    r.run(0.6);
+    const what = `pulled ${ahead * 1000} ms before the note`;
+    const ons = r.played.filter(e => e.type === 'note_on'), end = r.played.at(-1);
+    assert.equal(ons.length, 1, `${what}: plays once`);
+    // The next tick sends it again, so it can start late by what is left of that tick.
+    const late = ons[0].at - from;
+    assert.ok(late > -1 / RATE && late < 0.03, `${what}: starts ${(late * 1000).toFixed(1)} ms late`);
+    assert.ok(end.type === 'note_off' && near(end.at, to), `${what}: ends on time`);
+  }
+});
+
 test('the log still hears every message once, when it is due', async t => {
   const r = await rig(t, { notes: SCALE, drums: [hit(0, 'kick'), hit(1, 'snare')], bpm: 120 });
   await r.engine.start();

@@ -127,6 +127,18 @@ test('losing one of two jacks releases only the notes of that jack', async t => 
   assert.equal(r.held.size, 0);
 });
 
+test('pulling one jack does not send the notes of the other one again', async t => {
+  const r = await rig(t, { notes: [note(0, 60, 4)], drums: [hit(0, 'kick'), hit(0.1, 'snare')], deps: LOOSE }, rack({ midi: [['seq', 'midi-out'], ['seq', 'midi-out-drums']] }));
+  r.plugin.midiAhead = true;
+  await r.engine.start();
+  const hits = () => r.sent.filter(({ data }) => data[0] === 0x99).map(({ data }) => data[1]);
+  while (!hits().length) r.run(0.025);
+  assert.ok(r.sent.at(-1).time > r.context.currentTime, 'sent ahead: not due yet');
+  r.runtime.apply(rack({ midi: [['seq', 'midi-out-drums']] }));
+  r.run(0.5);
+  assert.deepEqual(hits(), [36, 38], 'each drum once');
+});
+
 test('a second cable that still carries the notes keeps them; a note is released when the last one goes', async t => {
   const r = await rig(t, { ...LONG, deps: LOOSE }, rack({ midi: [['seq', 'midi-out'], ['seq2', 'midi-out']] }));
   await r.engine.start();
@@ -199,4 +211,22 @@ test('Panic always says all notes off, Stop only when something can sound', asyn
   log.length = 0;
   r.engine.panic();
   assert.deepEqual(log, [NOTES_OFF(0), NOTES_OFF(9)], 'once, not twice');
+});
+
+test('a listener that answers all notes off with Panic does not run for ever', async t => {
+  const r = await rig(t, {});
+  const log = [];
+  r.engine.addEventListener('midi', event => {
+    log.push(event.detail.data);
+    if (log.length < 20) r.engine.panic(); // Without the limit a fault would hang the test.
+  });
+  r.engine.panic();
+  assert.deepEqual(log, [NOTES_OFF(0), NOTES_OFF(9)]);
+  await r.engine.preview(60, 1, 1);
+  log.length = 0;
+  r.engine.panic();
+  assert.ok(log.some(data => data[0] === 0xb0) && log.some(data => data[0] === 0xb9), 'both channels, also with a note to cancel');
+  log.length = 0;
+  r.engine.panic();
+  assert.deepEqual(log, [NOTES_OFF(0), NOTES_OFF(9)], 'and the next Panic works');
 });
