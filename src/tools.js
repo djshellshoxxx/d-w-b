@@ -72,9 +72,9 @@ function pianoMarkup() {
       <div class="field piano-zoom" role="group" aria-label="Time zoom"><span>Zoom <output id="piano-zoom-value" class="control-readout mono">100%</output></span><div class="piano-zoom-keys"><button class="button" id="piano-zoom-out" aria-label="Zoom out">−</button><button class="button" id="piano-zoom-fit" aria-label="Fit pattern to screen">Fit</button><button class="button" id="piano-zoom-in" aria-label="Zoom in">+</button></div></div>
       <div class="piano-edit-actions" role="group" aria-label="Pattern history"><button class="button" id="piano-undo" disabled>Undo</button><button class="button" id="piano-redo" disabled>Redo</button><button class="button" id="clear-notes">Clear notes</button></div>
     </div>
-    <p class="sr-only" id="grid-help">Use arrow keys to move between notes and steps. Press Space or Enter to add or remove a note. Press the context menu key, or long-press, for note actions. Use the keys at the left to audition notes.</p>
+    <p class="sr-only" id="grid-help">The grid is one Tab stop. Use arrow keys to move between notes, steps and the audition keys at the left. Home and End move to the first and last step; Control plus Home or End moves to a grid corner. Press Space or Enter to add or remove a note, or to audition a key. Press the context menu key, or long-press, for note actions.</p>
     <div class="piano-monitor screen-housing"><div class="screen-header"><p id="pattern-meter">8 beats · 1/16 grid · meter 4/4</p><span class="mono" id="note-count"></span></div><div class="piano-scroll" id="piano-scroll"><div class="piano-grid" id="piano-grid" role="grid" aria-label="Eight-beat piano roll" aria-describedby="grid-help"></div></div><div class="screen-footer"><span>NOTE MATRIX</span><span>TOUCH · MOUSE · KEYBOARD</span></div></div>
-    <div class="piano-footer"><span>Click or tap to add or remove · long-press or right-click for note actions · pinch or Ctrl+wheel to zoom · arrow keys to navigate · Space to toggle</span></div><p class="piano-save-state" id="piano-save-state" role="status">Local recovery not yet checked</p>
+    <div class="piano-footer"><span>Click or tap to add or remove · long-press or right-click for note actions · pinch or Ctrl+wheel to zoom · arrow keys to navigate, including audition keys · Space or Enter to toggle or audition</span></div><p class="piano-save-state" id="piano-save-state" role="status">Local recovery not yet checked</p>
     <div class="piano-menu" id="piano-note-menu" role="menu" aria-label="Note actions" hidden></div>
   </section>`;
 }
@@ -367,6 +367,11 @@ function syncProject() {
 
 function buildPianoGrid() {
   const grid = $('piano-grid');
+  // Keep the roving target across a rebuild: same pitch (clamped to the new range) and step.
+  const previous = grid.querySelector('[tabindex="0"]');
+  const restoreFocus = grid.contains(document.activeElement);
+  const targetPitch = Math.max(pianoLow, Math.min(pianoLow + 24, Number(previous?.dataset.audition ?? previous?.dataset.pitch ?? 60)));
+  const targetStep = previous?.hasAttribute('data-audition') ? -1 : Number(previous?.dataset.step ?? 0);
   grid.replaceChildren();
   const ruler = document.createElement('div');
   ruler.className = 'piano-ruler';
@@ -386,19 +391,26 @@ function buildPianoGrid() {
     const black = [1, 3, 6, 8, 10].includes(pitch % 12);
     row.className = `piano-row ${black ? 'black-row' : ''}`;
     row.setAttribute('role', 'row');
+    const header = document.createElement('div');
+    header.className = 'piano-key-header';
+    header.setAttribute('role', 'rowheader');
+    header.setAttribute('aria-label', noteName(pitch));
     const key = document.createElement('button');
+    key.type = 'button';
+    key.tabIndex = -1;
     key.className = `piano-key ${black ? 'black-key' : ''}`;
     key.textContent = noteName(pitch);
-    key.setAttribute('role', 'rowheader');
     key.setAttribute('aria-label', `Audition ${noteName(pitch)}`);
     key.dataset.audition = String(pitch);
-    row.append(key);
+    header.append(key);
+    row.append(header);
     for (let step = 0; step < 32; step++) {
       const cell = document.createElement('button');
+      cell.type = 'button';
       cell.className = `note-cell ${step % 4 === 0 ? 'beat-start' : ''} ${Math.floor(step / 4) % 2 ? 'beat-alt' : ''}`;
       cell.dataset.pitch = String(pitch);
       cell.dataset.step = String(step);
-      cell.tabIndex = pitch === 60 && step === 0 ? 0 : -1;
+      cell.tabIndex = -1;
       cell.setAttribute('role', 'gridcell');
       cell.setAttribute('aria-selected', 'false');
       cell.setAttribute('aria-label', `${noteName(pitch)}, beat ${(step / 4 + 1).toFixed(2)}, empty`);
@@ -406,9 +418,63 @@ function buildPianoGrid() {
     }
     grid.append(row);
   }
+  const target = pianoGridTarget(targetPitch, targetStep);
+  setPianoGridTarget(target);
   activeStep = -1;
   syncNotes();
   centerPianoRows();
+  if (restoreFocus) focusPianoTarget(target);
+}
+
+// ---- piano roll roving focus: the grid is one Tab stop. Step -1 is the audition key of a row.
+const PIANO_TARGET = '[data-audition], .note-cell';
+
+// Where a navigation key leads from (pitch, step), or null if the key does not navigate.
+function pianoGridMove(key, ctrl, pitch, step, low) {
+  const high = low + 24;
+  if (key === 'Home') return ctrl ? [high, -1] : [pitch, 0];
+  if (key === 'End') return ctrl ? [low, 31] : [pitch, 31];
+  if (ctrl) return null;
+  if (key === 'ArrowLeft') return [pitch, Math.max(-1, step - 1)];
+  if (key === 'ArrowRight') return [pitch, Math.min(31, step + 1)];
+  if (key === 'ArrowUp') return [Math.min(high, pitch + 1), step];
+  if (key === 'ArrowDown') return [Math.max(low, pitch - 1), step];
+  return null;
+}
+
+function pianoGridTarget(pitch, step) {
+  return $('piano-grid').querySelector(step === -1 ? `[data-audition="${pitch}"]` : `[data-pitch="${pitch}"][data-step="${step}"]`);
+}
+
+function setPianoGridTarget(target) {
+  if (!target) return;
+  for (const old of $('piano-grid').querySelectorAll('[tabindex="0"]')) if (old !== target) old.tabIndex = -1;
+  target.tabIndex = 0;
+}
+
+// Show the whole focused control: clear of the sticky ruler and key column, then of the window edges.
+function revealPianoTarget(target) {
+  const scroller = $('piano-scroll');
+  const audition = target.hasAttribute('data-audition');
+  const bounds = scroller.getBoundingClientRect();
+  const rect = target.getBoundingClientRect();
+  const left = bounds.left + scroller.clientLeft + (audition ? 0 : keyColumnWidth());
+  const top = bounds.top + scroller.clientTop + scroller.querySelector('.piano-ruler').getBoundingClientRect().height;
+  const right = bounds.left + scroller.clientLeft + scroller.clientWidth;
+  const bottom = bounds.top + scroller.clientTop + scroller.clientHeight;
+  if (!audition) {
+    if (rect.left < left) scroller.scrollLeft += rect.left - left;
+    else if (rect.right > right) scroller.scrollLeft += rect.right - right;
+  }
+  if (rect.top < top) scroller.scrollTop += rect.top - top;
+  else if (rect.bottom > bottom) scroller.scrollTop += rect.bottom - bottom;
+  target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+function focusPianoTarget(target) {
+  if (!target) return;
+  target.focus({ preventScroll: true });
+  revealPianoTarget(target);
 }
 
 // Start with the middle of the visible range in view (the grid is taller than a phone screen).
@@ -614,31 +680,33 @@ function bindPiano() {
   buildPianoGrid();
   $('piano-range').addEventListener('change', event => { pianoLow = Number(event.target.value); buildPianoGrid(); });
   $('note-velocity').addEventListener('input', event => { $('velocity-value').textContent = `${Math.round(Number(event.target.value) * 100)}%`; });
-  $('piano-grid').addEventListener('click', event => {
-    const audition = event.target.closest('[data-audition]');
-    if (audition) return run(() => controller.preview(Number(audition.dataset.audition)));
-    const cell = event.target.closest('.note-cell');
-    if (!cell) return;
+  const grid = $('piano-grid');
+  grid.addEventListener('focusin', event => {
+    const target = event.target.closest(PIANO_TARGET);
+    if (!target) return;
+    setPianoGridTarget(target);
+    // Keyboard focus only: a pointer press must not move the matrix from under the pointer.
+    if (target.matches(':focus-visible')) revealPianoTarget(target);
+  });
+  grid.addEventListener('click', event => {
+    const target = event.target.closest(PIANO_TARGET);
+    if (!target) return;
+    setPianoGridTarget(target);
+    if (target.hasAttribute('data-audition')) return run(() => controller.preview(Number(target.dataset.audition)));
     if (performance.now() < suppressClickUntil) return;
-    $('piano-grid').querySelector('.note-cell[tabindex="0"]')?.setAttribute('tabindex', '-1');
-    cell.tabIndex = 0;
-    toggleNote(Number(cell.dataset.pitch), Number(cell.dataset.step));
+    toggleNote(Number(target.dataset.pitch), Number(target.dataset.step));
   });
   bindPianoZoom();
   bindNoteMenu();
-  $('piano-grid').addEventListener('keydown', event => {
-    const cell = event.target.closest('.note-cell');
-    if (!cell) return;
-    const pitch = Number(cell.dataset.pitch);
-    const step = Number(cell.dataset.step);
-    const moves = { ArrowLeft: [pitch, Math.max(0, step - 1)], ArrowRight: [pitch, Math.min(31, step + 1)], ArrowUp: [Math.min(pianoLow + 24, pitch + 1), step], ArrowDown: [Math.max(pianoLow, pitch - 1), step], Home: [pitch, 0], End: [pitch, 31] };
-    if (!moves[event.key]) return;
+  grid.addEventListener('keydown', event => {
+    const target = event.target.closest(PIANO_TARGET);
+    if (!target || event.altKey || event.metaKey || event.shiftKey) return;
+    const pitch = Number(target.dataset.audition ?? target.dataset.pitch);
+    const step = target.hasAttribute('data-audition') ? -1 : Number(target.dataset.step);
+    const move = pianoGridMove(event.key, event.ctrlKey, pitch, step, pianoLow);
+    if (!move) return;
     event.preventDefault();
-    const [nextPitch, nextStep] = moves[event.key];
-    const next = $('piano-grid').querySelector(`[data-pitch="${nextPitch}"][data-step="${nextStep}"]`);
-    cell.tabIndex = -1;
-    next.tabIndex = 0;
-    next.focus();
+    focusPianoTarget(pianoGridTarget(...move));
   });
   for (const action of ['undo', 'redo']) {
     $(`piano-${action}`).addEventListener('click', () => {
