@@ -323,7 +323,9 @@ function syncStatus() {
     ? 'The Bridge owns audio, timing, and saving. Edits here update its project. Use standalone to take a stopped local copy with you.'
     : mode === 'disconnected'
       ? 'The Bridge stopped responding. Your last received project is kept here. Reconnect or use standalone to continue with a stopped local copy.'
-      : 'Standalone mode owns its own audio and project. Connecting saves your local work before switching to the Bridge project.';
+      : controller.untouchedCopy
+        ? 'This is an unsaved copy of the last project. Connecting to Bridge again does not save it. Use Save project to keep it.'
+        : 'Standalone mode owns its own audio and project. Connecting saves your local work before switching to the Bridge project.';
   mediaView?.render();
 }
 
@@ -835,7 +837,7 @@ function updateStats() {
 }
 
 $('connect').addEventListener('click', () => run(async () => { flushRanges(); await commandChain; await controller.connect(sessionId); }));
-$('detach').addEventListener('click', () => run(async () => { flushRanges(); await commandChain; await controller.detach(); }, 'Working standalone with a stopped copy of the last project.'));
+$('detach').addEventListener('click', () => run(async () => { flushRanges(); await commandChain; await controller.detach(); }));
 for (const [id, current, command] of [
   ['project-name', () => controller.project.name, value => ({ type: 'project.rename', name: value })],
   ['bpm', () => String(controller.project.transport.bpm), value => ({ type: 'transport.set', values: { bpm: Number(value) } })],
@@ -933,4 +935,12 @@ if (!initialized) {
 app.inert = false;
 app.removeAttribute('aria-busy');
 const statsTimer = initialized ? setInterval(updateStats, 100) : null;
+// The rack asks before it closes this page as a close-up. With autosave off nothing is
+// saved here; the unload guard stays armed and the rack asks the user instead.
+window.addEventListener('dwb-flush', event => {
+  if (!controller.project.settings.autosave) return;
+  event.detail.waitUntil(run(async () => { flushRanges(); await commandChain; await controller.flushAutosave(); }));
+});
 window.addEventListener('pagehide', () => { clearInterval(statsTimer); clearTimeout(waveformTimer); mediaView?.close(); controller.close(); });
+// pagehide closed the controller for good; a page restored from the back/forward cache starts again.
+window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });

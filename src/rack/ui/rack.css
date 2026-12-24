@@ -366,6 +366,7 @@
 .dwb-closeup iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #0b0c0d; }
 .dwb-closeup__state { position: absolute; inset: 0; display: grid; place-content: center; gap: 12px; text-align: center; padding: 24px; color: #f2efe6; font: 600 15px/1.4 var(--font); background: #0b0c0d; }
 .dwb-closeup__state[hidden] { display: none; }
+.dwb-closeup__state[data-kind="saving"] { background: rgba(11,12,13,.82); }
 .dwb-closeup .dwb-icon { width: 18px; height: 18px; display: block; }
 .dwb-closeup header button { display: inline-flex; align-items: center; gap: 6px; }
 

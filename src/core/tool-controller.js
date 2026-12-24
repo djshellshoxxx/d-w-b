@@ -33,7 +33,9 @@ export class ToolController extends ProjectController {
     try {
       if (this._closedTool) throw new Error('This tool has been closed.');
       if (priorMode === 'standalone') {
-        await this.checkpoint();
+        // An untouched detached copy is the Bridge's project, not the musician's
+        // work: saving it here would push their own recovery out.
+        if (!this.untouchedCopy) await this.checkpoint();
         if (this._closedTool) throw new Error('This tool has been closed.');
         this.standaloneProject = structuredClone(this.project);
       }
@@ -50,7 +52,9 @@ export class ToolController extends ProjectController {
       this.session = safeSession(sessionId);
       const client = new SessionClient(this.kind, this.session);
       this.client = client;
-      this.report('Connecting to Bridge… Local work has a recovery checkpoint.');
+      this.report(this.untouchedCopy
+        ? 'Connecting to Bridge… The unedited copy was not saved.'
+        : 'Connecting to Bridge… Local work has a recovery checkpoint.');
       client.addEventListener('snapshot', event => {
         if (this.client !== client || this._closedTool) return;
         this.project = validateProject(event.detail.project);
@@ -107,6 +111,10 @@ export class ToolController extends ProjectController {
     if (this.#detachedAwaitingEdit) {
       this.dirty = true;
       this.saveStatus = 'Detached copy · unsaved changes';
+    } else if (this.dirty) {
+      // Left over from an earlier untouched copy; this one equals the saved work.
+      this.dirty = false;
+      this.saveStatus = 'Saved';
     }
     this.engine.setProject(snapshot);
     this.history = []; this.future = [];
@@ -118,6 +126,17 @@ export class ToolController extends ProjectController {
   // Merely taking a stopped copy must not replace the pre-attach recovery
   // when the tab is hidden. A real edit restores normal autosave behavior.
   shouldAutosaveOnVisibility() { return !this.#detachedAwaitingEdit; }
+  /** True while a detached Bridge copy has been neither edited nor saved. */
+  get untouchedCopy() { return this.#detachedAwaitingEdit && this.dirty; }
+  /**
+   * Save now what autosave would save soon (this page is about to be closed). Manual-save
+   * projects and an untouched copy stay unsaved; the unload guard covers them.
+   */
+  async flushAutosave() {
+    if (!this.dirty || !this.project.settings.autosave || this.untouchedCopy) return;
+    if (this.mode === 'connecting') await this._saveQueue; // connecting already saves this work
+    else if (this.mode === 'standalone') await this.checkpoint();
+  }
   queueSave() {
     this.#detachedAwaitingEdit = false;
     return super.queueSave();

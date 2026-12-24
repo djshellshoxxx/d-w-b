@@ -301,6 +301,12 @@ iframe, traps focus, makes `background` inert, Escape closes and focus returns t
 opens `window.open(url, 'dwb-<tool>', 'noopener')`. Messages `{source:'dwb-embed', type:'ready'|'close'|'title'}`
 are accepted only from the live iframe window and our origin (`parseEmbedMessage`).
 
+Closing (button, Escape inside or outside the frame, `popOut()`, a replacing `open()`, `close()`) first asks the page
+through its own `beforeunload` guard. Nothing unsaved: it closes at once and `close()` returns true. Otherwise the page
+gets `dwb-flush` (`detail.waitUntil(promise)`) and up to 2 s to save what it saves by itself; if work or a recording is
+still unsaved, one `confirm` decides, and staying changes nothing. `close()` and `open()` then return a promise of
+whether it closed / opened. `destroy()` never asks: the rack page is going away.
+
 ## 10. Accessibility and motion
 
 Units are `role=group` with a roving tab stop; every control has a real label; knobs / faders are

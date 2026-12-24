@@ -89,9 +89,10 @@ placeholders: a missing value is absent and the front prints an em dash. Meters 
 ## Close-ups, pop-out, Studio
 
 `CloseupManager` (WS-B) opens a tool page as an overlay iframe (`<tool>/?embed=1&session=<id>`); the rack stays alive
-behind it. Escape or Close removes it. Pop out (button in the overlay, or a modifier-click on a unit's open key) opens
-the standalone tool in the named session window (`workspaceTarget(tool, session)`), no `embed`. Bridge's own open key
-opens the Studio dialog instead of an iframe.
+behind it. Escape or Close removes it, after the tool has saved pending work; a running take or work the tool does not
+save by itself needs the user's yes (see `../ui/README.md`, section 9). Pop out (button in the overlay, or a
+modifier-click on a unit's open key) opens the standalone tool in the named session window
+(`workspaceTarget(tool, session)`), no `embed`. Bridge's own open key opens the Studio dialog instead of an iframe.
 
 `dialog#studio` keeps the ids the old Bridge page had: `#project-name`, `#save`, `#open`, `#new`, `#claim`,
 `#attach-mix`, `#detach-mix`, `#render-bundle`, `#export-wav`, `#rescue-latest`, `#rescue-previous`, `#restore`,
@@ -154,7 +155,7 @@ painted.
 | `actions` | `{names(), collected(), run(deviceId, name, payload)}` |
 | `dispatch(command, meta?)` | rack command; returns `{ok, error?, transient?}` |
 | `undo()`, `redo()`, `claim()`, `flush()` | as the UI |
-| `openStudio(section?)`, `openTool(deviceId, popOut?)`, `closeCloseup()` | as the UI |
+| `openStudio(section?)`, `openTool(deviceId, popOut?)`, `closeCloseup()` | as the UI; `closeCloseup()` gives true, or a promise of whether it closed |
 
 ## QA
 
