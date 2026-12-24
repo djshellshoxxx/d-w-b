@@ -120,6 +120,12 @@ def reload(page):
     expect(page.locator('#owner-badge')).to_have_text('Session owner', timeout=SLOW)
 
 
+# Turn the knob again and again, so that an edit is on its way at any moment, however slow the machine is.
+HOLD = """values => { let turn = 0;
+  const edit = () => window.__dawRack.actions.run('wclap', 'plugin-param', { id: '0', value: values[turn++ % values.length] });
+  edit(); setInterval(edit, 50); }"""
+
+
 def check_plugin_persistence(browser, origin):
     context = browser.new_context(viewport={'width': 1500, 'height': 1000}, accept_downloads=True)
     problems, prompts = [], []
@@ -134,6 +140,14 @@ def check_plugin_persistence(browser, origin):
         return page
 
     try:
+        def leave(page):
+            """Close the tab as a user does: the page may ask first, and the answer is yes. Returns the next tab with the same rack."""
+            with page.expect_event('close', timeout=SLOW):
+                page.close(run_before_unload=True)
+            page = watch(context.new_page())
+            open_rack(page, origin, session='plugin-persistence')
+            return page
+
         page = watch(context.new_page())
         open_rack(page, origin, session='plugin-persistence')
         page.evaluate("""() => {
@@ -283,10 +297,9 @@ def check_plugin_persistence(browser, origin):
         else:
             raise AssertionError(f'a page that goes to the background does not store the edit at once (edit, before, after, ms): {tries}')
         saved(page)
-        turn_encoder(page, ['Home'])
-        page.reload(wait_until='domcontentloaded')
+        page.evaluate(HOLD, [-50, -55])
+        page = leave(page)
         assert prompts == ['beforeunload'], f'leaving with an unstored edit must ask once, got {prompts}'
-        expect(page.locator('#owner-badge')).to_have_text('Session owner', timeout=SLOW)
         start_audio(page)
         assert_running(page, stored(page), 'after leaving in the middle of an edit')
         # In the task after the edit went into the rack its write to disk has only just started: leaving now has to ask as well.
@@ -308,8 +321,7 @@ def check_plugin_persistence(browser, origin):
               window.__dawRack.actions.run('wclap', 'plugin-param', { id: '0', value: db });
               setTimeout(done, wait);
             })""", [db, wait])
-            page.reload(wait_until='domcontentloaded')
-            expect(page.locator('#owner-badge')).to_have_text('Session owner', timeout=SLOW)
+            page = leave(page)
             assert prompts or stored(page) == db, f'an edit was lost without a warning {wait} ms after it was made'
             start_audio(page)
 
