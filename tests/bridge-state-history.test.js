@@ -164,12 +164,12 @@ test('a commit tells how many steps the size of the audio cost, and only those',
   const p = project(), mixes = [];
   for (let i = 0; i < 4; i++) mixes.push(packed([await recorded(i, 4044)]));
   const h = new BridgeStateHistory(p, mixes[0], {entryLimit:4, byteLimit:9000});
-  assert.equal(h.prepareReplace(renamed(p, 'One')).commit(), 0);
-  assert.equal(h.prepareReplace(renamed(p, 'Two')).commit(), 0);
-  assert.equal(h.prepareReplace(p, mixes[1]).commit(), 0);
-  assert.equal(h.prepareReplace(p, mixes[2]).commit(), 0);
+  assert.deepEqual(h.prepareReplace(renamed(p, 'One')).commit(), {undo:0, redo:0});
+  assert.deepEqual(h.prepareReplace(renamed(p, 'Two')).commit(), {undo:0, redo:0});
+  assert.deepEqual(h.prepareReplace(p, mixes[1]).commit(), {undo:0, redo:0});
+  assert.deepEqual(h.prepareReplace(p, mixes[2]).commit(), {undo:0, redo:0});
   // The oldest mix is held by three steps; the first of them already goes because five steps are one too many.
-  assert.equal(h.prepareReplace(p, mixes[3]).commit(), 2);
+  assert.deepEqual(h.prepareReplace(p, mixes[3]).commit(), {undo:2, redo:0});
   assert.equal(h.undoDepth, 2);
   assert.ok(h.historyMediaBytes <= 9000);
   h.prepareUndo().commit();
@@ -177,6 +177,15 @@ test('a commit tells how many steps the size of the audio cost, and only those',
   h.prepareUndo().commit();
   assert.deepEqual(h.readMedia(), mixes[1]);
   assert.equal(h.canUndo, false);
+  // On the way back the redo steps hold the audio, and the one furthest away goes first.
+  const back = new BridgeStateHistory(p, null, {byteLimit:9000});
+  for (const mix of mixes.slice(1)) assert.deepEqual(back.prepareReplace(p, mix).commit(), {undo:0, redo:0});
+  for (const redo of [0, 0, 1]) assert.deepEqual(back.prepareUndo().commit(), {undo:0, redo});
+  assert.deepEqual([back.undoDepth, back.redoDepth, back.hasMedia], [0, 2, false]);
+  for (const mix of [mixes[1], mixes[2]]) {
+    back.prepareRedo().commit();
+    assert.deepEqual(back.readMedia(), mix);
+  }
 });
 
 test('a checkpoint capture keeps its own package and a key that never stands for other bytes', async () => {

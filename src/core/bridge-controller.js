@@ -11,6 +11,7 @@ import { BridgeStateHistory } from './bridge-state-history.js';
 import { isMediaControlCommand, validateMediaCommand, assertMediaRevision } from './media-controls.js';
 
 const emit = (target, type) => target.dispatchEvent(new Event(type));
+const steps = (count, place, kind) => count ? [`${count === 1 ? '' : count + ' '}${place} ${kind} step${count === 1 ? '' : 's'}`] : [];
 
 export class BridgeController extends ProjectController {
   #stateHistory;
@@ -230,8 +231,8 @@ export class BridgeController extends ProjectController {
       // Retain the decoded mix during ordinary note or gain edits.
       const media = stage.mediaChanged ? stage.readMedia() : undefined;
       this.engine.setProject(stage.project, stage.hasMedia ? media : null);
-      const dropped = stage.commit();
-      if (dropped) this.#undoNote = `The ${dropped === 1 ? 'oldest undo step was' : `${dropped} oldest undo steps were`} dropped: the audio in the undo history reached its size limit.`;
+      const { undo, redo } = stage.commit(), dropped = [...steps(undo, 'oldest', 'undo'), ...steps(redo, 'furthest', 'redo')];
+      if (dropped.length) this.#undoNote = `The ${dropped.join(' and the ')} ${undo + redo === 1 ? 'was' : 'were'} dropped: the audio in the undo history reached its size limit.`;
       this.project = stage.project;
       this.revision++;
       this.dirty = true;
@@ -243,7 +244,7 @@ export class BridgeController extends ProjectController {
     if (this.#undoNote && !stop) this.report('');
   }
 
-  // The tray shows one message at a time, so lost undo steps are told together with whatever is reported first.
+  // The tray shows one message at a time, so lost undo or redo steps are told together with whatever is reported first.
   report(message) {
     const note = this.#undoNote;
     this.#undoNote = '';
@@ -388,16 +389,16 @@ export class BridgeController extends ProjectController {
     } else throw new Error('Unknown session action.');
   }
   // A blocked claim may expose exact inspected bundles as read-only backups.
+  // A project whose mix cannot be read is offered without it, and named so.
   // Never advertise ownership, adopt project data, or write recovery here.
   async inspectBlockedRecovery(host) {
     const source = new BridgeCombinedStore(this.session);
     try {
       const pair = await source.readPair();
       if (this.bridgeClosed || host.closed || this.host !== host) return;
-      this.recoveryBackups = {
-        latest: pair.latest?.snapshot.bytes.slice(0) ?? null,
-        previous: pair.previous?.snapshot.bytes.slice(0) ?? null,
-      };
+      const { withoutMix } = pair, copy = which => (pair[which] ?? withoutMix?.[which])?.snapshot.bytes.slice(0) ?? null;
+      this.recoveryBackups = { latest: copy('latest'), previous: copy('previous'),
+        withoutMix: ['latest', 'previous'].filter(which => withoutMix?.[which]) };
     } finally { await source.close(); }
   }
   hasRecoveryBackup(which) {
@@ -406,9 +407,10 @@ export class BridgeController extends ProjectController {
   }
   async downloadRecoveryBackup(which) {
     if (!this.hasRecoveryBackup(which)) throw new Error('No inspected recovery bundle is available. Claim control to inspect again.');
-    const bytes = this.recoveryBackups[which];
-    downloadBlob(new Blob([bytes], { type: 'application/octet-stream' }), `daewaeb-recovery-${which}.daewaeb-bridge`);
-    this.report(`Inspected ${which} recovery bundle downloaded. No project was opened or modified.`);
+    const bytes = this.recoveryBackups[which], partial = this.recoveryBackups.withoutMix.includes(which);
+    downloadBlob(new Blob([bytes], { type: 'application/octet-stream' }), `daewaeb-recovery-${which}${partial ? '-without-mix' : ''}.daewaeb-bridge`);
+    this.report(partial ? `The ${which} project was downloaded without its attached mix, which could not be read. No project was opened or modified.`
+      : `Inspected ${which} recovery bundle downloaded. No project was opened or modified.`);
   }
   async claim() {
     if (this.bridgeClosed || this.migrating) return false;
@@ -508,7 +510,8 @@ export class BridgeController extends ProjectController {
     } catch (error) {
       this.writable = false;
       host.close();
-      if (!this.bridgeClosed) this.report(`Bridge recovery unavailable: ${error.message}`);
+      const rescue = this.recoveryBackups?.withoutMix.length ? ' Download it without the mix under Checkpoints and recovery.' : '';
+      if (!this.bridgeClosed) this.report(`Bridge recovery unavailable: ${error.message}${rescue}`);
     }
     if (!this.bridgeClosed) emit(this, 'change');
     return this.writable;

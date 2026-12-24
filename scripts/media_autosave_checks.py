@@ -2,17 +2,18 @@
 
 Attaches a 60 second stereo mix, then checks by behaviour and never by timing: saving a project edit decodes no audio
 and writes no audio to IndexedDB, moving a stem keeps every earlier note step in the undo history, undo returns the
-original package byte for byte, and a new page restores the saved state exactly.
+original package byte for byte, and a new page restores the saved state exactly. A second check removes a stored mix and
+expects the Bridge to stay closed, to say so and to offer the intact project without it.
 """
 import argparse
 
 from playwright.sync_api import expect, sync_playwright
 
-from rack_smoke_helpers import SLOW, activate_button, close_studio, open_rack, open_studio
+from rack_smoke_helpers import SLOW, activate_button, close_studio, expect_notice, open_rack, open_studio
 
 SESSION = 'media-autosave'
 NOTE_EDITS = 12
-STEM_MOVES = ['0.9', '0.8', '0.7', '0.6']  # Four whole copies of the package would not fit into the undo history.
+STEM_MOVES = ['0.9', '0.8', '0.7']  # Three whole copies of the package would not fit into the undo history.
 
 # Counts what a decode and a save do on this page. Records are committed only when their transaction completes.
 OBSERVE = """(() => {
@@ -51,7 +52,7 @@ OBSERVE = """(() => {
 
 ATTACH = """async () => {
   const {encodeMediaMix} = await import('/src/core/media-mix.js');
-  const rate = 44100, frames = rate * 60, bytes = new ArrayBuffer(44 + frames * 4), view = new DataView(bytes);
+  const rate = 48000, frames = rate * 60, bytes = new ArrayBuffer(44 + frames * 4), view = new DataView(bytes);
   const text = (at, value) => [...value].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
   text(0, 'RIFF'); view.setUint32(4, bytes.byteLength - 8, true); text(8, 'WAVEfmt '); view.setUint32(16, 16, true);
   view.setUint16(20, 1, true); view.setUint16(22, 2, true); view.setUint32(24, rate, true);
@@ -83,8 +84,22 @@ DIGEST = """window.digest = async bytes => bytes.byteLength + ':' + Array.from(
   new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), n => n.toString(16).padStart(2, '0')).join('')"""
 
 
+def read_bundle(page, path):
+    """Hand a downloaded bundle back to the page and look at what is in it."""
+    page.evaluate("""() => {
+        document.querySelector('#saved-bundle')?.remove();
+        document.body.append(Object.assign(document.createElement('input'), {type: 'file', id: 'saved-bundle'}));
+    }""")
+    page.locator('#saved-bundle').set_input_files(path)
+    return page.evaluate("""async () => {
+        const {readBridgeBundle} = await import('/src/core/bridge-bundle.js');
+        const {project, mediaBytes} = await readBridgeBundle(document.querySelector('#saved-bundle').files[0], {audio: false});
+        return {project, media: mediaBytes && await digest(mediaBytes)};
+    }""")
+
+
 def check_media_autosave(browser, origin):
-    context = browser.new_context(viewport={'width': 1600, 'height': 1000}, accept_downloads=True)
+    context = browser.new_context(accept_downloads=True)
     context.add_init_script(DIGEST)
     context.add_init_script(OBSERVE)
     problems = []
@@ -168,22 +183,68 @@ def check_media_autosave(browser, origin):
         assert rack('return r.project;') == project
         with page.expect_download() as download:
             activate_button(page.locator('#save-bundle'))
-        # Hand the downloaded file back to the page and look at what is in it.
-        page.evaluate("""() => {
-            document.body.append(Object.assign(document.createElement('input'), {type: 'file', id: 'saved-bundle'}));
-        }""")
-        page.locator('#saved-bundle').set_input_files(download.value.path())
-        restored = page.evaluate("""async () => {
-            const {readBridgeBundle} = await import('/src/core/bridge-bundle.js');
-            const {project, mediaBytes} = await readBridgeBundle(document.querySelector('#saved-bundle').files[0], {audio: false});
-            return {project, media: await digest(mediaBytes)};
-        }""")
+        restored = read_bundle(page, download.value.path())
         assert restored == {'project': project, 'media': attached}, restored['media']
         assert not problems, problems
     finally:
         context.close()
     print('Autosave with an attached mix: no decode, copy or rewrite of the audio for project edits, exact restore, '
           'undo steps kept across stem moves: passed', flush=True)
+
+
+# A record as a project edit leaves it, both generations with the one stored mix, and then that mix is gone.
+LOSE_MIX = """async session => {
+  const {BridgeCombinedStore} = await import('/src/core/bridge-combined-store.js');
+  const {encodeBridgeBundle} = await import('/src/core/bridge-bundle.js');
+  const {createProject} = await import('/src/core/project.js');
+  const {bridgeMediaFixture} = await import('/tests/bridge-media-fixture.js');
+  const store = new BridgeCombinedStore(session), media = await bridgeMediaFixture(), named = name => ({...createProject(), name});
+  await store.initializePair(encodeBridgeBundle(named('Newer'), media), encodeBridgeBundle(named('Older'), media));
+  const db = await store.database(), tx = db.transaction(store.storeName, 'readwrite'), records = tx.objectStore(store.storeName);
+  await new Promise((resolve, reject) => {
+    records.getAllKeys().onsuccess = event => { for (const key of event.target.result) if (key.startsWith(session + '/')) records.delete(key); };
+    tx.oncomplete = resolve; tx.onabort = () => reject(tx.error);
+  });
+  await store.close();
+}"""
+
+# Every key and value of the database, comparable.
+CONTENTS = """async () => {
+  const {BridgeCombinedStore} = await import('/src/core/bridge-combined-store.js');
+  const store = new BridgeCombinedStore('any'), db = await store.database();
+  const all = await new Promise((resolve, reject) => {
+    const tx = db.transaction(store.storeName), records = tx.objectStore(store.storeName);
+    const keys = records.getAllKeys(), values = records.getAll();
+    tx.oncomplete = () => resolve([keys.result, values.result]); tx.onabort = () => reject(tx.error);
+  });
+  await store.close();
+  return JSON.stringify(all, (key, value) => value instanceof ArrayBuffer ? Array.from(new Uint8Array(value)) : value);
+}"""
+
+
+def check_media_rescue(browser, origin):
+    context = browser.new_context(accept_downloads=True)
+    context.add_init_script(DIGEST)
+    try:
+        page = context.new_page()
+        page.goto(origin + '/README.md', wait_until='domcontentloaded')
+        page.evaluate(LOSE_MIX, 'media-rescue')
+        before = page.evaluate(CONTENTS)
+        open_rack(page, origin, session='media-rescue', owner=False)
+        expect(page.locator('#owner-badge')).to_have_text('Viewer (read-only)', timeout=SLOW)
+        expect_notice(page, 'could not be read from browser storage. The project itself is intact and nothing was changed.')
+        open_studio(page)
+        expect(page.locator('#rescue-latest')).to_be_visible(timeout=SLOW)
+        for which, name in (('latest', 'Newer'), ('previous', 'Older')):
+            with page.expect_download() as download:
+                activate_button(page.locator('#rescue-' + which))
+            assert download.value.suggested_filename == f'daewaeb-recovery-{which}-without-mix.daewaeb-bridge'
+            rescued = read_bundle(page, download.value.path())
+            assert [rescued['project']['name'], rescued['media']] == [name, None], rescued
+        assert page.evaluate(CONTENTS) == before, 'the rescue changed the stored record'
+    finally:
+        context.close()
+    print('Lost mix: Bridge stays closed and says so, intact projects downloaded without it, nothing written: passed', flush=True)
 
 
 if __name__ == '__main__':
@@ -196,5 +257,6 @@ if __name__ == '__main__':
         browser = launch_browser(playwright, args.browser)
         try:
             check_media_autosave(browser, args.origin)
+            check_media_rescue(browser, args.origin)
         finally:
             browser.close()

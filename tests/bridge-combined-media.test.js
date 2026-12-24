@@ -11,8 +11,13 @@ import { decodeBridgeBundle, encodeBridgeBundle } from '../src/core/bridge-bundl
 import { decodeMediaMix, encodeMediaMix } from '../src/core/media-mix.js';
 import { createProject } from '../src/core/project.js';
 import { SessionHost } from '../src/core/session.js';
-import { MediaRecoveryError, SnapshotRecoveryStore, isToken } from '../src/core/snapshot-recovery.js';
 import { bridgeMediaFixture } from './bridge-media-fixture.js';
+// The recovery modules of commit 542e3f7, the last ones that only know version 1, copied unchanged with
+// `git show 542e3f7:src/core/<name>` because a checkout in CI has no history. Never edit them.
+import { BridgeCombinedStore as OlderCombinedStore } from './bridge-recovery-542e3f7/bridge-combined-store.js';
+import { BridgeProjectRecoveryStore as OlderProjectStore, BridgeWholeStateRecoveryStore as OlderWholeStore }
+  from './bridge-recovery-542e3f7/bridge-project-recovery.js';
+import { queueLocks } from './rack-store-fake.js';
 import { quota, useFakeStorage } from './recovery-page-rig.js';
 
 const session = 'media-recovery', token = 'a'.repeat(32);
@@ -42,7 +47,7 @@ async function openPage(storage) {
     /** Requests of one save, as [name, key]. */
     async watch(action) {
       const seen = [];
-      storage.onOperation = (name, key) => seen.push([name, key === session ? 'record' : 'mix']);
+      storage.onOperation = (name, key) => seen.push([name, key === session ? 'record' : key ? 'mix' : 'keys']);
       try { await action(); } finally { storage.onOperation = null; }
       return seen;
     },
@@ -52,7 +57,7 @@ async function setup(t, { latest, previous = undefined }) {
   const storage = useFakeStorage(t), seed = new BridgeCombinedStore(session);
   await seed.initializePair(latest, previous);
   const data = () => storage.data(BRIDGE_COMBINED_DB);
-  return { storage, data, record: () => data().get(session), mixes: () => [...data().keys()].filter(key => key !== session),
+  return { storage, data, record: () => data().get(session), mixes: () => [...data().keys()].filter(key => key.startsWith(session + '/')),
     page: await openPage(storage), freeze: () => structuredClone(data()) };
 }
 const samples = async action => {
@@ -83,7 +88,7 @@ test('saving a project edit reads, copies, decodes and writes no audio, and both
     let requests;
     assert.equal(await samples(async () => { requests = await page.watch(() => page.save(watched)); }), 0);
     assert.equal(copied, 0);
-    assert.deepEqual(requests, [['get', 'record'], ['getKey', 'mix'], ['put', 'record']]);
+    assert.deepEqual(requests, [['get', 'record'], ['getAllKeys', 'keys'], ['put', 'record']]);
   }
   assert.deepEqual([state(page.snapshots.latest), state(page.snapshots.previous)], [['Fourth', media], ['Third', media]]);
   const reopened = await fresh();
@@ -97,18 +102,22 @@ test('mixes come and go with the generations that use them', async t => {
   assert.equal(h.record().latest.version, 1);
   const quiet = louder(media, 0.1);
   page.attach(media); await page.save();
-  assert.deepEqual([h.mixes().length, h.record().latest.version, h.record().previous.version], [1, 2, 1]);
+  assert.deepEqual([h.mixes().length, h.record().latest.version, h.record().previous.version], [1, 2, 2]);
   const first = h.mixes()[0];
   page.attach(quiet); await page.save();
   assert.equal(h.mixes().length, 2);
   // Undo returns to the mix of the previous generation, which is still stored.
   page.history.prepareUndo().commit();
-  assert.deepEqual(await page.watch(() => page.save()), [['get', 'record'], ['getKey', 'mix'], ['getKey', 'mix'], ['put', 'record']]);
+  assert.deepEqual(await page.watch(() => page.save()), [['get', 'record'], ['getAllKeys', 'keys'], ['put', 'record']]);
   assert.deepEqual([state((await fresh()).latest), state((await fresh()).previous)], [['Start', media], ['Start', quiet]]);
+  const { combined } = page.store, [mix, other] = [page.snapshots.latest.mediaBytes, page.snapshots.previous.mediaBytes];
+  assert.deepEqual([combined.keeps(mix), combined.keeps(other)], [true, true]);
   page.attach(null); await page.save();
   assert.deepEqual(h.mixes(), [first]);
+  assert.deepEqual([combined.keeps(mix), combined.keeps(other)], [true, false]);
   page.rename('No audio'); await page.save();
   assert.deepEqual(h.mixes(), []);
+  assert.equal(combined.keeps(mix), false); // Nor does the page keep a copy of a mix that recovery no longer has.
   assert.deepEqual([h.record().latest.version, h.record().previous.version], [1, 1]);
   // Undo of the detach needs the audio again after recovery has let go of it.
   page.history.prepareUndo().commit(); page.history.prepareUndo().commit(); await page.save();
@@ -143,7 +152,7 @@ test('records written before mixes had their own key still load, save, rotate an
     assert.equal(page.snapshots.token, token);
     assert.deepEqual(h.record(), { token, latest, previous });
     page.rename('C'); await page.save();
-    assert.deepEqual(h.record().previous, latest);
+    assert.deepEqual((await new BridgeCombinedStore(session).readPair()).previous.snapshot, latest);
     page.rename('D'); await page.save();
     const kept = decodeBridgeBundle(latest.bytes).mediaBytes;
     assert.deepEqual([state((await fresh()).latest), state((await fresh()).previous)], [['D', kept], ['C', kept]]);
@@ -151,39 +160,157 @@ test('records written before mixes had their own key still load, save, rotate an
   }
 });
 
-// The inspection every published version before this layout used, for the page that is still open in an older tab.
-function olderInspect(record) {
-  const exact = (value, keys) => value && typeof value === 'object' && Reflect.ownKeys(value).length === keys.length &&
-    keys.every(key => Object.hasOwn(value, key));
-  const decode = snapshot => {
-    if (!exact(snapshot, ['version', 'session', 'bytes']) || snapshot.version !== 1 || snapshot.session !== session) return null;
-    try { return { snapshot, bundle: decodeBridgeBundle(snapshot.bytes) }; } catch { return null; }
+const older = { whole: () => new OlderWholeStore(session), project: () => new OlderProjectStore(session), combined: () => new OlderCombinedStore(session) };
+/** Everything the older page can do with a record: it must refuse all of it and leave every stored byte alone. */
+async function olderRefuses(h, codes, label) {
+  const before = h.freeze(), token = h.record().token, edit = named('Older edit');
+  const expected = { token, latest: { project: base, mediaBytes: null, savedAt: null }, previous: null };
+  const refused = async (action, name) => {
+    await assert.rejects(action, error => codes.includes(error.code), `${label}: ${name}`);
+    assert.deepEqual(h.data(), before, `${label}: ${name}`);
   };
-  if (record === undefined) return { token: null, snapshot: null, recoveredPrevious: false };
-  if (!exact(record, ['token', 'latest', 'previous']) || !isToken(record.token)) throw new MediaRecoveryError('Invalid record.', 'invalid-record');
-  const latest = decode(record.latest), previous = decode(record.previous);
-  if (latest) return { token: record.token, ...latest, recoveredPrevious: false };
-  if (previous) throw new MediaRecoveryError('Review the previous bundle.', 'review-required');
-  throw new MediaRecoveryError('No valid snapshot.', 'invalid-record');
+  await refused(older.whole().read(), 'open');
+  await refused(older.whole().saveIfCurrent({ project: edit, mediaBytes: null }, expected), 'save');
+  await refused(older.project().read(), 'project-only open');
+  await refused(older.project().saveIfCurrent(edit, expected), 'project-only save');
+  await assert.rejects(older.combined().initializePair(bundle(edit, null)), { code: 'conflict' }, label);
+  assert.deepEqual(h.data(), before, label);
 }
+const generations = async store => {
+  const { latest, previous } = await store.read();
+  return [state(latest), state(previous)];
+};
 
-test('a page that only knows the older form cannot open, overwrite or replace a newer record', async t => {
-  const media = await bridgeMediaFixture(), h = await setup(t, { latest: bundle(named('Start'), null) }), { page } = h;
-  const older = () => new SnapshotRecoveryStore({ dbName: BRIDGE_COMBINED_DB, storeName: 'snapshots', inspect: olderInspect,
-    snapshot: bytes => ({ version: 1, session, bytes: bytes.slice(0) }), conflictMessage: 'Changed.' }, session);
-  const tab = older(), read = await tab.read();
-  assert.equal(read.token, page.snapshots.token);
-  page.attach(media);
-  for (const code of ['review-required', 'invalid-record']) { // The previous generation is first still in the older form.
-    page.rename(code); await page.save();
-    const before = h.freeze();
-    await assert.rejects(tab.read(), { code });
-    for (const expected of [read.token, page.snapshots.token])
-      await assert.rejects(tab.save(bundle(named('Older edit'), null), expected), { code });
-    await assert.rejects(tab.initializePair(bundle(named('Older edit'), null)), { code: 'conflict' });
-    assert.deepEqual(h.data(), before);
+test('a page that only knows version 1 refuses every record with a mix in either generation and shares every other one', async t => {
+  const media = await bridgeMediaFixture(), other = louder(media, 0.2);
+  const forms = { 'mix': media, 'no mix': null, 'none': undefined };
+  for (const [first, latest] of Object.entries(forms)) for (const [second, previous] of Object.entries(forms)) {
+    if (latest === undefined) continue; // No save leaves a record without a latest generation; damage is tested below.
+    for (const how of ['created', 'saved']) {
+      const label = `latest ${first}, previous ${second}, ${how}`, own = previous && other;
+      if (how === 'saved' && previous === undefined) continue;
+      const h = await setup(t, how === 'created'
+        ? { latest: bundle(named('B'), latest), previous: previous === undefined ? undefined : bundle(named('A'), own) }
+        : { latest: bundle(named('Seed'), louder(media, 0.9)) }), { page } = h;
+      if (how === 'saved') for (const [name, mix] of [['A', own], ['B', latest]]) {
+        page.history.prepareReplace(named(name), mix).commit();
+        await page.save();
+      }
+      const want = [['B', latest], previous === undefined ? null : ['A', own]];
+      assert.deepEqual(await generations(new BridgeWholeStateRecoveryStore(session)), want, label);
+      assert.equal(h.mixes().length, want.filter(item => item?.[1]).length, label);
+      if (h.mixes().length) {
+        await olderRefuses(h, ['invalid-record'], label);
+        // It reads neither generation, so it cannot take one of them for the whole record either.
+        await assert.rejects(older.combined().readPair(), { code: 'invalid-record' }, label);
+        assert.deepEqual([h.record().latest.version, h.record().previous?.version ?? 2], [2, 2], label);
+      } else {
+        const tab = older.whole(), read = await tab.read();
+        assert.deepEqual([state(read.latest), state(read.previous)], want, label);
+        assert.deepEqual(await generations(older.project()), want.map(item => item && [item[0], undefined]), label);
+        await tab.saveIfCurrent({ project: named('Older edit'), mediaBytes: null }, read);
+        assert.deepEqual(await generations(new BridgeWholeStateRecoveryStore(session)), [['Older edit', null], want[0]], label);
+      }
+    }
   }
-  assert.deepEqual(state((await fresh()).latest), ['invalid-record', media]);
+  useFakeStorage(t);
+  assert.deepEqual(await older.whole().read(), await fresh(), 'no record');
+});
+
+test('after Detach mix an older page can use the record again as soon as no generation has a mix, with both of them', async t => {
+  const media = await bridgeMediaFixture(), h = await setup(t, { latest: bundle(named('Start'), null) }), { page } = h;
+  assert.deepEqual(await generations(older.whole()), [['Start', null], null]);
+  for (const step of [() => page.attach(media), () => page.rename('With mix'), () => page.attach(null)]) {
+    step(); await page.save();
+    await olderRefuses(h, ['invalid-record'], String(step));
+  }
+  assert.deepEqual(await generations(page.store), [['With mix', null], ['With mix', media]]);
+  page.rename('Without mix'); await page.save();
+  assert.deepEqual(await generations(older.whole()), [['Without mix', null], ['With mix', null]]);
+  assert.deepEqual([h.record().latest.version, h.record().previous.version, h.mixes()], [1, 1, []]);
+});
+
+test('an older page never writes over a record of which it can read only the previous generation', async t => {
+  const media = await bridgeMediaFixture(), h = await setup(t, { latest: bundle(named('B'), null), previous: bundle(named('A'), null) });
+  const plain = h.record().previous;
+  await h.page.store.close();
+  for (const [name, previous, codes] of [['no mix', plain, ['review-required']], ['mix inside', v1(named('A'), media), ['review-required']], ['none', null, ['invalid-record']]]) {
+    h.data().set(session, { token, latest: null, previous });
+    await olderRefuses(h, codes, `latest none, previous ${name}`);
+  }
+});
+
+// What the first version of this layout wrote: each generation in the form its own mix asked for.
+const id = 'd'.repeat(32), v2 = (project, media = id) => ({ version: 2, session, bytes: bundle(project, null), media });
+
+test('records in which only one generation is separated still load, and the next save gives both one form', async t => {
+  const media = await bridgeMediaFixture(), quiet = louder(media, 0.1);
+  for (const [latest, previous, want] of [
+    [v1(named('B'), null), v2(named('A')), [['B', null], ['A', media]]],
+    [v2(named('B')), v1(named('A'), null), [['B', media], ['A', null]]],
+    [v2(named('B')), v1(named('A'), media), [['B', media], ['A', media]]],
+    [v2(named('B')), v1(named('A'), quiet), [['B', media], ['A', quiet]]],
+    [v2(named('B')), null, [['B', media], null]],
+  ]) {
+    const h = await setup(t, { latest: bundle(named('Seed'), null) });
+    h.data().set(session, { token, latest, previous }).set(session + '/' + id, media);
+    const page = await openPage(h.storage);
+    assert.deepEqual([state(page.snapshots.latest), state(page.snapshots.previous)], want);
+    page.attach(quiet); page.rename('C'); await page.save();
+    assert.deepEqual(await generations(new BridgeWholeStateRecoveryStore(session)), [['C', quiet], want[0]]);
+    assert.deepEqual([h.record().latest.version, h.record().previous.version], [2, 2]);
+    await olderRefuses(h, ['invalid-record'], 'after one save');
+  }
+});
+
+test('one stored mix serves both generations, also when an older version kept a copy inside each', async t => {
+  const media = await bridgeMediaFixture(), h = await setup(t, { latest: bundle(named('Seed'), null) });
+  h.data().set(session, { token, latest: v1(named('B'), media), previous: v1(named('A'), media) });
+  const page = await openPage(h.storage);
+  page.rename('C'); await page.save();
+  assert.equal(h.mixes().length, 1);
+  assert.equal(h.record().latest.media, h.record().previous.media);
+  assert.deepEqual(await generations(new BridgeWholeStateRecoveryStore(session)), [['C', media], ['B', media]]);
+});
+
+test('a save removes the mixes of its own session that no generation names, by key alone', async t => {
+  const media = await bridgeMediaFixture(), other = louder(media, 0.2);
+  const h = await setup(t, { latest: bundle(named('Seed'), null) });
+  // An older page has just overwritten a record of which it could read only the latest generation.
+  h.data().set(session, { token, latest: v1(named('Detached'), null), previous: v2(named('Attached')) }).set(session + '/' + id, media);
+  const waiting = await openPage(h.storage); // A page that still holds the record as it was before.
+  assert.deepEqual(state(waiting.snapshots.previous), ['Attached', media]);
+  const tab = older.whole();
+  await tab.saveIfCurrent({ project: named('Older edit'), mediaBytes: null }, await tab.read());
+  assert.deepEqual(h.mixes(), [session + '/' + id]);
+  h.data().set(session + '/' + 'e'.repeat(32), other);
+  const neighbours = [`${session}-2/${id}`, `${session}0/${id}`, `${session.slice(1)}/${id}`, `x${session}/${id}`];
+  for (const key of neighbours) h.data().set(key, other);
+  const page = await openPage(h.storage);
+  page.rename('Newer edit');
+  assert.deepEqual(await page.watch(() => page.save()),
+    [['get', 'record'], ['getAllKeys', 'keys'], ['delete', 'mix'], ['delete', 'mix'], ['put', 'record']]);
+  assert.deepEqual([...h.data().keys()].sort(), [session, ...neighbours].sort());
+  // The page with the older record is told so, writes nothing, and still has its audio once it has read the record again.
+  waiting.rename('Late');
+  const before = h.freeze();
+  await assert.rejects(waiting.save(), { code: 'conflict' });
+  assert.deepEqual(h.data(), before);
+  const { mediaBytes } = waiting.snapshots.previous;
+  waiting.snapshots = await waiting.store.read();
+  waiting.attach(mediaBytes); await waiting.save();
+  assert.deepEqual(await generations(new BridgeWholeStateRecoveryStore(session)), [['Late', media], ['Newer edit', null]]);
+  assert.equal(h.mixes().length, 1);
+});
+
+test('of two saves that overlap one wins, and the other leaves neither a change nor a mix behind', async t => {
+  const media = await bridgeMediaFixture(), h = await setup(t, { latest: bundle(named('Start'), media) }), { page } = h;
+  const rival = await openPage(h.storage);
+  page.attach(louder(media, 0.2)); rival.attach(louder(media, 0.3));
+  const results = await Promise.allSettled([page.save(), rival.save()]);
+  assert.deepEqual(results.map(({ status, reason }) => reason?.code ?? status), ['fulfilled', 'conflict']);
+  assert.deepEqual(await generations(new BridgeWholeStateRecoveryStore(session)), [['Start', louder(media, 0.2)], ['Start', media]]);
+  assert.equal(h.mixes().length, 2);
 });
 
 test('compare-and-swap refuses a stale or changed review and leaves every stored byte alone', async t => {
@@ -211,8 +338,12 @@ test('compare-and-swap refuses a stale or changed review and leaves every stored
   await change('conflict', data => { data.get(session).previous.bytes = bundle(named('Swapped'), null); });
   await change('conflict', data => { data.get(session).previous = null; });
   await change('review-required', data => { data.get(session).latest.bytes = new ArrayBuffer(1); });
-  await change('invalid-record', data => { for (const key of h.mixes()) data.delete(key); });
+  await change('review-required', data => { for (const key of h.mixes()) data.delete(key); });
   await change('conflict', data => { data.get(session).previous.media = 'b'.repeat(32); });
+  await change('conflict', data => { // The same project with another mix, both intact.
+    data.get(session).previous.media = 'b'.repeat(32);
+    data.set(session + '/' + 'b'.repeat(32), louder(media, 0.7));
+  });
   await page.save();
   assert.equal((await fresh()).latest.project.name, 'Stale');
 });
@@ -242,11 +373,124 @@ test('damage to the latest generation leaves the previous one whole and waiting 
     const repair = new BridgeCombinedStore(session);
     await repair.save(bundle(named('C'), media), (await repair.read()).token);
     assert.deepEqual([state((await fresh()).latest), state((await fresh()).previous)], [['C', media], ['A', other]], name);
-    assert.equal(h.mixes().filter(key => [h.record().latest, h.record().previous].some(item => key.endsWith(item.media))).length, 2, name);
+    assert.deepEqual(h.mixes().sort(), [h.record().latest, h.record().previous].map(item => session + '/' + item.media).sort(), name);
   }
-  const h = await setup(t, { latest: bundle(named('B'), media) });
+});
+
+test('a project whose mix cannot be read is offered without it, is not opened and is not written over', async t => {
+  const media = await bridgeMediaFixture(), other = louder(media, 0.2);
+  const lose = {
+    missing: (data, key) => data.delete(key),
+    cut: (data, key) => data.set(key, data.get(key).slice(0, -1)),
+    'of another type': (data, key) => data.set(key, 'text'),
+  };
+  const offered = async () => {
+    const pair = await new BridgeCombinedStore(session).readPair(), of = entry => entry && decodeBridgeBundle(entry.snapshot.bytes);
+    return [pair.latest, pair.previous, pair.withoutMix.latest, pair.withoutMix.previous].map(entry => state(of(entry)));
+  };
+  for (const [name, damage] of Object.entries(lose)) {
+    // The usual state: a project edit, so both generations name the one stored mix.
+    let h = await setup(t, { latest: bundle(named('A'), media) }), { page } = h;
+    page.rename('B'); await page.save();
+    assert.equal(h.mixes().length, 1);
+    damage(h.data(), h.mixes()[0]);
+    let before = h.freeze();
+    await assert.rejects(fresh(), { code: 'review-required', message: /mix.*could not be read.*project.*intact/i }, name);
+    for (const store of [new BridgeCombinedStore(session), new BridgeProjectRecoveryStore(session)])
+      await assert.rejects(store.read(), { code: 'review-required' }, name);
+    await assert.rejects(new BridgeCombinedStore(session).save(bundle(named('Repair'), null), h.record().token), { code: 'review-required' }, name);
+    await assert.rejects(new BridgeRecoveryAuthority(session).inspect(() => {}), { code: 'review-required' }, name);
+    assert.deepEqual(await offered(), [null, null, ['B', null], ['A', null]], name);
+    assert.deepEqual(h.data(), before, name);
+    // The page that wrote it: a mix that has gone is noticed by its next save, a damaged one when it reads again.
+    if (name === 'missing') { page.rename('C'); await assert.rejects(page.save(), { code: 'review-required' }, name); }
+    await assert.rejects(page.store.read(), { code: 'review-required' }, name);
+    assert.deepEqual(h.data(), before, name);
+
+    // With another mix in the previous generation both are offered: that one complete, the latest without its mix.
+    h = await setup(t, { latest: bundle(named('B'), media), previous: bundle(named('A'), other) });
+    damage(h.data(), session + '/' + h.record().latest.media);
+    before = h.freeze();
+    await assert.rejects(fresh(), { code: 'review-required', message: /mix.*could not be read/i }, name);
+    assert.deepEqual(await offered(), [null, ['A', other], ['B', null], null], name);
+    assert.deepEqual(h.data(), before, name);
+  }
+  // Without an intact project there is nothing to offer, and a lost mix is still no reason to open a record for projects only.
+  const h = await setup(t, { latest: bundle(named('B'), null), previous: bundle(named('A'), media) });
   h.data().delete(h.mixes()[0]);
+  await assert.rejects(new BridgeProjectRecoveryStore(session).read(), { code: 'media-unsupported' });
+  assert.deepEqual(await generations(new BridgeWholeStateRecoveryStore(session)), [['B', null], null]);
+  for (const item of [h.record().latest, h.record().previous]) item.bytes = new ArrayBuffer(1);
   await assert.rejects(fresh(), { code: 'invalid-record' });
+  await assert.rejects(new BridgeCombinedStore(session).readPair(), { code: 'invalid-record' });
+});
+
+test('the Bridge offers the intact project of a lost mix for download, says so and stays closed', async t => {
+  const media = await bridgeMediaFixture(), h = await setup(t, { latest: bundle(named('A'), media) });
+  h.page.rename('B'); await h.page.save();
+  h.data().delete(h.mixes()[0]);
+  const before = h.freeze(), files = [];
+  const own = { document: Object.assign(new EventTarget(), { createElement: () => ({ click() { files.push([this.download, this.href]); } }) }),
+    navigator: { locks: queueLocks() } };
+  const saved = Object.keys(own).map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
+  for (const [name, value] of Object.entries(own)) Object.defineProperty(globalThis, name, { configurable: true, value });
+  const { createObjectURL } = URL;
+  const blobs = [];
+  URL.createObjectURL = blob => { blobs.push(blob); return createObjectURL.call(URL, blob); };
+  const bridge = new BridgeController(session);
+  try {
+    assert.equal(await bridge.claim(), false);
+    assert.equal(bridge.writable, false);
+    assert.match(bridge.statusText, /unavailable: .*mix.*could not be read.*project.*intact.*Download it without the mix/i);
+    for (const [which, name] of [['latest', 'B'], ['previous', 'A']]) {
+      assert.equal(bridge.hasRecoveryBackup(which), true);
+      await bridge.downloadRecoveryBackup(which);
+      assert.match(bridge.statusText, new RegExp(`${which} project.*without its .*mix.*could not be read`, 'i'));
+      assert.equal(files.at(-1)[0], `daewaeb-recovery-${which}-without-mix.daewaeb-bridge`);
+      assert.deepEqual(state(decodeBridgeBundle(await blobs.at(-1).arrayBuffer())), [name, null]);
+    }
+    assert.equal(await bridge.claim(), false); // Asking again changes nothing either.
+    assert.deepEqual(h.data(), before);
+  } finally {
+    await bridge.close();
+    await bridge._recoveryClose;
+    URL.createObjectURL = createObjectURL;
+    for (const [name, value] of saved) if (value) Object.defineProperty(globalThis, name, value); else delete globalThis[name];
+  }
+});
+
+test('a store that has not read the record keeps both generations when it saves the identical bundle', async t => {
+  const media = await bridgeMediaFixture(), h = await setup(t, { latest: bundle(named('B'), media), previous: bundle(named('A'), media) });
+  const before = h.freeze(), { token } = h.record();
+  assert.equal(await new BridgeCombinedStore(session).save(bundle(named('B'), media), token), token);
+  assert.equal((await new BridgeWholeStateRecoveryStore(session).saveIfCurrent({ project: named('B'), mediaBytes: media }, h.page.snapshots)).token, token);
+  assert.deepEqual(h.data(), before);
+  // Another project with the same mix uses the stored copy of it.
+  await new BridgeCombinedStore(session).save(bundle(named('C'), media), token);
+  assert.deepEqual(h.mixes(), [...before.keys()].filter(key => key !== session));
+  assert.deepEqual(await generations(new BridgeWholeStateRecoveryStore(session)), [['C', media], ['B', media]]);
+});
+
+test('a store for projects only refuses a state with a mix every time', async t => {
+  const media = await bridgeMediaFixture(), h = await setup(t, { latest: bundle(named('B'), null) }), before = h.freeze();
+  const store = new BridgeWholeStateRecoveryStore(session, { projectOnly: true }), reviewed = await store.read();
+  h.page.attach(media);
+  for (const round of [1, 2, 3]) {
+    await assert.rejects(store.saveIfCurrent(h.page.capture(), reviewed), { code: 'media-unsupported' }, `save ${round}`);
+    assert.deepEqual(h.data(), before);
+  }
+});
+
+test('a save uses the reviewed generations as they were when it was called', async t => {
+  const media = await bridgeMediaFixture(), h = await setup(t, { latest: bundle(named('B'), media), previous: bundle(named('A'), media) }), { page } = h;
+  const expected = page.snapshots;
+  assert.equal(page.store.combined.keeps(expected.latest.mediaBytes), true);
+  page.rename('C');
+  const pending = page.save();
+  expected.latest.project.name = 'Changed later'; expected.previous.project.name = 'Changed later too';
+  await pending;
+  assert.deepEqual([state(page.snapshots.latest), state(page.snapshots.previous)], [['C', media], ['B', media]]);
+  assert.deepEqual(await fresh(), page.snapshots);
 });
 
 test('a save that runs out of space at any request changes nothing and can be repeated', async t => {
@@ -257,7 +501,7 @@ test('a save that runs out of space at any request changes nothing and can be re
     page.attach(third);
     const before = h.freeze(), reviewed = page.snapshots;
     let count = 0, failed = null;
-    h.storage.onOperation = (name, key) => { if (count++ === failing) { failed = `${name} ${key === session ? 'record' : 'mix'}`; throw quota(); } };
+    h.storage.onOperation = (name, key) => { if (count++ === failing) { failed = `${name} ${key === session ? 'record' : key ? 'mix' : 'keys'}`; throw quota(); } };
     const result = await page.save().then(() => null, error => error);
     h.storage.onOperation = null;
     if (!failed) { assert.equal(result, null); break; }
@@ -273,13 +517,14 @@ test('a save that runs out of space at any request changes nothing and can be re
     assert.deepEqual((await page.watch(() => page.save())).filter(([name]) => name === 'put'), [['put', 'record']], failed);
     assert.deepEqual(state((await fresh()).latest), ['Later', third]);
   }
-  assert.deepEqual(steps, ['get record', 'getKey mix', 'getKey mix', 'put mix', 'delete mix', 'put record']);
+  assert.deepEqual(steps, ['get record', 'getAllKeys keys', 'put mix', 'delete mix', 'put record']);
 });
 
 test('sessions never share or remove the mix of another one', async t => {
   const media = await bridgeMediaFixture(), h = await setup(t, { latest: bundle(named('Start'), media) }), { page } = h;
   const neighbour = new BridgeCombinedStore(session + '-2');
   await neighbour.initializePair(bundle(named('Next door'), media));
+  assert.equal(h.mixes().length, 1);
   page.attach(null); await page.save();
   page.rename('Later'); await page.save();
   const kept = await neighbour.read();

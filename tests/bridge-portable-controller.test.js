@@ -518,6 +518,15 @@ test('undo steps lost to the size of the audio are told, with the result of a re
     assert.deepEqual([bridge.undoDepth, bridge.mediaControls.name], [3, 'Mix 6']);
     assert.equal(bridge.statusText, 'Mix attached. Playback is stopped. The oldest undo step was dropped: the audio in the undo history reached its size limit.');
   } finally { h.close(); }
+  // Undoing all of three long mixes leaves only redo steps, one more than fits.
+  const again = setup();
+  again.bridge.store = again.bridge.combinedStore;
+  try {
+    for (const code of [1, 2, 3]) await again.bridge.attachMix(mix(code, 60));
+    for (let i = 0; i < 3; i++) await again.bridge.undo();
+    assert.deepEqual([again.bridge.undoDepth, again.bridge.redoDepth], [0, 2]);
+    assert.equal(again.bridge.statusText, 'The furthest redo step was dropped: the audio in the undo history reached its size limit.');
+  } finally { again.close(); }
 });
 
 

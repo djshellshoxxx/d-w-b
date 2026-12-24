@@ -29,45 +29,60 @@ export function createCombinedSnapshot(session, bytes) {
 }
 
 // A stored snapshot has one of two forms:
-//   version 1: {version, session, bytes}, bytes being the whole bundle. Written for a project without a mix, and
-//              read with a mix inside, because older versions of this page stored it that way.
-//   version 2: {version, session, bytes, media}, bytes being the bundle without its mix and media the id of that mix.
+//   version 1: {version, session, bytes}, bytes being the whole bundle. Older versions of this page know only this form
+//              and also stored a mix inside it, which is still read.
+//   version 2: {version, session, bytes, media}, bytes being the bundle without its mix and media the id of that mix or
+//              null. Older versions cannot read it.
+// Both generations of a record are written in the same form: version 2 while either has a mix, otherwise version 1. An
+// older page that can read the latest generation takes the record over, sees a previous one in the other form as absent
+// and writes over it. When it can read neither, it refuses to open or write the record.
 // A mix is stored once under a key of its own in the same object store, so every change to it commits or aborts with
 // its record, and saving a project edit neither reads nor rewrites the audio. Its id is random and its bytes are never
-// replaced. A page that only knows version 1 finds no valid snapshot here and refuses to write.
-const separated = snapshot => snapshot?.version === 2 && isToken(snapshot.media);
-const mediaIds = record => new Set([record?.latest, record?.previous].filter(separated).map(snapshot => snapshot.media));
-const readMix = bytes => {
-  try { return { bytes, mix: inspectMediaMix(bytes) }; } catch { return null; }
+// replaced.
+const separated = stored => stored?.version === 2 && exact(stored, ['version', 'session', 'bytes', 'media']) &&
+  (stored.media === null || isToken(stored.media));
+const mediaIds = record => new Set([record?.latest, record?.previous].filter(separated).map(stored => stored.media).filter(Boolean));
+const readMix = (id, bytes) => {
+  try { return { id, bytes, info: inspectMediaMix(bytes) }; } catch { return null; }
 };
 
-function decodeSnapshot(stored, session, mixes) {
+/** One generation in memory, in the same shape whatever form it is stored in. */
+class Generation {
+  /** @param mix {id, bytes, info}, null for a project without one, undefined when its stored mix cannot be read */
+  constructor(session, project, projectBytes, mix) { Object.assign(this, { session, project, projectBytes, mix }); }
+  get lostMix() { return this.mix === undefined; }
+  get bundle() { return { project: this.project, mediaBytes: this.mix?.bytes ?? null, mix: this.mix?.info ?? null }; }
+  /** The complete bundle. With a mix every use makes a copy of it. */
+  get bytes() { return this.mix ? addBundleMedia(this.projectBytes, this.mix.bytes) : this.projectBytes; }
+  get snapshot() { return { version: 1, session: this.session, bytes: this.bytes }; }
+}
+
+function decodeGeneration(stored, session, mixes) {
   if (stored?.session !== session) return null;
   try {
-    if (stored.version === 1 && exact(stored, ['version', 'session', 'bytes']))
-      return { stored, snapshot: stored, bundle: decodeBridgeBundle(stored.bytes, { audio: false }) };
-    if (!separated(stored) || !exact(stored, ['version', 'session', 'bytes', 'media'])) return null;
-    const { project, mediaBytes } = decodeBridgeBundle(stored.bytes), media = mixes.get(stored.media);
-    if (mediaBytes !== null || !media) return null;
-    return {
-      stored, bundle: { project, mediaBytes: media.bytes, mix: media.mix },
-      // Whoever takes the snapshot out of the store gets the complete bundle, whatever form it is stored in.
-      get snapshot() { return { version: 1, session, bytes: addBundleMedia(stored.bytes, media.bytes) }; },
-    };
+    const own = separated(stored);
+    if (!own && !(stored.version === 1 && exact(stored, ['version', 'session', 'bytes']))) return null;
+    const { project, mediaBytes, mix: info } = decodeBridgeBundle(stored.bytes, { audio: false });
+    if (mediaBytes === null)
+      return new Generation(session, project, stored.bytes, own && stored.media !== null ? mixes.get(stored.media) : null);
+    return own ? null : new Generation(session, project, removeBundleMedia(stored.bytes), { id: newToken(), bytes: mediaBytes, info });
   } catch { return null; }
 }
 
+/** `withoutMix` holds the intact projects whose mix cannot be read. They never count as a valid generation. */
 export function inspectCombinedRecord(record, session, mixes = new Map()) {
   validateSession(session);
   if (record === undefined)
     return { token: null, snapshot: null, bundle: null, recoveredPrevious: false };
   if (!exact(record, ['token', 'latest', 'previous']) || !isToken(record.token))
     throw new MediaRecoveryError('Invalid combined Bridge recovery record.', 'invalid-record');
-  const latest = decodeSnapshot(record.latest, session, mixes);
-  const previous = decodeSnapshot(record.previous, session, mixes);
+  const found = [record.latest, record.previous].map(stored => decodeGeneration(stored, session, mixes));
+  if (!found.some(Boolean)) throw new MediaRecoveryError('No valid combined Bridge snapshot. Open a portable project backup.', 'invalid-record');
+  const [latest, previous] = found.map(item => (item?.lostMix ? null : item));
+  const withoutMix = found.map(item => (item?.lostMix ? item : null));
   const valid = latest ?? previous;
-  if (!valid) throw new MediaRecoveryError('No valid combined Bridge snapshot. Open a portable project backup.', 'invalid-record');
-  return { token: record.token, snapshot: valid.stored, bundle: valid.bundle, latest, previous, recoveredPrevious: !latest };
+  return { token: record.token, snapshot: valid, bundle: valid?.bundle ?? null, latest, previous, recoveredPrevious: !latest,
+    withoutMix: { latest: withoutMix[0], previous: withoutMix[1] } };
 }
 
 // The entire bundle, including explicit no-media state, rotates under one CAS
@@ -75,115 +90,131 @@ export function inspectCombinedRecord(record, session, mixes = new Map()) {
 // Callers must hold the session lock and explicitly handle fallback; never
 // merge these snapshots with the independent legacy project/media stores.
 export class BridgeCombinedStore extends SnapshotRecoveryStore {
-  // Mixes of the stored record by id, each {bytes, mix}. The bytes are also what `read` and `keep` hand out as
+  // Mixes of the stored record by id, each {id, bytes, info}. The bytes are also what `read` and `keep` hand out as
   // review copies: callers must not write to them.
   #held = new Map();
   #known = new WeakMap(); // media key (see BridgeStateHistory.captureMedia) -> id
-  #prepared = new WeakMap(); // version 2 snapshot made here -> its mix
+  #inspectPair;
 
   constructor(session, { projectOnly = false, requireValidLatest = false } = {}) {
-    // A session never contains '/', so these keys cannot meet the key of a record.
+    // A session never contains '/', so these keys cannot meet the key of a record or those of another session.
     const mediaKey = id => session + '/' + id;
+    const inspectPair = (record, parts) => inspectCombinedRecord(record, session, parts?.mixes);
     super({
       dbName: BRIDGE_COMBINED_DB,
       storeName: BRIDGE_COMBINED_STORE,
       load: (record, store, mode, next) => {
-        const ids = mediaIds(record), mixes = new Map();
-        for (const id of this.#held.keys()) if (!ids.has(id)) this.#held.delete(id);
-        let waiting = ids.size;
-        if (!waiting) next(mixes);
-        for (const id of ids) {
-          const held = this.#held.get(id), trusted = held && mode === 'readwrite';
-          // A save only has to know that a mix this page has read or written is still there. A read reads it again.
-          const request = trusted ? store.getKey(mediaKey(id)) : store.get(mediaKey(id));
-          request.onsuccess = () => {
-            const { result } = request;
-            let mix = null;
-            if (trusted) mix = result === undefined ? null : held;
-            else if (result instanceof ArrayBuffer) mix = held && sameBytes(held.bytes, result) ? held : readMix(result);
-            if (mix) { mixes.set(id, mix); this.#held.set(id, mix); }
-            if (--waiting === 0) next(mixes);
-          };
-        }
+        const mixes = new Map();
+        const load = keys => {
+          let waiting = 1;
+          const done = () => { if (--waiting === 0) next({ mixes, keys }); };
+          for (const id of mediaIds(record)) {
+            const held = this.#held.get(id);
+            if (held && keys) {
+              // A save only has to know that a mix this page has read or written is still there. A read reads it again.
+              if (keys.includes(mediaKey(id))) mixes.set(id, held);
+              continue;
+            }
+            waiting++;
+            const request = store.get(mediaKey(id));
+            request.onsuccess = () => {
+              const { result } = request;
+              const mix = held && result instanceof ArrayBuffer && sameBytes(held.bytes, result) ? held : readMix(id, result);
+              if (mix) { mixes.set(id, mix); this.#held.set(id, mix); }
+              done();
+            };
+          }
+          done();
+        };
+        if (mode !== 'readwrite') { load(null); return; }
+        const request = store.getAllKeys();
+        request.onsuccess = () => load(request.result.filter(key => typeof key === 'string' && key.startsWith(mediaKey(''))));
       },
-      write: (store, record, key, stored, mixes) => {
-        const kept = mediaIds(record);
-        for (const id of kept) if (!mixes.has(id)) {
-          const mix = this.#prepared.get([record.latest, record.previous].find(snapshot => snapshot?.media === id));
-          store.put(mix.bytes, mediaKey(id));
-          this.#held.set(id, mix);
-        }
-        for (const id of mediaIds(stored)) if (!kept.has(id)) {
-          store.delete(mediaKey(id));
-          this.#held.delete(id);
-        }
-        store.put(record, key);
+      write: (store, { token, latest, previous }, key, { mixes, keys }) => {
+        const present = [...mixes.values()], kept = new Map();
+        const place = generation => {
+          if (!generation?.mix) return null;
+          let mix = present.find(({ bytes }) => sameBytes(bytes, generation.mix.bytes));
+          if (!mix) {
+            present.push(mix = generation.mix);
+            store.put(mix.bytes, mediaKey(mix.id));
+          }
+          kept.set(mix.id, mix);
+          return mix.id;
+        };
+        const media = [latest, previous].map(place);
+        const stored = (generation, id) => generation && (kept.size
+          ? { version: 2, session, bytes: generation.projectBytes, media: id } : generation.snapshot);
+        // Whatever else is stored for this session belongs to no generation: a mix that has just left the record, or one
+        // that an older page left behind when it wrote over a record it could not read.
+        for (const other of keys) if (!kept.has(other.slice(mediaKey('').length))) store.delete(other);
+        store.put({ token, latest: stored(latest, media[0]), previous: stored(previous, media[1]) }, key);
+        this.#held = kept;
       },
-      inspect: (record, mixes) => {
-        const result = inspectCombinedRecord(record, session, mixes);
-        if ((projectOnly || requireValidLatest) && result.recoveredPrevious)
-          throw new MediaRecoveryError('Combined recovery requires explicit review of the previous bundle.', 'review-required');
-        if (projectOnly && result.token !== null) {
-          if ([result.latest, result.previous].some(item => item && item.bundle.mediaBytes !== null))
-            throw new MediaRecoveryError('Combined recovery contains audio media. This Bridge cannot open it yet; all stored bytes are preserved.', 'media-unsupported');
-        }
+      inspect: (record, parts) => {
+        const result = inspectPair(record, parts);
+        if (result.token === null) return result;
+        const { withoutMix } = result;
+        if (!result.snapshot || ((projectOnly || requireValidLatest) && result.recoveredPrevious))
+          throw new MediaRecoveryError(!result.snapshot || withoutMix.latest
+            ? 'The audio mix attached to the saved project could not be read from browser storage. The project itself is intact and nothing was changed.'
+            : 'Combined recovery requires explicit review of the previous bundle.', 'review-required');
+        if (projectOnly && [result.latest, result.previous, withoutMix.latest, withoutMix.previous].some(item => item && item.mix !== null))
+          throw new MediaRecoveryError('Combined recovery contains audio media. This Bridge cannot open it yet; all stored bytes are preserved.', 'media-unsupported');
         return result;
       },
       snapshot: value => {
-        if (this.#prepared.has(value)) return value;
-        const { mediaBytes } = decodeBridgeBundle(value, { audio: false });
-        if (mediaBytes === null) return createCombinedSnapshot(session, value);
-        if (projectOnly)
+        const generation = value instanceof Generation ? value : this.#split(value);
+        if (projectOnly && generation.mix)
           throw new MediaRecoveryError('Project-only recovery cannot write audio media.', 'media-unsupported');
-        return this.#separate(removeBundleMedia(value), this.#hold(mediaBytes));
+        return generation;
       },
-      sameSnapshot: (a, b) => {
-        // An identical whole bundle must not replace the previous distinct
-        // recovery generation, whether or not it contains audio media.
-        if (a.version === b.version) return a.media === b.media && sameBytes(a.bytes, b.bytes);
-        // The stored one may still hold the mix inside. A new one with a mix never does.
-        return a.version === 2 && sameBytes(addBundleMedia(a.bytes, this.#prepared.get(a).bytes), b.bytes);
-      },
+      // An identical whole bundle must not replace the previous distinct
+      // recovery generation, whether or not it contains audio media.
+      sameSnapshot: (a, b) => (a.mix && b.mix
+        ? sameBytes(a.projectBytes, b.projectBytes) && sameBytes(a.mix.bytes, b.mix.bytes)
+        : !a.mix && !b.mix && sameBytes(a.bytes, b.bytes)),
       conflictMessage: 'Combined Bridge recovery changed. Reopen the committed project before retrying.',
     }, validateSession(session));
+    // A store that takes any valid generation also serves the rescue, which has to see what is left of a damaged record.
+    if (!projectOnly && !requireValidLatest) this.#inspectPair = inspectPair;
   }
 
   #hold(mediaBytes) {
-    for (const [id, held] of this.#held) if (sameBytes(held.bytes, mediaBytes)) return id;
-    const id = newToken();
-    this.#held.set(id, { bytes: mediaBytes, mix: inspectMediaMix(mediaBytes) });
-    return id;
+    for (const mix of this.#held.values()) if (sameBytes(mix.bytes, mediaBytes)) return mix;
+    const id = newToken(), mix = { id, bytes: mediaBytes, info: inspectMediaMix(mediaBytes) };
+    this.#held.set(id, mix);
+    return mix;
   }
 
-  #separate(projectBundle, id) {
-    const snapshot = { version: 2, session: this.key, bytes: projectBundle, media: id };
-    this.#prepared.set(snapshot, this.#held.get(id));
-    return snapshot;
+  #split(bytes) {
+    const { project, mediaBytes } = decodeBridgeBundle(bytes, { audio: false });
+    return mediaBytes === null ? new Generation(this.key, project, createCombinedSnapshot(this.key, bytes).bytes, null)
+      : new Generation(this.key, project, removeBundleMedia(bytes), this.#hold(mediaBytes));
   }
 
   /** Take over a private copy of a mix and learn what `mediaKey` stands for. Returns the copy this store uses. */
   keep(mediaBytes, mediaKey) {
-    const id = this.#hold(mediaBytes);
-    if (mediaKey) this.#known.set(mediaKey, id);
-    return this.#held.get(id).bytes;
+    const mix = this.#hold(mediaBytes);
+    if (mediaKey) this.#known.set(mediaKey, mix.id);
+    return mix.bytes;
   }
 
   /** True for the review copies this store hands out, which stand for the stored bytes without another comparison. */
-  keeps(mediaBytes) { return [...this.#held.values()].some(held => held.bytes === mediaBytes); }
+  keeps(mediaBytes) { return [...this.#held.values()].some(mix => mix.bytes === mediaBytes); }
 
-  /** A snapshot to save for a project whose mix is already here, or null when `mediaKey` is not known. */
+  /** A generation to save for a project whose mix is already here, or null when `mediaKey` is not known. */
   prepare(project, mediaKey) {
-    const id = this.#known.get(mediaKey), held = this.#held.get(id);
-    if (!held) return null;
-    return { value: this.#separate(encodeBridgeBundle(project, null), id), mediaBytes: held.bytes };
+    const mix = this.#held.get(this.#known.get(mediaKey));
+    return mix ? new Generation(this.key, project, encodeBridgeBundle(project, null), mix) : null;
   }
 
   async readPair() {
-    const { token, latest, previous, recoveredPrevious } = await super.read();
-    return { token, latest: latest ?? null, previous: previous ?? null, recoveredPrevious };
+    const { token, latest = null, previous = null, recoveredPrevious, withoutMix = { latest: null, previous: null } } = await super.read(this.#inspectPair);
+    return { token, latest, previous, recoveredPrevious, withoutMix };
   }
   async read() {
-    const { token, latest, previous, bundle, recoveredPrevious } = await super.read();
-    return { token, bytes: (latest ?? previous)?.snapshot.bytes ?? null, bundle, recoveredPrevious };
+    const { token, snapshot, bundle, recoveredPrevious } = await super.read();
+    return { token, bytes: snapshot?.bytes ?? null, bundle, recoveredPrevious };
   }
 }

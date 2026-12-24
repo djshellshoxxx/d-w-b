@@ -82,9 +82,9 @@ export class BridgeWholeStateRecoveryStore {
     // A mix that was saved before is recognized by its key: a project edit then
     // does not touch the audio at all.
     const prepared = this.combined.prepare(state.project, state.mediaKey);
-    const value = prepared?.value ?? encodeBridgeBundle(state.project, state.mediaBytes);
-    const latest = wholeSnapshot(decodeBridgeBundle(prepared?.value.bytes ?? value, { audio: false }));
-    if (prepared) latest.mediaBytes = prepared.mediaBytes;
+    const value = prepared ?? encodeBridgeBundle(state.project, state.mediaBytes);
+    const latest = wholeSnapshot(decodeBridgeBundle(prepared?.projectBytes ?? value, { audio: false }));
+    if (prepared) latest.mediaBytes = prepared.mix.bytes;
     else if (latest.mediaBytes !== null) latest.mediaBytes = this.combined.keep(latest.mediaBytes, state.mediaKey);
     const reviewed = { token: expected.token, latest: this.#review(expected.latest), previous: this.#review(expected.previous) };
     const token = await this.combined.save(value, reviewed.token, current => {

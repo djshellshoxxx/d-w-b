@@ -95,9 +95,9 @@ export class SnapshotRecoveryStore {
     try { return await pending; }
     catch (error) { if (this.pending === pending) this.pending = null; throw error; }
   }
-  async read() {
+  async read(inspect = this.inspect) {
     const db = await this.database();
-    return transact(db, this.storeName, 'readonly', this.key, (value, store, parts) => this.inspect(value, parts), this.load);
+    return transact(db, this.storeName, 'readonly', this.key, (value, store, parts) => inspect(value, parts), this.load);
   }
   async save(value, expectedToken, assertReviewed = null) {
     if (expectedToken !== null && !isToken(expectedToken)) throw new TypeError('Invalid expected recovery token.');
@@ -115,7 +115,7 @@ export class SnapshotRecoveryStore {
       // identical checkpoint. CAS still runs inside the write transaction.
       if (!current.recoveredPrevious && current.snapshot && this.sameSnapshot(latest, current.snapshot)) return current.token;
       // Retain the last valid snapshot, even when the current latest is corrupt.
-      this.write(store, { token, latest, previous: this.keepPrevious(latest) ? current.snapshot : null }, this.key, value, parts);
+      this.write(store, { token, latest, previous: this.keepPrevious(latest) ? current.snapshot : null }, this.key, parts);
       return token;
     }, this.load);
   }
@@ -129,7 +129,7 @@ export class SnapshotRecoveryStore {
     const db = await this.database();
     return transact(db, this.storeName, 'readwrite', this.key, (current, store, parts) => {
       if (current !== undefined) throw new MediaRecoveryError(this.conflictMessage, 'conflict');
-      this.write(store, { token, latest, previous }, this.key, current, parts);
+      this.write(store, { token, latest, previous }, this.key, parts);
       return token;
     }, this.load);
   }

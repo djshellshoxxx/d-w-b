@@ -88,14 +88,14 @@ export class BridgeStateHistory {
   #trim() {
     // The active package is charged once outside the history budget. Evict
     // farthest states first, never the active state or a middle undo step.
-    let dropped = 0;
+    const dropped = {undo: 0, redo: 0};
     for (;;) {
       const crowded = this.#past.length + this.#future.length > this.#entryLimit;
       if (!crowded && this.historyMediaBytes <= this.#byteLimit) break;
-      if (this.#past.length) this.#past.shift();
-      else if (this.#future.length) this.#future.shift();
-      else break;
-      if (!crowded) dropped++;
+      const [steps, kind] = this.#past.length ? [this.#past, 'undo'] : [this.#future, 'redo'];
+      if (!steps.length) break;
+      steps.shift();
+      if (!crowded) dropped[kind]++;
     }
     return dropped;
   }
