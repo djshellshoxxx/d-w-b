@@ -18,6 +18,13 @@
 // cache; refreshState() is the async "make the cache current" step (it awaits
 // instance.refreshState() with a time limit and never touches the audio thread).
 //
+// The rack is the authority for that blob: restoreState(text) hands a state the
+// rack now holds (undo, redo, an import, another page) to the plugin, however far
+// its loading has got; the newest one wins and nothing is captured from the plugin
+// until it has taken it. `rackState` is the text the rack was last known to hold
+// and `unsavedState` what the plugin holds beyond it, so a caller can store edits
+// without ever writing an older state over a newer one.
+//
 // A PlaceholderInstance (status.state 'placeholder') is surfaced in `status`
 // (state/code/reason) and retry() resolves a NEW instance and swaps it in:
 // the new one is state-restored and wired before the old one is unwired and
@@ -95,6 +102,14 @@ export function createPluginAdapter(context, device, services = {}) {
   /** False while the original blob must be kept (placeholder, refused or unrestorable state). */
   let stateLive = true;
   let stateNote = '';
+  /** The text the rack holds for this plugin, as far as this adapter was told. */
+  let rackState = savedState;
+  /** What the running plugin reported when it and the rack last agreed (a plugin may word a state it restored differently); null when they do not. */
+  let syncedState = null;
+  /** The running instance's state before anything was restored into it: what a rack without a state means. */
+  let initialState = '';
+  /** `{live, task}` while a running plugin is being given a newer state. */
+  let restoring = null;
   let retryFlag = false;
   let retrying = null;
   let refreshing = null;
@@ -160,13 +175,17 @@ export function createPluginAdapter(context, device, services = {}) {
     disposeQuietly(old);
   };
 
+  /** The state `target` reports right now as base64, '' when it has none to give. */
+  const stateOf = target => {
+    try {
+      const bytes = target.saveState?.();
+      return bytes instanceof Uint8Array && bytes.length ? bytesToBase64(bytes) : '';
+    } catch { return ''; }
+  };
   /** The adapter's own copy of the plugin's current state; never replaces the original blob unless the state is live. */
   const capture = live => {
-    if (!stateLive || typeof live.saveState !== 'function') return;
-    try {
-      const bytes = live.saveState();
-      if (bytes instanceof Uint8Array && bytes.length) savedState = bytesToBase64(bytes);
-    } catch { /* Keep the last good state. */ }
+    if (!stateLive || restoring?.live === live) return;
+    savedState = stateOf(live) || savedState; // Nothing reported: keep the last good state.
   };
   /** One async state round trip at a time per instance; resolves (never rejects) within the time limit. */
   const refreshInstance = live => {
@@ -178,6 +197,26 @@ export function createPluginAdapter(context, device, services = {}) {
     refreshing = task;
     refreshingFor = live;
     return task;
+  };
+
+  /** Hand one blob to a plugin; `live` is false when the plugin does not hold it afterwards, `note` says why. */
+  const give = async (target, text) => {
+    const bytes = base64ToBytes(text);
+    if (!bytes || !bytes.length) return { live: false, note: 'The saved plugin state could not be read; the original is kept.' };
+    if (typeof target.loadState !== 'function') return { live: false, note: 'This plugin cannot restore saved state; the original is kept.' };
+    try {
+      // dispose() wins the race: it has already released this plugin, so a loadState() that never answers cannot hang the caller.
+      if ((await Promise.race([target.loadState(bytes), disposal])) === false) return { live: false, note: 'The plugin did not accept its saved state; the original is kept.' };
+    } catch (error) { return { live: false, note: messageOf(error) }; }
+    return { live: true, note: '' };
+  };
+  /**
+   * Give `target` the saved state as it is now, or `initial` (the target's own first state) when nothing is saved. `held` is the text that was given:
+   * the caller repeats this until `held` is still the saved state when it looks, so a state that arrives meanwhile follows and the last one wins.
+   */
+  const pour = async (target, initial) => {
+    const held = savedState;
+    return { live: true, note: '', ...(held || initial ? await give(target, held || initial) : {}), held };
   };
 
   const loadOptions = () => ({ context, midi: services.midi ?? null, deviceId: device.id, ...(aborter ? { signal: aborter.signal } : {}) });
@@ -203,19 +242,10 @@ export function createPluginAdapter(context, device, services = {}) {
     // A loader that hands back the instance that is already running (a memoising loader): nothing to swap, and it must not be disposed.
     if (loaded === instance) { syncStatus(); return { ok: true }; }
     candidates.add(loaded);
-    let live = !isPlaceholder(loaded);
-    let note = '';
-    if (live && savedState) {
-      const bytes = base64ToBytes(savedState);
-      if (!bytes || !bytes.length) { live = false; note = 'The saved plugin state could not be read; the original is kept.'; }
-      else if (typeof loaded.loadState !== 'function') { live = false; note = 'This plugin cannot restore saved state; the original is kept.'; }
-      else {
-        try {
-          // dispose() wins the race: it has already released this candidate, so a loadState() that never answers cannot hang the caller.
-          if ((await Promise.race([loaded.loadState(bytes), disposal])) === false) { live = false; note = 'The plugin did not accept its saved state; the original is kept.'; }
-        } catch (error) { live = false; note = messageOf(error); }
-      }
-    }
+    const real = !isPlaceholder(loaded);
+    const initial = real ? stateOf(loaded) : '';
+    let state = { live: true, note: '', held: '' };
+    while (real && !disposed && state.held !== savedState) state = await pour(loaded, initial);
     // dispose() releases every candidate itself, so a candidate that is no longer in the set has already been disposed.
     if (!candidates.delete(loaded)) return { ok: false };
     try { wire(loaded); } catch (error) {
@@ -225,8 +255,10 @@ export function createPluginAdapter(context, device, services = {}) {
     }
     const previous = instance;
     instance = loaded;
-    stateLive = live;
-    stateNote = note;
+    stateLive = real && (state.live || !savedState); // Nothing saved: there is no original to keep.
+    stateNote = state.note;
+    initialState = initial;
+    syncedState = stateLive && savedState === rackState ? stateOf(loaded) : null;
     retryFlag = false;
     if (previous) retire(previous);
     if (typeof loaded.on === 'function') {
@@ -271,6 +303,28 @@ export function createPluginAdapter(context, device, services = {}) {
   };
   const loading = attach().catch(error => { if (!disposed) setStatus('failed', messageOf(error), 'failed'); });
 
+  /** Replace a running plugin that will not go back to its own defaults by a fresh one. */
+  const startOver = async () => {
+    let fresh;
+    try { fresh = await services.loadPlugin(device.plugin, loadOptions()); } catch { return false; }
+    if (disposed || isPlaceholder(fresh)) { disposeQuietly(fresh); return false; } // The one that runs is better than none.
+    return (await install(fresh)).ok;
+  };
+  const restore = async job => {
+    const { live } = job;
+    let state;
+    do state = await pour(live, initialState); while (!disposed && live === instance && state.held !== savedState);
+    if (restoring === job) restoring = null; // From here on a new state starts a new restore.
+    if (disposed || live !== instance) return false;
+    if (!state.live && !savedState && canLoad() && await startOver()) return true;
+    if (disposed || live !== instance || restoring) return false;
+    stateLive = state.live || !savedState;
+    stateNote = savedState ? state.note : state.live ? '' : 'The plugin could not be put back to its initial settings.';
+    syncedState = stateLive && savedState === rackState ? stateOf(live) : null;
+    syncStatus();
+    return state.live;
+  };
+
   const doRetry = async () => {
     await loading;
     if (disposed) return false;
@@ -314,6 +368,15 @@ export function createPluginAdapter(context, device, services = {}) {
     get retryable() { return canRetry(); },
     /** True while the project's original state blob is being kept (saveState() returns it unchanged). */
     get stateKept() { return !stateLive && Boolean(savedState); },
+    /** The state text the rack holds, as far as this adapter was told ('' for none). A rack that holds another one is ahead of the plugin. */
+    get rackState() { return rackState; },
+    /** The running plugin's state when it differs from the rack's, else null (also while loading or restoring, for a placeholder and for a kept original). Synchronous. */
+    get unsavedState() {
+      const live = instance;
+      if (!live || !stateLive || isPlaceholder(live) || restoring?.live === live) return null;
+      const text = stateOf(live);
+      return text && text !== syncedState && text !== rackState ? text : null;
+    },
     /** Kind of the editor that is mounted ('webview' | 'wam' | 'parameters' | 'placeholder' | ''). */
     get guiKind() { return typeof guiHandle?.kind === 'string' ? guiHandle.kind : ''; },
     get latencySamples() { return Number.isFinite(instance?.latencySamples) ? instance.latencySamples : 0; },
@@ -409,6 +472,31 @@ export function createPluginAdapter(context, device, services = {}) {
       return savedState;
     },
     /**
+     * The rack now holds `text` ('' for no state). Text that came from this adapter is only noted; any other is given to the running plugin,
+     * or kept for the plugin that is still loading and for a placeholder's retry. Held parameters are dropped: they are older than this state.
+     * @param {string} text base64
+     * @returns {Promise<boolean>} true when nothing of the previous state is left; never rejects
+     */
+    restoreState(text) {
+      const live = instance;
+      const running = Boolean(live) && !isPlaceholder(live);
+      rackState = typeof text === 'string' ? text : '';
+      if (disposed) return Promise.resolve(false);
+      if (rackState === savedState && (!live || restoring?.live !== live)) {
+        if (running && stateLive) syncedState = rackState;
+        return Promise.resolve(true);
+      }
+      savedState = rackState;
+      pendingParams.clear();
+      if (!running) { if (live) syncStatus(); return Promise.resolve(true); }
+      if (restoring?.live !== live) {
+        const job = { live, task: null };
+        restoring = job;
+        job.task = restore(job);
+      }
+      return restoring?.task ?? Promise.resolve(true);
+    },
+    /**
      * Let the running plugin's own state replace a kept original blob (the user chose to keep what the plugin holds now).
      * @returns {Promise<string>} the blob that saveState() returns afterwards
      */
@@ -419,6 +507,7 @@ export function createPluginAdapter(context, device, services = {}) {
       if (disposed || live !== instance) return savedState;
       stateLive = true;
       stateNote = '';
+      syncedState = null;
       capture(live);
       syncStatus();
       return savedState;

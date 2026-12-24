@@ -617,3 +617,184 @@ test('a stale editor handle closes itself without closing a newer editor on the 
   assert.equal(countOf(instance, 'destroyGui'), 1, 'stale completion cannot issue broad destroyGui again');
   adapter.dispose();
 });
+
+// ---- a newer rack state (undo, redo, import, another page) -------------------------------------------------
+
+/** A plugin whose loadState really takes the bytes; `hold` makes each call wait for `release()`. */
+function takingInstance(context, { hold = false, ...overrides } = {}) {
+  const waiting = [];
+  const instance = fakeInstance(context, {
+    loadState: async bytes => {
+      instance.calls.push(['loadState', [...bytes]]);
+      if (hold) await new Promise(resolve => waiting.push(resolve));
+      instance.state = bytes.slice();
+      return true;
+    },
+    ...overrides,
+  });
+  instance.release = () => waiting.shift()?.();
+  return instance;
+}
+const loadsOf = instance => instance.calls.filter(c => c[0] === 'loadState').map(c => c[1]);
+
+test('restoreState(): the running plugin takes a newer state in place; its own text coming back is only noted', async () => {
+  const context = new FakeContext();
+  let made = 0;
+  const instance = takingInstance(context);
+  const adapter = createPluginAdapter(context, device(b64(1)), { loadPlugin: async () => { made++; return instance; } });
+  await adapter.whenSettled();
+  assert.equal(adapter.rackState, b64(1));
+  assert.equal(adapter.unsavedState, null, 'just restored');
+  instance.state = Uint8Array.from([2]);
+  assert.equal(adapter.unsavedState, b64(2), 'an edit');
+  assert.equal(await adapter.restoreState(adapter.saveState()), true, 'the rack stored it');
+  assert.equal(adapter.unsavedState, null);
+  assert.deepEqual(loadsOf(instance), [[1]], 'nothing was loaded back');
+  assert.equal(await adapter.restoreState(b64(1)), true, 'undo');
+  assert.deepEqual(loadsOf(instance), [[1], [1]]);
+  assert.equal(adapter.saveState(), b64(1));
+  assert.equal(adapter.unsavedState, null);
+  assert.equal(made, 1, 'the plugin was not restarted');
+  assert.equal(instance.disposed, false);
+  adapter.dispose();
+  assert.equal(await adapter.restoreState(b64(3)), false, 'disposed');
+});
+
+test('restoreState(): the newest state wins, and nothing is captured from the plugin on the way', async () => {
+  const context = new FakeContext();
+  const instance = takingInstance(context, { hold: true });
+  const adapter = createPluginAdapter(context, device(), { loadPlugin: async () => instance });
+  await adapter.whenSettled();
+  const first = adapter.restoreState(b64(1));
+  const second = adapter.restoreState(b64(2));
+  const third = adapter.restoreState(b64(3));
+  assert.equal(adapter.saveState(), b64(3), 'a save now stores the rack\'s state, not the plugin\'s older one');
+  assert.equal(adapter.unsavedState, null);
+  await tick();
+  instance.release();
+  await tick();
+  instance.release();
+  assert.deepEqual(await Promise.all([first, second, third]), [true, true, true]);
+  assert.deepEqual(loadsOf(instance), [[1], [3]], 'one at a time, the middle one skipped');
+  assert.equal(adapter.saveState(), b64(3));
+  assert.equal(adapter.unsavedState, null);
+  adapter.dispose();
+});
+
+test('restoreState(): a plugin that is still loading starts with the newest state, and drops the parameters held for the old one', async () => {
+  const context = new FakeContext();
+  const load = deferred();
+  const instance = takingInstance(context, { hold: true });
+  const adapter = createPluginAdapter(context, device(b64(1)), { loadPlugin: () => load.promise });
+  adapter.setParam('cutoff', 0.9);
+  await adapter.restoreState(b64(2));
+  load.resolve(instance);
+  await tick();
+  await adapter.restoreState(b64(3)); // arrives while the plugin takes its first state
+  instance.release();
+  await tick();
+  instance.release();
+  await adapter.whenSettled();
+  assert.deepEqual(loadsOf(instance), [[2], [3]]);
+  assert.equal(countOf(instance, 'setParam'), 0);
+  assert.equal(adapter.saveState(), b64(3));
+  adapter.dispose();
+});
+
+test('restoreState(): a placeholder keeps the newest state for its retry', async () => {
+  const context = new FakeContext();
+  const real = takingInstance(context);
+  let next = placeholderOf(context, b64(1));
+  const adapter = createPluginAdapter(context, device(b64(1)), { loadPlugin: async () => next });
+  await adapter.whenSettled();
+  assert.equal(adapter.unsavedState, null);
+  assert.equal(await adapter.restoreState(b64(2)), true);
+  assert.equal(adapter.saveState(), b64(2));
+  assert.equal(adapter.rackState, b64(2));
+  next = real;
+  assert.equal(await adapter.retry(), true);
+  assert.deepEqual(loadsOf(real), [[2]]);
+  adapter.dispose();
+});
+
+test('restoreState(\'\'): the plugin goes back to its initial settings, by a fresh start when it will not take them', async () => {
+  const context = new FakeContext();
+  const instance = takingInstance(context); // starts with 5, 6, 7
+  const adapter = createPluginAdapter(context, device(), { loadPlugin: async () => instance });
+  await adapter.whenSettled();
+  assert.deepEqual(loadsOf(instance), [], 'nothing saved, nothing restored');
+  instance.state = Uint8Array.from([9]);
+  await adapter.restoreState(adapter.saveState());
+  assert.equal(await adapter.restoreState(''), true);
+  assert.deepEqual(loadsOf(instance), [[5, 6, 7]]);
+  assert.equal(adapter.unsavedState, null, 'the initial settings are not an edit');
+  assert.equal(adapter.stateKept, false);
+  adapter.dispose();
+
+  const made = [];
+  const stubborn = createPluginAdapter(context, device(b64(1)), { loadPlugin: async () => { made.push(fakeInstance(context, { loadState: async () => made.length < 2 && made[0].calls.push(['once']) < 2 })); return made.at(-1); } });
+  await stubborn.whenSettled();
+  assert.equal(await stubborn.restoreState(''), true);
+  assert.equal(made.length, 2);
+  assert.equal(made[0].disposed, true);
+  assert.equal(stubborn.instance, made[1]);
+  assert.equal(stubborn.stateKept, false);
+  stubborn.dispose();
+});
+
+test('restoreState(): a refused state is kept as the original, and an accepted one afterwards clears that', async () => {
+  const context = new FakeContext();
+  const instance = fakeInstance(context, { loadState: async bytes => { instance.calls.push(['loadState', [...bytes]]); if (bytes[0] === 66) return false; instance.state = bytes.slice(); return true; } });
+  const adapter = createPluginAdapter(context, device(b64(1)), { loadPlugin: async () => instance });
+  await adapter.whenSettled();
+  assert.equal(await adapter.restoreState(b64(66)), false);
+  assert.equal(adapter.stateKept, true);
+  assert.equal(adapter.saveState(), b64(66), 'the project\'s bytes');
+  assert.equal(adapter.unsavedState, null, 'never offered for an automatic save');
+  assert.match(adapter.status.reason, /did not accept/);
+  assert.equal(await adapter.restoreState(b64(2)), true);
+  assert.equal(adapter.stateKept, false);
+  assert.equal(adapter.status.reason, '');
+  assert.equal(await adapter.restoreState('not base64!'), false);
+  assert.equal(adapter.saveState(), 'not base64!');
+  adapter.dispose();
+});
+
+test('restoreState(): dispose() during a restore settles it, even when the plugin never answers', async () => {
+  const context = new FakeContext();
+  const instance = takingInstance(context, { hold: true });
+  const adapter = createPluginAdapter(context, device(), { loadPlugin: async () => instance });
+  await adapter.whenSettled();
+  const pending = adapter.restoreState(b64(1));
+  await tick();
+  adapter.dispose();
+  assert.equal(await pending, false);
+  assert.equal(adapter.saveState(), b64(1));
+});
+
+test('runtime: a changed plugin state is handed to the running plugin; storing its own state is not', async () => {
+  const context = new FakeContext();
+  const instance = takingInstance(context);
+  let made = 0;
+  const rack = (state, extra = {}) => ({ devices: [{ id: 'fx', kind: 'plugin-wclap', bypassed: false, params: {}, plugin: { adapter: 'wclap', pluginId: 'x', version: '1', assetSha256: 'a'.repeat(64), ...(state ? { state } : {}) }, ...extra }], cables: [] });
+  const runtime = new RackRuntime({ context, deps: FALLBACK_DEPS, state: rack(b64(1)), timers: createManualTimers(), services: { loadPlugin: async () => { made++; return instance; } } });
+  const adapter = runtime.getAdapter('fx');
+  await adapter.whenSettled();
+  instance.state = Uint8Array.from([2]);
+  runtime.apply(rack(adapter.saveState()));
+  await tick(20);
+  assert.deepEqual(loadsOf(instance), [[1]]);
+  runtime.apply(rack(b64(1)));
+  await tick(20);
+  assert.deepEqual(loadsOf(instance), [[1], [1]], 'undo');
+  runtime.apply(rack(b64(1), { bypassed: true }));
+  runtime.apply(rack(b64(1)));
+  await tick(20);
+  assert.equal(loadsOf(instance).length, 2, 'bypass does not reload the state');
+  runtime.apply(rack(''));
+  await tick(20);
+  assert.deepEqual(loadsOf(instance).at(-1), [5, 6, 7], 'no state: the initial one');
+  assert.equal(runtime.getAdapter('fx'), adapter);
+  assert.equal(made, 1);
+  runtime.dispose();
+});

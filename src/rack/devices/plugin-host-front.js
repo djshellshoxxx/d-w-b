@@ -141,18 +141,21 @@ export function viewModel(status, device, o = {}) {
       break;
     }
     default:
-      story = { ...base, mode: 'empty', title: 'No plugin loaded', sub: format, body: format === 'WAM 2' ? 'Choose a bundled plugin on the right, or paste a module URL.' : 'Choose a bundled plugin on the right, or load a .wasm / .wclap file.' };
+      // A stored plugin that is not running (no audio yet) is not "no plugin": say why, and let it be removed.
+      if (st?.reason) story = { ...base, mode: 'empty', title: 'Plugin not started', sub: format, body: st.reason };
+      else story = { ...base, mode: 'empty', title: 'No plugin loaded', sub: format, body: format === 'WAM 2' ? 'Choose a bundled plugin on the right, or paste a module URL.' : 'Choose a bundled plugin on the right, or load a .wasm / .wclap file.' };
   }
   if (st?.audio === 'suspended' && (running || state === 'loading')) { story.banner = 'Audio suspended'; story.bannerAction = 'resume'; }
   else if (bypassed && running) story.banner = 'Bypassed: the plugin is not processing audio';
+  else if (st?.notice && !editorVisible) story.banner = String(st.notice);
   const lamps = {
     plugin: state === 'ready' ? { text: 'Plugin running', color: 'green', lit: true } : state === 'loading' ? { text: 'Plugin loading', color: 'amber', lit: true }
-      : state === 'failed' ? { text: 'Plugin failed', color: 'red', lit: true } : state === 'unsupported' ? { text: 'Unsupported', color: 'amber', lit: true } : { text: 'No plugin', color: 'green', lit: false },
+      : state === 'failed' ? { text: 'Plugin failed', color: 'red', lit: true } : state === 'unsupported' ? { text: 'Unsupported', color: 'amber', lit: true } : { text: st?.reason ? 'Not started' : 'No plugin', color: 'green', lit: false },
     engine: st?.audio === 'running' ? { text: 'Audio running', color: 'green', lit: true } : st?.audio === 'suspended' ? { text: 'Audio suspended', color: 'amber', lit: true } : { text: `Audio ${EM_DASH}`, color: 'green', lit: false },
     bypass: bypassed ? { text: 'Bypassed', color: 'amber', lit: true } : { text: 'In circuit', color: 'green', lit: false }
   };
   const loaded = state === 'ready';
-  const hasPlugin = state !== 'empty';
+  const hasPlugin = state !== 'empty' || Boolean(st?.reason);
   const bytes = st?.stateBytes;
   return {
     ...story, editorVisible, lamps,
@@ -331,7 +334,7 @@ export function buildHostFront(ctx, cfg) {
 
   // ---- preset / state
   const display = lcd({ cols: 12, rows: 2, tint: 'amber', label: 'Plugin and preset', text: 'NO PLUGIN   \n----        ' });
-  const storeKey = key('Store', () => fire('plugin-save'), 'Store the plugin state in the rack so it is restored with the project');
+  const storeKey = key('Store', () => fire('plugin-save'), 'Store the plugin state in the rack now. Changes are also stored on their own a moment after you make them.');
   storeKey.el.classList.add('c2-key--fit');
   const presetBox = h('div', { class: 'c2-box', role: 'group', 'aria-label': 'Preset and state' }, h('span', { class: 'c2-title', 'aria-hidden': 'true', text: 'PRESET / STATE' }), h('div', { class: 'c2-row' }, display.el, storeKey.el));
 

@@ -198,6 +198,7 @@ export async function bootRack(options = {}) {
   }
 
   async function undoRedo(which) {
+    if (plugins?.unsaved) await plugins.persistAll({ includeOpen: true }); // an edit still on its way into the rack is the newest one
     const domain = undoState(which);
     const verb = which === 'undo' ? 'Undid' : 'Redid';
     if (!domain) { announce(`Nothing to ${which}.`); return false; }
@@ -258,7 +259,7 @@ export async function bootRack(options = {}) {
     })
   });
   audio.addEventListener('change', () => {
-    if (audio.phase === 'ready' && plugins?.setRuntime) plugins.setRuntime(audio.runtime);
+    plugins?.setRuntime?.(audio.phase === 'ready' ? audio.runtime : null);
     schedulePaint({ poll: true });
   });
   audio.addEventListener('error', event => post(`Audio could not start: ${event.detail?.message ?? 'unknown error'}`, 'error', 'audio-failed'));
@@ -332,13 +333,21 @@ export async function bootRack(options = {}) {
 
   const rackTools = {
     writable: rackWritable,
-    exportFile: () => { downloadRackFile(model.state); post('Rack file downloaded.', 'info'); },
+    // Plugins keep their settings to themselves until asked: bring the rack up to date before it is written out or replaced.
+    exportFile: async () => {
+      await plugins?.persistAll({ includeOpen: true });
+      downloadRackFile(model.state);
+      if (plugins?.unsaved) post('Rack file downloaded without the latest plug-in changes: audio is suspended, or the plug-in state is too large to store.', 'warning');
+      else post('Rack file downloaded.', 'info');
+    },
     importFile: async file => {
+      await plugins?.persistAll({ includeOpen: true });
       const { migrated } = await model.importFile(file);
       post(migrated ? 'Rack imported and migrated. The previous rack was kept as a backup.' : 'Rack imported. The previous rack was kept as a backup.', 'info');
     },
-    reset: () => {
+    reset: async () => {
       if (!win.confirm('Reset the rack to the default layout? The current rack is kept as a backup and Undo brings it back.')) return;
+      await plugins?.persistAll({ includeOpen: true });
       model.resetToDefault();
       post('Rack reset to the default layout.', 'info');
     },
@@ -375,7 +384,7 @@ export async function bootRack(options = {}) {
       const host = await import('./devices/plugin-controller.js');
       plugins = new host.PluginController({
         runtime: null, getState: () => model.state, dispatch: (command, meta) => dispatch(command, meta),
-        services: { confirm: async message => win.confirm(String(message)) }
+        services: { confirm: async message => win.confirm(String(message)), canStore: () => owner() && rackWritable(), applyRack: () => paint(), onStored: () => { model.flush().catch(() => {}); } }
       });
       plugins.on?.('status', () => schedulePaint({ poll: true }));
     } catch {
@@ -439,13 +448,21 @@ export async function bootRack(options = {}) {
 
   const startPolling = () => { win.clearInterval(timer); timer = win.setInterval(() => { paint({ poll: true }); }, POLL_MS); };
   const onVisibility = () => {
-    if (doc.visibilityState === 'hidden') { win.clearInterval(timer); timer = 0; model.flush().catch(() => {}); } else { startPolling(); paint({ poll: true }); }
+    if (doc.visibilityState !== 'hidden') { startPolling(); paint({ poll: true }); return; }
+    win.clearInterval(timer);
+    timer = 0;
+    // The last moment a mobile page is sure to get: store what the plugins last reported at once, then what they answer now.
+    plugins?.persistNow();
+    model.flush().catch(() => {});
+    plugins?.persistAll({ includeOpen: true }).catch(() => {});
   };
   doc.addEventListener('visibilitychange', onVisibility);
   if (doc.visibilityState !== 'hidden') startPolling();
 
   win.addEventListener('beforeunload', event => {
-    if (session.hasUnsavedWork() || model.dirty) { event.preventDefault(); event.returnValue = ''; }
+    plugins?.persistNow();
+    // A write that has started is not safe yet: leaving now would abort it, although nothing is pending any more.
+    if (session.hasUnsavedWork() || model.dirty || store.status.state === 'saving' || plugins?.unsaved) { event.preventDefault(); event.returnValue = ''; }
   });
   win.addEventListener('pagehide', () => {
     destroyed = true;
@@ -453,6 +470,7 @@ export async function bootRack(options = {}) {
     win.clearInterval(sequenceTimer);
     sync?.stop();
     closeup?.destroy();
+    plugins?.dispose(); // stores the plugin settings, so before the audio, the session and the rack store go
     audio.dispose();
     session.dispose();
     model.close();

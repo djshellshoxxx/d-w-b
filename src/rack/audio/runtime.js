@@ -477,6 +477,11 @@ export class RackRuntime {
   _updateEntry(entry, device) {
     const adapter = entry.adapter;
     const wasSettled = entry.settled;
+    // The plugin state is not part of the identity (storing it must not restart the plugin). One the adapter was not told about came from
+    // undo, redo, an import or another page: the running plugin takes it over. One it wrote itself is only noted there.
+    if (device.plugin && typeof adapter.restoreState === 'function' && adapter.rackState !== device.plugin.state) {
+      try { adapter.restoreState(device.plugin.state); } catch (error) { this._note('errors', `${entry.id}: ${error?.message ?? error}`); }
+    }
     for (const [key, value] of Object.entries(device.params)) {
       if (entry.params.has(key) && Object.is(entry.params.get(key), value)) continue;
       entry.params.set(key, value);
