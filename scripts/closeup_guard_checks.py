@@ -37,14 +37,17 @@ def check_closeup_guard(browser, origin):
                 dialog.dismiss()
 
         page.on('dialog', on_dialog)
-        page.goto(origin + '/bridge/?session=closeup-guard', wait_until='domcontentloaded')
-        expect(page.locator('#owner-badge')).to_have_text('Session owner', timeout=SLOW)
-        page.evaluate('window.__dawRack.ready')
-        check_running_take(context, page, dialogs, answer)
+        check_running_take(context, page, origin, dialogs, answer)
         check_quick_close(context, page, dialogs, answer)
         check_restored_pages(context, origin)
     finally:
         context.close()
+
+
+def open_bridge(page, origin):
+    page.goto(origin + '/bridge/?session=closeup-guard', wait_until='domcontentloaded')
+    expect(page.locator('#owner-badge')).to_have_text('Session owner', timeout=SLOW)
+    page.evaluate('window.__dawRack.ready')
 
 
 def open_closeup(page, device, ready):
@@ -59,13 +62,22 @@ def overlay_button(page, name):
     return page.locator('.dwb-closeup > header').get_by_role('button', name=re.compile(f'^{name}'))
 
 
-def check_running_take(context, page, dialogs, answer):
+def check_running_take(context, page, origin, dialogs, answer):
     overlay = page.locator('.dwb-closeup')
-    frame = open_closeup(page, 'recorder', lambda f: expect(f.locator('#rec-start')).to_be_enabled(timeout=SLOW))
-    frame.locator('#rec-start').click()
-    expect(frame.locator('#rec-state')).to_have_text('Recording', timeout=SLOW)
-    page.evaluate("document.querySelector('.dwb-closeup iframe').contentWindow.closeupGuardMark = 1")
+    frame = page.frame_locator('.dwb-closeup iframe')
     frames = lambda: int(frame.locator('#rec-progress').inner_text().split()[0])
+
+    def start_take():
+        """A new page and a new take for each question: WebKit 26.0 on Linux stands still after a question for as long as
+        the audio of the page had run before it (https://bugs.webkit.org/show_bug.cgi?id=302391)."""
+        open_bridge(page, origin)
+        open_closeup(page, 'recorder', lambda f: expect(f.locator('#rec-start')).to_be_enabled(timeout=SLOW))
+        answer['accept'] = True  # yes, the new take may replace the one before
+        frame.locator('#rec-start').click()
+        expect(frame.locator('#rec-state')).to_have_text('Recording', timeout=SLOW)
+        answer['accept'] = False
+        dialogs.clear()
+        page.evaluate("document.querySelector('.dwb-closeup iframe').contentWindow.closeupGuardMark = 1")
 
     def outer_escape():
         overlay_button(page, 'Close').focus()
@@ -83,14 +95,16 @@ def check_running_take(context, page, dialogs, answer):
         'opening another tool': lambda: page.evaluate("window.__dawRack.openTool('mixer')"),
         'closeCloseup()': lambda: page.evaluate('window.__dawRack.closeCloseup()'),
     }
-    for asked, (name, leave) in enumerate(ways.items(), start=1):
-        leave()
+    for name, leave in ways.items():
+        start_take()
+        closed = leave()
         # The relayed Escape is a posted message: give the question time to appear.
         for _ in range(50):
-            if len(dialogs) >= asked:
+            if dialogs:
                 break
             page.wait_for_timeout(20)
-        assert [kind for kind, _ in dialogs] == ['confirm'] * asked, f'{name}: {dialogs}'
+        assert [kind for kind, _ in dialogs] == ['confirm'], f'{name}: {dialogs}'
+        assert name != 'closeCloseup()' or closed is False, closed
         expect(overlay).to_have_count(1)
         expect(overlay.locator('.dwb-closeup__state')).to_be_hidden()
         assert page.evaluate("document.querySelector('.dwb-closeup iframe').contentWindow.closeupGuardMark") == 1, f'{name} replaced the page'
@@ -100,12 +114,13 @@ def check_running_take(context, page, dialogs, answer):
           const doc = document.querySelector('.dwb-closeup iframe').contentDocument;
           return parseInt(doc.querySelector('#rec-progress').textContent, 10) > before;
         }""", arg=before, timeout=SLOW)
-    assert len(context.pages) == 1, 'a refused Pop out must not open a window'
-    assert page.evaluate("window.__dawRack.tray.every(entry => entry.code !== 'closeup-failed')"), 'staying is not an error'
-    assert page.evaluate('window.__dawRack.closeCloseup()') is False
+        assert len(context.pages) == 1, 'a refused Pop out must not open a window'
+        assert page.evaluate("window.__dawRack.tray.every(entry => entry.code !== 'closeup-failed')"), 'staying is not an error'
+        frame.locator('#rec-stop').click()
+        expect(frame.locator('#rec-recovery')).to_contain_text('Local recovery saved.', timeout=SLOW)
 
+    start_take()
     answer['accept'] = True
-    dialogs.clear()
     page.evaluate("""() => {
       window.closeupGuardHidden = 0;
       document.querySelector('.dwb-closeup iframe').contentWindow.addEventListener('pagehide', () => { window.closeupGuardHidden++; });

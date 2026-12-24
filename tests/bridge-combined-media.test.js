@@ -416,6 +416,12 @@ test('a project whose mix cannot be read is offered without it, is not opened an
     assert.deepEqual(await generations(page.store), [['B', media], ['A', media]], name);
     assert.equal(page.store.needsRewrite, true, name);
     assert.deepEqual(h.data(), before, name);
+    if (name === 'cut') {
+      h.storage.failPut = new DOMException('Quota exceeded.', 'QuotaExceededError');
+      await assert.rejects(page.save(), name);
+      assert.equal(page.store.needsRewrite, true, 'a write that failed puts nothing back');
+      assert.deepEqual(h.data(), before, name);
+    }
     await page.save();
     assert.deepEqual([h.record().token === token, page.store.needsRewrite], [true, false], name);
     assert.deepEqual(await generations(new BridgeWholeStateRecoveryStore(session)), [['B', media], ['A', media]], name);

@@ -230,10 +230,11 @@ export class BridgeCombinedStore extends SnapshotRecoveryStore {
   get needsRewrite() { return [...this.#damaged].some(id => this.#held.has(id)); }
 
   async save(...args) {
-    const token = await super.save(...args);
-    for (const id of this.#rewritten) this.#damaged.delete(id);
-    this.#rewritten.clear();
-    return token;
+    try {
+      const token = await super.save(...args);
+      for (const id of this.#rewritten) this.#damaged.delete(id);
+      return token;
+    } finally { this.#rewritten.clear(); }
   }
 
   // Chromium keeps a large value in a file of its own. When that file is gone or cut, the request fails and the

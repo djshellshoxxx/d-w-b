@@ -294,7 +294,12 @@ def check_plugin_persistence(browser, origin):
             wait_stored(page, db, 'an edit around a visibility change')
         else:
             raise AssertionError(f'a page that goes to the background does not store the edit at once (edit, before, after, ms): {tries}')
-        saved(page)
+        # A fresh page for the question: WebKit 26.0 on Linux stands still after one for as long as the audio had run
+        # before it (https://bugs.webkit.org/show_bug.cgi?id=302391), and here that is the length of this whole check.
+        page.wait_for_function("() => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))", timeout=SLOW)
+        reload(page)
+        assert prompts == [], prompts
+        start_audio(page)
         page.evaluate(HOLD, [-50, -55])
         leave(page)
         assert prompts == ['beforeunload'], f'leaving with an unstored edit must ask once, got {prompts}'
