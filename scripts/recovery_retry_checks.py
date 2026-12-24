@@ -150,6 +150,10 @@ def check_recorder_retry(browser, origin):
         record(page, .2)
         page.locator('#rec-stop').click()
         expect(page.locator('#rec-recovery')).to_contain_text('The next take will try again.', timeout=15000)
+        # On a slow machine the take reaches 1 s, and the page keeps its partial copy until the user decides about it.
+        page.wait_for_function("() => ['#rec-start', '#rec-draft-discard'].some(id => !document.querySelector(id).disabled)", timeout=15000)
+        if page.locator('#rec-draft-discard').is_enabled():
+            page.locator('#rec-draft-discard').click()
         record(page, .4)
         page.locator('#rec-stop').click()
         expect(page.locator('#rec-recovery')).to_contain_text('Local recovery saved.', timeout=15000)

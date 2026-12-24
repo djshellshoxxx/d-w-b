@@ -157,9 +157,12 @@ def check_order(page, origin):
 
 
 # Records what each real worker did; behaviour is unchanged.
+# `clickAtFirstStage` names a button to press as soon as the worker has done its first stage. A press from outside the
+# page can come after the whole render on a slow machine.
 WATCH_WORKERS = """(() => {
     const Native = Worker;
     window.workerLog = [];
+    window.clickAtFirstStage = null;
     window.Worker = class extends Native {
         constructor(url, options) {
             super(url, options);
@@ -168,6 +171,11 @@ WATCH_WORKERS = """(() => {
             this.addEventListener('message', ({ data }) => {
                 if ('stage' in data) this.entry.stages++;
                 if (data.channels) this.entry.finished = true;
+                if (this.entry.stages && window.clickAtFirstStage) {
+                    const button = document.querySelector(window.clickAtFirstStage);
+                    window.clickAtFirstStage = null;
+                    button.click();
+                }
             });
         }
         terminate() { this.entry.terminated++; super.terminate(); }
@@ -221,12 +229,15 @@ def check_route(browser, origin):
         log = page.evaluate('() => window.workerLog')
         assert len(log) == 1 and WORKER in log[0]['url'] and log[0]['finished'] and log[0]['terminated'] == 1, log
 
-        # Twelve delays over the longest stereo file keep the renderer busy long enough to press Cancel.
+        def press_during_render(selector):
+            page.evaluate('selector => { window.clickAtFirstStage = selector; }', selector)
+            start.click()
+            page.wait_for_function('() => window.clickAtFirstStage === null', timeout=SLOW * 2)
+
+        # Twelve delays over the longest stereo file: a render of many stages.
         open_rack([{'id': f'd{i}', 'kind': 'delay', 'bypassed': False, 'params': long} for i in range(12)])
         page.locator('#fx-file').set_input_files({'name': 'long.wav', 'mimeType': 'audio/wav', 'buffer': impulse_wav(48000, 48000 * 58, 2)})
-        with page.expect_worker(timeout=SLOW):
-            start.click()
-        cancel.click()
+        press_during_render('#fx-cancel')
         expect(status).to_contain_text('cancelled', timeout=SLOW)
         expect(start).to_be_enabled(timeout=SLOW)
         expect(cancel).to_be_disabled()
@@ -234,9 +245,7 @@ def check_route(browser, origin):
         stopped(1)
 
         # A rack change while rendering fences the result and releases the worker; nothing is published.
-        with page.expect_worker(timeout=SLOW):
-            start.click()
-        page.locator('[data-id="d3"] [data-action="bypass"]').click()
+        press_during_render('[data-id="d3"] [data-action="bypass"]')
         expect(start).to_be_enabled(timeout=SLOW)
         stopped(2)
         expect(download).to_be_hidden()
