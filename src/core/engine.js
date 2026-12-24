@@ -296,6 +296,18 @@ export class AudioEngine extends EventTarget {
     if (this.project) this._openContext();
   }
 
+  /**
+   * The host has closed the context it lent, but this engine stays usable (ownership ended, page still open). Drop
+   * it, so the host can adopt a new one. After close() the adoption stays: the ownership drain needs its delegate.
+   * @param {BaseAudioContext} context the closed context; any other one is ignored
+   */
+  releaseContext(context) {
+    if (this._closed || !context || this._adopted !== context) return;
+    if (this.context === context) this._retireGraph(new Error('The audio host closed its context.'));
+    this._adopted = null;
+    this._adoptedClose = null;
+  }
+
   /** Patchable handle of the current routed graph, or null when not routed. */
   get routing() {
     return this.graph?.routing ?? null;

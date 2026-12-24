@@ -242,7 +242,7 @@ test('queued host commands and actions cannot outlive a replaced peer handshake'
         receive('hello',{kind:'mixer'});
         receive('ready');
         host.queue = new Promise(resolve => { release = resolve; });
-        receive('request',{requestId:'queued',action,revision:0,payload:{},transportGeneration:host.transportGeneration,deadline:performance.timeOrigin+performance.now()+5000});
+        receive('request',{requestId:'queued',action,revision:0,payload:{},transportGeneration:host.transportGeneration,deadline:Date.now()+5000});
         if (replace) {
           receive('hello',{kind:'mixer'});
           receive('ready');
@@ -257,7 +257,7 @@ test('queued host commands and actions cannot outlive a replaced peer handshake'
         assert.equal(responses[0].ok, accepted, scenario);
         if (!accepted) assert.match(responses[0].error, /connection ended/i, scenario);
         if (replace && !disconnect) {
-          receive('request',{requestId:'fresh',action,revision:0,payload:{},transportGeneration:host.transportGeneration,deadline:performance.timeOrigin+performance.now()+5000});
+          receive('request',{requestId:'fresh',action,revision:0,payload:{},transportGeneration:host.transportGeneration,deadline:Date.now()+5000});
           await host.queue;
           assert.equal(effects, 1, 'the current handshake can still act');
           assert.equal(responses[1].ok, true);

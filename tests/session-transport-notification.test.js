@@ -11,7 +11,7 @@ function fixture() {
   const peer = {id:'peer', state:'connected', midiEvents:0};
   host.peers.set(peer.id, peer);
   host.channel = {postMessage: message => { if (message.type === 'transport-fence') throw new Error('injected notification failure'); sent.push(message); }, close() {}};
-  const request = (action, generation=0) => host.completeRequest({action, requestId:crypto.randomUUID(), transportGeneration:generation, deadline:performance.timeOrigin+performance.now()+4000}, peer, performance.now(), crypto.randomUUID(), undefined);
+  const request = (action, generation=0) => host.completeRequest({action, requestId:crypto.randomUUID(), transportGeneration:generation, deadline:Date.now()+4000}, peer, performance.now(), crypto.randomUUID(), undefined);
   return {host, calls, sent, request};
 }
 

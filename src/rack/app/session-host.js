@@ -245,7 +245,11 @@ export class SessionHost extends EventTarget {
       if (continuing) await c.undo();
       const before = c.revision;
       await c.dispatch(command);
-      this.#gesture = { key: c.revision === before ? g.key : key || null, revision: c.revision, at: this.#now() };
+      // Back at the start value the undo above removed the gesture's own step and the command changed nothing. The
+      // gesture ends here, or its next move would undo the edit made before it.
+      this.#gesture = c.revision === before
+        ? { key: null, revision: -1, at: 0 }
+        : { key: key || null, revision: c.revision, at: this.#now() };
     }));
     this.#chain = run.catch(() => false);
     return run;

@@ -51,6 +51,18 @@ test('ensure() creates one context and one runtime, resumes inside the gesture, 
   assert.equal(typeof FakeRuntime.last.options.services.setTrack, 'function');
 });
 
+test('ensure() is true once the runtime is ready, even while a slow output device is still resuming', async () => {
+  const context = new FakeContext();
+  let wake;
+  context.resume = () => { context.resumes++; return new Promise(resolve => { wake = () => { context.state = 'running'; resolve(); }; }); };
+  const { host } = make({ createContext: () => context });
+  assert.equal(await host.ensure(), true, 'the first press is not refused');
+  assert.deepEqual([host.phase, host.contextState], ['ready', 'suspended']);
+  assert.equal(await host.ensure(), true, 'a second press gets the same answer');
+  wake();
+  assert.equal(host.contextState, 'running');
+});
+
 test('an engine that already has a context shares it', async () => {
   const context = new FakeContext('running');
   const { host } = make({ engine: { context }, createContext: () => assert.fail('must not create a second context') });
@@ -169,4 +181,24 @@ test('startup failure closes a context created by the host exactly once', async 
   assert.equal(context.closes, 1);
   host.dispose();
   assert.equal(context.closes, 1);
+});
+
+test('ownership loss hands a closed context back to the engine; disposal leaves its close delegate alone', async () => {
+  for (const dispose of [false, true]) {
+    const gate = deferred();
+    const context = new FakeContext('running');
+    context.close = async () => { await gate.promise; context.state = 'closed'; };
+    const released = [];
+    const engine = { context: null, adoptContext(value) { this.context = value; }, releaseContext(value) { released.push([value, value.state]); this.context = null; } };
+    const { host, flags } = make({ engine, createContext: () => context });
+    assert.equal(await host.ensure(), true);
+    flags.owner = false;
+    host.checkOwnership();
+    assert.deepEqual(released, [], 'the engine keeps its close delegate until the context has closed');
+    if (dispose) host.dispose();
+    gate.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(released, dispose ? [] : [[context, 'closed']]);
+    host.dispose();
+  }
 });

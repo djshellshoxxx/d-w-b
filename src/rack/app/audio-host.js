@@ -33,6 +33,7 @@ export class AudioHost extends EventTarget {
   #generation = 0;
   #offContext = null;
   #closeContext = null;
+  #closing = false;
 
   /**
    * @param {object} options
@@ -96,10 +97,14 @@ export class AudioHost extends EventTarget {
   /**
    * Create the context and runtime (idempotent). Must be called from a user gesture handler: the context is
    * created and resumed synchronously, before the first await. Non-owners get `false` and nothing is created.
-   * @returns {Promise<boolean>} true when the runtime is running
+   * @returns {Promise<boolean>} true when the runtime is ready. The context may still be resuming: the engine waits
+   *   for it and reports a device that never wakes.
    */
   ensure() {
     if (this.#disposed || !this.checkOwnership()) return Promise.resolve(false);
+    // Claimed back before the lost context finished closing: the engine still holds that context, and building on it
+    // would play in silence. Refuse this press; one after the close starts afresh.
+    if (this.#closing) return Promise.resolve(false);
     if (this.#phase === 'ready') {
       void this.resume();
       return Promise.resolve(true);
@@ -150,7 +155,7 @@ export class AudioHost extends EventTarget {
       context.addEventListener?.('statechange', changed);
       this.#offContext = () => context.removeEventListener?.('statechange', changed);
       this.#set('ready');
-      return context.state === 'running';
+      return true;
     } catch (error) {
       if (this.#disposed || generation !== this.#generation) return false;
       this.#release();
@@ -237,12 +242,18 @@ export class AudioHost extends EventTarget {
     this.#offContext = null;
     const close = this.#closeContext;
     const owned = this.#ownsContext;
+    const context = this.#context;
     this.#ownsContext = false;
     this.#context = null;
     this.#closeContext = null;
     this.#mic.clear();
     if (owned && close) {
-      close().catch(error => { this.#error = error; this.#emit('error', error); });
+      // A page that may own the session again needs an engine without the closed context. A disposed page keeps the
+      // adoption, so the terminal ownership drain can still wait for this close.
+      this.#closing = true;
+      close().then(() => { if (!this.#disposed) this.#opts.getEngine()?.releaseContext?.(context); })
+        .catch(error => { this.#error = error; this.#emit('error', error); })
+        .finally(() => { this.#closing = false; });
     }
   }
 

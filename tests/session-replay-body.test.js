@@ -18,7 +18,7 @@ async function fixture(t){
  assert.equal(await host.start(),true);
  const send=(type,extra={})=>wire.postMessage({app:'daewaeb',version:3,session,sender,epoch:host.epoch,to:host.id,type,...extra});
  send('hello',{kind:'mixer'});await until(()=>host.peers.has(sender));send('ready');await until(()=>host.peers.get(sender).state==='connected');
- async function request(requestId,action,payload,rev=revision){const n=responses.length;send('request',{requestId,action,payload,revision:rev,transportGeneration:host.transportGeneration,deadline:performance.timeOrigin+performance.now()+4000});await until(()=>responses.length>n);return responses[n];}
+ async function request(requestId,action,payload,rev=revision){const n=responses.length;send('request',{requestId,action,payload,revision:rev,transportGeneration:host.transportGeneration,deadline:Date.now()+4000});await until(()=>responses.length>n);return responses[n];}
  return {request,commands,actions,host,send,responses};
 }
 test('wire: identical rename replay remains idempotent',async t=>{

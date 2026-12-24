@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SessionHost, availability, peerEntries, formatMidi, GESTURE_MS, ERROR_STATUS } from '../src/rack/app/session-host.js';
+import { BridgeController } from '../src/core/bridge-controller.js';
 
 class FakeController extends EventTarget {
   constructor() {
@@ -131,6 +132,62 @@ test('edit: one knob gesture is one project undo step; a pause or another contro
   assert.equal(controller.undoDepth, 2, 'after a pause the next move is a new step');
   await host.edit({ type: 'transport.set', values: { bpm: 140 } }, 'other');
   assert.equal(controller.undoDepth, 3, 'a different control is a new step');
+});
+
+test('edit: a gesture that passes back through its start value never undoes the edit before it', async () => {
+  const { controller, host, advance } = make();
+  await host.start();
+  await controller.dispatch({ type: 'transport.set', values: { loop: true } }); // A, unrelated to the knob
+  const bpm = async value => { await host.edit({ type: 'transport.set', values: { bpm: value } }, 'k'); advance(50); };
+  await bpm(124);
+  assert.equal(controller.undoDepth, 2);
+  await bpm(120); // back at the start: the knob's own step is gone, A is the newest one
+  assert.deepEqual([controller.project.transport, controller.undoDepth], [{ bpm: 120, loop: true }, 1]);
+  await bpm(123);
+  assert.deepEqual(controller.project.transport, { bpm: 123, loop: true }, 'A survives the rest of the drag');
+  assert.equal(controller.undoDepth, 2, 'A and one step for the rest of the gesture');
+  await bpm(122);
+  assert.equal(controller.undoDepth, 2, 'later moves still coalesce');
+  await controller.undo();
+  assert.deepEqual(controller.project.transport, { bpm: 120, loop: true });
+  await controller.undo();
+  assert.deepEqual(controller.project.transport, { bpm: 120, loop: false });
+});
+
+test('edit: three quick clicks on a mute key keep the project that was just opened', async t => {
+  const previous = globalThis.document;
+  globalThis.document = new EventTarget();
+  // Production controller, history and file reader; only election and browser storage are left out.
+  const bridge = new BridgeController('gesture-open');
+  bridge.engine.setProject(bridge.project);
+  bridge.init = async () => bridge;
+  bridge.writable = true;
+  bridge.checkpoint = async () => {};
+  bridge.queueSave = () => {};
+  t.after(async () => {
+    await bridge.close().catch(() => {});
+    if (previous === undefined) delete globalThis.document; else globalThis.document = previous;
+  });
+  const { host, advance } = make({ create: () => bridge });
+  await host.start();
+  const original = structuredClone(bridge.project);
+  const song = { ...structuredClone(original), name: 'Loaded Song', notes: original.notes.slice(0, 3) };
+  assert.equal(await host.perform(() => bridge.load(new Blob([JSON.stringify(song)])), { name: 'open', exclusive: true }), true);
+  assert.deepEqual(bridge.project, song);
+  const muted = () => bridge.project.tracks.find(track => track.id === 'keys').mute;
+  for (const mute of [true, false, true]) {
+    assert.equal(await host.edit({ type: 'track.set', id: 'keys', values: { mute } }, 'track:keys:mute'), true);
+    advance(200);
+    assert.equal(muted(), mute);
+    assert.deepEqual([bridge.project.name, bridge.project.notes.length], ['Loaded Song', 3], `opened project kept at mute ${mute}`);
+  }
+  assert.equal(bridge.undoDepth, 2, 'the opened project and one mute step');
+  await bridge.undo();
+  assert.deepEqual(bridge.project, song);
+  await bridge.undo();
+  assert.deepEqual(bridge.project, original);
+  await bridge.redo();
+  assert.deepEqual(bridge.project, song, 'redo brings the opened project back');
 });
 
 test('edit: queued edits run in order and never interleave their undo', async () => {
