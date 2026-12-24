@@ -290,6 +290,11 @@ def check_live(page, origin):
             const held = (at, during) => async (context, phase, adapter, release) => {
                 if (phase === 'before') {
                     const add = context.audioWorklet.addModule.bind(context.audioWorklet);
+                    // Chromium 143 crashes when the first worklet node joins an offline render that began without a
+                    // worklet, so start with an empty module. The app never suspends an offline render.
+                    const empty = URL.createObjectURL(new Blob([''], { type: 'text/javascript' }));
+                    await add(empty);
+                    URL.revokeObjectURL(empty);
                     let open; const gate = new Promise(resolve => { open = resolve; });
                     context.audioWorklet.addModule = url => gate.then(() => add(url));
                     return open;

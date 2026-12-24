@@ -23,6 +23,13 @@ from rack_smoke_helpers import SLOW, activate_button, close_studio, expect_notic
 GAIN = 'app.daewaeb.gain'
 UNIT = '.dwb-unit[data-device="wclap"]'
 RUNNING = "() => window.__dawRack.live?.status?.wclap?.state === 'ready'"
+# Audio needs a gesture after a reload, and the unit says so. A browser that lets the audio start alone runs the plugin at once.
+SETTLED = """() => {
+  const title = document.querySelector('.dwb-unit[data-device="wclap"] .c2-host__title')?.textContent;
+  if (title === 'Plugin not started') return title;
+  const { audio, live } = window.__dawRack ?? {};
+  return audio?.context === 'running' && live?.status?.wclap?.state === 'ready' && 'started by the browser';
+}"""
 PARAM = "() => window.__dawRack.live?.status?.wclap?.params?.find(p => p.id === '0')?.value ?? null"
 PATCH = """() => {
   const rack = window.__dawRack, cable = rack.state.cables.find(c => c.from.device === 'drums' && c.to.device === 'mixer');
@@ -163,7 +170,8 @@ def check_plugin_persistence(browser, origin):
         # Reload: no prompt, an honest face before the audio starts, then the same plugin with the same settings and working keys.
         reload(page)
         assert prompts == [], prompts
-        expect(page.locator(f'{UNIT} .c2-host__title')).to_have_text('Plugin not started', timeout=SLOW)
+        settled = page.wait_for_function(SETTLED, timeout=SLOW).json_value()
+        assert settled in ('Plugin not started', 'started by the browser'), settled
         start_audio(page)
         assert_running(page, db, 'after a reload')
         expect(page.locator(f'{UNIT} .c2-host__title')).to_have_text(re.compile('Gain'))

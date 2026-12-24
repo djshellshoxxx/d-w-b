@@ -85,8 +85,9 @@ MEASURE = r"""async () => {
     if (play === 'drums') scheduleDrum(context, voiceBus(engine.graph, 'drums'), hit, START);
     if (play === 'media') {
       const source = context.createBufferSource();
-      source.buffer = context.createBuffer(2, tone.length, RATE);
-      for (let c = 0; c < 2; c++) source.buffer.getChannelData(c).set(tone);
+      const buffer = context.createBuffer(2, tone.length, RATE);
+      for (let c = 0; c < 2; c++) buffer.getChannelData(c).set(tone);
+      source.buffer = buffer; // filled first: Firefox copies the samples here
       source.connect(mediaBus(engine.graph));
       source.start(START);
     }

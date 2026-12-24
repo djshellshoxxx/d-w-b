@@ -28,7 +28,7 @@ from media_loop_checks import check_media_loop_engine
 from bridge_loop_checks import check_bridge_media_loop
 from bridge_stem_checks import check_bridge_stem_controls
 from bridge_transport_checks import check_bridge_urgent_transport
-from text_authority_probe import check_text_authority_probe
+from text_authority_probe import check_held_range_authority, check_pointer_authority, check_text_authority
 from recovery_checks import check_recovery_regressions
 from rack_faceplate_checks import check_rack_faceplates
 from rack_controls_checks import check_rack_controls
@@ -3263,10 +3263,12 @@ def check_storage_denied(browser, origin):
 
 # Every check opens its own contexts and sessions, so each can run in a process of its own. The slowest come first.
 SLOW_CHECKS = (
-    check_text_authority_probe,
+    check_pointer_authority,
+    check_text_authority,
     check_bridge_core,
     check_bridge_stem_controls,
     check_plugin_persistence,
+    check_held_range_authority,
 )
 CHECKS = SLOW_CHECKS + (
     check_rack_home,
