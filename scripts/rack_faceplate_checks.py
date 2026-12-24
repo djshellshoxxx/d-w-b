@@ -1,6 +1,6 @@
 """Faceplate layout regression: no readout or key may be cut off by its own panel.
 
-Measures rendered geometry at common desktop and phone widths. Scrollable rails
+Measures rendered geometry at common desktop and phone widths; lamps in a row must not overlap either. Scrollable rails
 (the mixer strips) are exempt: content beyond their edge is reachable.
 """
 import argparse
@@ -11,7 +11,7 @@ WIDTHS = ((1920, 1080), (1440, 900), (1366, 768), (1280, 800), (1024, 768), (390
 
 CLIPPED = """() => {
   const seen = new Set(), out = [];
-  const targets = 'button, select, input:not([type=file]), .dwb-seg, .dwb-dev-vfdrow span:not(.name), svg.dwb-scene, .dwb-lcd';
+  const targets = 'button, select, input:not([type=file]), .dwb-seg, .dwb-dev-vfdrow span:not(.name), svg.dwb-scene, .dwb-lcd, .dwb-dev-outlet';
   for (const unit of document.querySelectorAll('.dwb-unit')) {
     for (const el of unit.querySelectorAll(targets)) {
       const box = el.getBoundingClientRect();
@@ -31,6 +31,13 @@ CLIPPED = """() => {
         }
       }
     }
+    const lamps = [...unit.querySelectorAll('.dwb-dev-ledcell > :first-child')].map(el => el.getBoundingClientRect());
+    lamps.slice(1).forEach((box, i) => {
+      const last = lamps[i], over = last.right - box.left;
+      if (box.width && box.top < last.bottom && last.top < box.bottom && box.left > last.left && over > .5) {
+        out.push(unit.dataset.device + ': lamp ' + (i + 2) + ' covers its neighbour by ' + over.toFixed(1) + 'px');
+      }
+    });
   }
   return out;
 }"""
