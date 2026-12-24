@@ -5,6 +5,7 @@ import { encodeWav } from './core/synthesis.js';
 import { resumePreviewContext } from './core/media-preview.js';
 import { MediaEditHistory } from './core/media-edit-history.js';
 import { MediaRecoveryStore } from './core/media-recovery.js';
+import { isTransientRecoveryError, onFlushRequest } from './core/recovery-retry.js';
 import { bindKnobDrag, createDial } from './knob-drag.js';
 
 const app = document.getElementById('tool-app');
@@ -22,7 +23,7 @@ let recoveryToken = null;
 let recoveryReady = false;
 let editVersion = 0;
 let checkpointTimer;
-let checkpointPending = false;
+let checkpointRun = null;
 
 function feedback(message, error = false) {
   $('media-feedback').textContent = message;
@@ -50,13 +51,17 @@ function recoveryStatus(message, error = false) {
 }
 function scheduleCheckpoint() {
   clearTimeout(checkpointTimer);
-  if (!recoveryReady || checkpointPending || !dirty) return;
+  if (!recoveryReady || checkpointRun || !dirty) return;
   checkpointTimer = setTimeout(checkpoint, 180);
 }
-async function checkpoint() {
-  if (!recoveryReady || checkpointPending || !dirty) return;
-  checkpointPending = true;
+function checkpoint() {
+  clearTimeout(checkpointTimer);
+  if (!checkpointRun && recoveryReady && dirty) checkpointRun = saveCheckpoint();
+  return checkpointRun;
+}
+async function saveCheckpoint() {
   const version = editVersion;
+  let failed = false;
   recoveryStatus('Saving local media recovery…');
   try {
     recoveryToken = await recovery.save(mix, recoveryToken);
@@ -65,12 +70,20 @@ async function checkpoint() {
       recoveryStatus('Local media recovery saved.');
     }
   } catch (error) {
-    recoveryReady = false;
-    recoveryStatus('Local media recovery unavailable: ' + error.message + ' Download a portable mix to preserve work.', true);
+    failed = true;
+    recoveryReady = isTransientRecoveryError(error);
+    recoveryStatus(recoveryReady ? 'Local media recovery not saved: ' + error.message + ' The next edit will try again. Download a portable mix to preserve work.' :
+      'Local media recovery unavailable: ' + error.message + ' Download a portable mix to preserve work.', true);
   } finally {
-    checkpointPending = false;
-    scheduleCheckpoint();
+    checkpointRun = null;
+    // After a failure only an edit made meanwhile starts another attempt; a full disk is not retried in a loop.
+    if (!failed || version !== editVersion) scheduleCheckpoint();
   }
+}
+async function flushRecovery() {
+  // A save already under way may hold an older version: wait for it, then save what is left.
+  if (checkpointRun) await checkpointRun;
+  await checkpoint();
 }
 function markDirty() {
   dirty = true;
@@ -377,6 +390,7 @@ $('media-play').addEventListener('click', async () => {
 });
 $('media-stop').addEventListener('click', stopPreview);
 bindKnobDrag($('media-tracks'), 'input.mx-pan-input', { resetValue: () => 0 });
+onFlushRequest(window, () => recoveryReady && dirty ? flushRecovery() : null);
 window.addEventListener('beforeunload', event => {
   if (dirty) { event.preventDefault(); event.returnValue = ''; }
 });

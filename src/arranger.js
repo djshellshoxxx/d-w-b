@@ -4,6 +4,7 @@ import { renderArrangement, encodeArrangement, readArrangement, clipBounds, trim
 import { encodeWav } from './core/synthesis.js';
 import { resumePreviewContext } from './core/media-preview.js';
 import { ArrangementRecoveryStore } from './core/arranger-recovery.js';
+import { isTransientRecoveryError, onFlushRequest } from './core/recovery-retry.js';
 import { ArrangementHistory } from './core/arrangement-history.js';
 import { timelineViewport, pcmRangePeaks, dragStartFrame } from './core/arrangement-view.js';
 const history=new ArrangementHistory();
@@ -11,7 +12,7 @@ const history=new ArrangementHistory();
 const $=id=>document.getElementById(id);
 let mix={name:'Arrangement',masterGain:1,tracks:[]},starts=[],busy=true,dirty=false;
 const recovery=new ArrangementRecoveryStore();
-let recoveryToken=null,knownBaseline=false,saving=false,revision=0;
+let recoveryToken=null,knownBaseline=false,saving=null,revision=0;
 let context=null,source=null,generation=0;
 let drag=null,currentView=null;
 function feedback(message){$('arr-feedback').textContent=message;}
@@ -30,23 +31,34 @@ function stop(){
   $('arr-state').textContent='Stopped';controls();
 }
 function recoveryStatus(message){$('arr-recovery').textContent=message;}
-async function checkpoint(){
-  if(saving)return;
-  if(!knownBaseline){recoveryStatus('Local recovery unavailable. Download a portable backup; stored work was not overwritten.');return;}
-  saving=true;
+function checkpoint(){
+  if(saving||!dirty)return saving;
+  if(!knownBaseline){recoveryStatus('Local recovery unavailable. Download a portable backup; stored work was not overwritten.');return null;}
+  return saving=saveCheckpoint();
+}
+async function saveCheckpoint(){
   recoveryStatus('Saving local recovery…');
   try{
     // Save one immutable snapshot at a time; coalesce edits made while a transaction is pending.
     while(dirty){
       const captured=revision;
-      recoveryToken=await recovery.save({mix,starts},recoveryToken);
-      if(captured===revision)dirty=false;
+      try{
+        recoveryToken=await recovery.save({mix,starts},recoveryToken);
+        if(captured===revision)dirty=false;
+      }catch(error){
+        knownBaseline=isTransientRecoveryError(error);
+        // After a failure only an edit made meanwhile starts another attempt; a full disk is not retried in a loop.
+        if(knownBaseline&&captured!==revision)continue;
+        recoveryStatus('Recovery not saved: '+error.message+(knownBaseline?' The next edit will try again. Keep a portable backup.':''));
+        return;
+      }
     }
     recoveryStatus('Local recovery saved. Keep a separate portable backup.');
-  }catch(error){
-    knownBaseline=false;
-    recoveryStatus('Recovery not saved: '+error.message);
-  }finally{saving=false;}
+  }finally{saving=null;}
+}
+async function flushRecovery(){
+  if(saving)await saving;
+  if(knownBaseline)await checkpoint();
 }
 function changed(){
   cancelDrag();
@@ -378,6 +390,7 @@ function hasDraft(){
     return (input&&input.valueAsNumber!==start)||(first&&first.valueAsNumber!==from)||(end&&end.valueAsNumber!==to);
   });
 }
+onFlushRequest(window,()=>knownBaseline&&dirty?flushRecovery():null);
 window.addEventListener('beforeunload',e=>{if(dirty||busy||hasDraft()){e.preventDefault();e.returnValue='';}});
 window.addEventListener('pagehide',()=>{cancelDrag();stop();});
 void restore();

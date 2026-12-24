@@ -3,19 +3,24 @@ import { MEDIA_LIMITS } from './core/media.js';
 import { encodeEditorProject, decodeEditorProject, MAX_EDITOR_PROJECT_BYTES, validEditorProjectName } from './core/editor-project.js';
 import { resumePreviewContext } from './core/media-preview.js';
 import { EditorRecoveryStore } from './core/editor-recovery.js';
+import { isTransientRecoveryError, onFlushRequest } from './core/recovery-retry.js';
 const $ = id => document.getElementById('editor-' + id);
 let editor, filename = 'edited', context, source, generation = 0, busy = true, drag = null, peaks = [];
 const recovery = new EditorRecoveryStore();
-let recoveryToken = null, recoveryReady = false, dirty = false, editVersion = 0, checkpointPending = false, checkpointTimer;
+let recoveryToken = null, recoveryReady = false, dirty = false, editVersion = 0, checkpointRun = null, checkpointTimer;
 function recoveryStatus(message) { $('recovery-state').textContent = message; }
 function scheduleCheckpoint() {
   clearTimeout(checkpointTimer);
-  if (recoveryReady && !checkpointPending && dirty) checkpointTimer = setTimeout(checkpoint,180);
+  if (recoveryReady && !checkpointRun && dirty) checkpointTimer = setTimeout(checkpoint,180);
 }
-async function checkpoint() {
-  if (!recoveryReady || checkpointPending || !dirty || !editor) return;
-  checkpointPending = true;
+function checkpoint() {
+  clearTimeout(checkpointTimer);
+  if (!checkpointRun && recoveryReady && dirty && editor) checkpointRun = saveCheckpoint();
+  return checkpointRun;
+}
+async function saveCheckpoint() {
   const version = editVersion;
+  let failed = false;
   recoveryStatus('Saving local editor recovery…');
   try {
     recoveryToken = await recovery.save({ editor, name:filename },recoveryToken);
@@ -24,12 +29,20 @@ async function checkpoint() {
       recoveryStatus('Local editor recovery saved.');
     }
   } catch(error) {
-    recoveryReady = false;
-    recoveryStatus('Local editor recovery unavailable: '+error.message+' Save a portable editor project.');
+    failed = true;
+    recoveryReady = isTransientRecoveryError(error);
+    recoveryStatus(recoveryReady ? 'Local editor recovery not saved: '+error.message+' The next edit will try again. Save a portable editor project.' :
+      'Local editor recovery unavailable: '+error.message+' Save a portable editor project.');
   } finally {
-    checkpointPending = false;
-    scheduleCheckpoint();
+    checkpointRun = null;
+    // After a failure only an edit made meanwhile starts another attempt; a full disk is not retried in a loop.
+    if (!failed || version !== editVersion) scheduleCheckpoint();
   }
+}
+async function flushRecovery() {
+  // A save already under way may hold an older version: wait for it, then save what is left.
+  if (checkpointRun) await checkpointRun;
+  await checkpoint();
 }
 function markDirty() {
   dirty = true; editVersion++;
@@ -319,6 +332,7 @@ for(const side of ['left','right']) $('split-'+side).addEventListener('click',()
     feedback('Split '+side+' project download requested. Current project and history are unchanged.');
   } catch(error){feedback(error.message);}
 });
+onFlushRequest(window,()=>recoveryReady&&dirty&&editor?flushRecovery():null);
 window.addEventListener('beforeunload',event=>{if(dirty || editor?.hasHistory){event.preventDefault();event.returnValue='';}});
 window.addEventListener('pagehide',()=>{cancelDrag();stop();context?.close().catch(()=>{});context=null;});
 draw();

@@ -8,6 +8,7 @@ import { TrimEditor } from '../src/core/trim-editor.js';
 import { MEDIA_LIMITS, decodePcm16Wav } from '../src/core/media.js';
 import { RecorderTake } from '../src/core/recorder-take.js';
 import { encodeWav } from '../src/core/synthesis.js';
+import * as recoveryRetry from '../src/core/recovery-retry.js';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 function dom() {
@@ -23,7 +24,7 @@ function dom() {
   return {element, listeners, document:{getElementById:element, querySelector:()=>null},
     window:{addEventListener(){}}, ResizeObserver:class {observe(){}}};
 }
-const constructors = {ArrayBuffer, Uint8Array, Float32Array, Blob, URL, setTimeout, clearTimeout, setInterval, clearInterval};
+const constructors = {...recoveryRetry, ArrayBuffer, Uint8Array, Float32Array, Blob, URL, setTimeout, clearTimeout, setInterval, clearInterval};
 const wav = () => encodeWav({numberOfChannels:1, sampleRate:8000, length:8,
   getChannelData:()=>Float32Array.of(-.5,-.25,0,.25,.5,.25,0,-.25)}).arrayBuffer();
 
@@ -166,4 +167,42 @@ test('recorder explicit stop acknowledgement retains a requested interruption re
   assert.equal(rig.element('rec-state').textContent,'Recording interrupted; captured portion retained.');
   assert.match(rig.element('rec-feedback').textContent,/Audio device interrupted/);
   assert.equal(rig.saved.length,1);assert.equal(rig.releases(),1);
+});
+
+// The device's own statechange/ended event and the 100 ms watchdog can both be later than the user's Stop.
+for (const lost of ['suspended','closed','interrupted','input ended']) for (const frames of [2048,0]) {
+  test(`recorder Stop before the device event is reported as interrupted (${lost}, ${frames} frames)`, async () => {
+    const earlier=new RecorderTake(8000);earlier.append([Float32Array.of(.5)]);
+    const prior=earlier.finish(), rig=await recorderRig(prior), {active}=rig.api.state();
+    if(frames){rig.feed([new Float32Array(frames).fill(.25)]);rig.deliver();}
+    if(lost==='input ended')active.stream.getAudioTracks=()=>[{readyState:'ended'}];else active.context.state=lost;
+    rig.element('rec-stop').onclick();await tick();
+    assert.equal(rig.element('rec-state').textContent,frames?'Recording interrupted; captured portion retained.':'Recording unavailable or interrupted.');
+    const reason=lost==='input ended'?'Input disconnected':'Audio device interrupted before finalization';
+    assert.equal(rig.element('rec-feedback').textContent,reason+(frames?'. Download WAV to keep this take.':'. Previous take preserved.'));
+    assert.equal(rig.saved.length,frames?1:0);assert.equal(rig.releases(),1);
+    if(frames)assert.equal(rig.api.state().last.frames,frames);else assert.equal(rig.api.state().last,prior);
+    rig.api.stopCapture();rig.deliver();await tick();
+    assert.equal(rig.saved.length,frames?1:0);assert.equal(rig.releases(),1);
+  });
+}
+
+test('recorder second Stop after the device went away reports the interruption', async () => {
+  const rig=await recorderRig();
+  rig.feed([new Float32Array(2048).fill(.25)]);rig.deliver();
+  rig.element('rec-stop').onclick(); // The processor's acknowledgement stays queued.
+  assert.equal(rig.element('rec-state').textContent,'Finalizing recording…');
+  rig.api.state().active.context.state='suspended';
+  rig.element('rec-stop').onclick();await tick();
+  assert.equal(rig.element('rec-state').textContent,'Recording interrupted; captured portion retained.');
+  assert.equal(rig.saved.length,1);assert.equal(rig.releases(),1);
+});
+
+test('recorder ends an interruption reason with exactly one full stop', async () => {
+  for(const frames of [4,0]){
+    const rig=await recorderRig(), {port}=rig.api.state().active.node;
+    if(frames)port.onmessage({data:{type:'pcm',channels:[new Float32Array(frames)]}});
+    port.onmessage({data:{type:'pcm',channels:[Float32Array.of(NaN)]}});await tick();
+    assert.equal(rig.element('rec-feedback').textContent,'Invalid recording sample. '+(frames?'Download WAV to keep this take.':'Previous take preserved.'));
+  }
 });
