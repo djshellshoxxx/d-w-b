@@ -2760,7 +2760,7 @@ def check_standalone_export(browser, origin):
 
 
 def check_bridge_recovery_rescue(browser, origin):
-    """A loop-enabled media recovery remains available for byte-exact rescue and offline render."""
+    """A corrupt latest generation leaves valid previous media available for exact rescue."""
     context = browser.new_context(accept_downloads=True)
     try:
         page = context.new_page()
@@ -2772,7 +2772,8 @@ def check_bridge_recovery_rescue(browser, origin):
         page.goto(origin + '/effects/', wait_until='domcontentloaded')
         expect(page.locator('#effects-main')).to_be_visible()
         fixture = page.evaluate("""async () => {
-            const {BridgeCombinedStore} = await import('/src/core/bridge-combined-store.js');
+            const {BridgeCombinedStore, BRIDGE_COMBINED_DB, BRIDGE_COMBINED_STORE} =
+                await import('/src/core/bridge-combined-store.js');
             const {encodeBridgeBundle} = await import('/src/core/bridge-bundle.js');
             const {createProject} = await import('/src/core/project.js');
             const {bridgeMediaFixture} = await import('/tests/bridge-media-fixture.js');
@@ -2780,24 +2781,44 @@ def check_bridge_recovery_rescue(browser, origin):
             const a = {...createProject(),name:'Recovery latest'};
             const b = {...a,name:'Recovery previous'};
             const latest = encodeBridgeBundle(a, await bridgeMediaFixture());
-            const previous = encodeBridgeBundle(b,null);
+            const previous = encodeBridgeBundle(b,await bridgeMediaFixture());
             try {
                 const token = await store.initializePair(latest,previous);
+                // A loop-enabled bundle is supported. Corrupt the actual latest
+                // stored bytes instead, keeping the valid previous generation
+                // and CAS token intact so claim must require explicit review.
+                await new Promise((resolve,reject) => {
+                    const request = indexedDB.open(BRIDGE_COMBINED_DB,1);
+                    request.onerror = () => reject(request.error);
+                    request.onsuccess = () => {
+                        const db = request.result;
+                        const tx = db.transaction(BRIDGE_COMBINED_STORE,'readwrite');
+                        const records = tx.objectStore(BRIDGE_COMBINED_STORE);
+                        const read = records.get('rescue-media');
+                        read.onsuccess = () => {
+                            const record = read.result;
+                            record.latest.bytes = record.latest.bytes.slice(0,-1);
+                            records.put(record,'rescue-media');
+                        };
+                        tx.oncomplete = () => {db.close();resolve();};
+                        tx.onabort = tx.onerror = () => {db.close();reject(tx.error);};
+                    };
+                });
                 return {token,latest:Array.from(new Uint8Array(latest)),previous:Array.from(new Uint8Array(previous))};
             } finally { await store.close(); }
         }""")
-        # Recovery holds audio media, so this page cannot take ownership: it boots as a read-only viewer.
+        # The latest generation is damaged, so this page must not take ownership: it boots as a read-only viewer.
         open_rack(page, origin, session='rescue-media', owner=False)
         expect(page.locator('#owner-badge')).to_have_text('Viewer (read-only)', timeout=SLOW)
-        expect_notice(page, 'contains audio media')
+        expect_notice(page, 'explicit review')
         open_studio(page)
         expect(page.locator('#owner-label')).to_have_text('Session unavailable', timeout=SLOW)
         expect(page.locator('#save-bundle')).to_be_disabled()
-        for which in ['latest','previous']:
-            with page.expect_download() as downloaded:
-                page.locator('#rescue-' + which).click()
-            assert downloaded.value.path().read_bytes() == bytes(fixture[which])
-            assert downloaded.value.suggested_filename.endswith('.daewaeb-bridge')
+        expect(page.locator('#rescue-latest')).to_be_hidden()
+        with page.expect_download() as downloaded:
+            page.locator('#rescue-previous').click()
+        assert downloaded.value.path().read_bytes() == bytes(fixture['previous'])
+        assert downloaded.value.suggested_filename.endswith('.daewaeb-bridge')
         assert page.evaluate("""async token => {
             const {BridgeCombinedStore} = await import('/src/core/bridge-combined-store.js');
             const store = new BridgeCombinedStore('rescue-media');
@@ -2977,9 +2998,9 @@ def run(browser_name):
                     const a = {...createProject(),name:'Combined previous'};
                     const b = {...a,name:'Combined latest'};
                     const old = {...a,name:'Legacy must stay untouched'};
-                    const blockedSession = 'live-media-' + crypto.randomUUID();
-                    const mediaStore = new BridgeCombinedStore(blockedSession);
-                    const blocked = new BridgeController(blockedSession);
+                    const mediaSession = 'live-media-' + crypto.randomUUID();
+                    const mediaStore = new BridgeCombinedStore(mediaSession);
+                    const mediaOwner = new BridgeController(mediaSession);
                     try {
                         await legacy.save(old);
                         const oldPair = JSON.stringify(await legacy.read());
@@ -2998,19 +3019,25 @@ def run(browser_name):
                         await navigator.locks.request('daewaeb:bridge:' + session, () => {});
                         if (!await successor.claim() || successor.project.name !== b.name ||
                             successor.getStats().playing || JSON.stringify(await legacy.read()) !== oldPair) return false;
-                        const bytes = encodeBridgeBundle(a,await bridgeMediaFixture());
+                        const mediaBytes = await bridgeMediaFixture();
+                        const bytes = encodeBridgeBundle(a,mediaBytes);
                         const mediaToken = await mediaStore.initializePair(bytes);
-                        const refused = !await blocked.claim() && !blocked.writable && !blocked.host.active &&
-                            /contains audio media/.test(blocked.statusText);
+                        const claimed = await mediaOwner.claim();
+                        const restored = mediaOwner.captureCheckpoint(mediaOwner.combinedStore);
+                        const recovered = claimed && mediaOwner.writable && mediaOwner.host.active &&
+                            mediaOwner.project.transport.loop && !mediaOwner.getStats().playing &&
+                            mediaOwner.getStats().beat === 0 && mediaOwner.hasAttachedMix && mediaOwner.engine.hasMedia &&
+                            restored.mediaBytes?.byteLength === mediaBytes.byteLength &&
+                            new Uint8Array(mediaBytes).every((byte,i) => byte === new Uint8Array(restored.mediaBytes)[i]);
                         const retained = await mediaStore.read();
-                        return refused && retained.token === mediaToken &&
+                        return recovered && retained.token === mediaToken &&
                             new Uint8Array(bytes).every((byte,i) => byte === new Uint8Array(retained.bytes)[i]);
                     } finally {
-                        owner.close(); successor.close(); blocked.close();
+                        owner.close(); successor.close(); mediaOwner.close();
                         await Promise.allSettled([legacy.close(),combined.close(),mediaStore.close()]);
                     }
-                }"""), 'Existing combined project-only authority must support checkpoints, restore and reload without legacy writes; media is not stripped'
-                print('Bridge combined project recovery and loop-enabled media rescue guard: passed', flush=True)
+                }"""), 'Combined authority must recover project-only and looped media states while stopped, without legacy writes or media loss'
+                print('Bridge combined project and looped media recovery: exact bytes, stopped ownership and unchanged legacy storage passed', flush=True)
                 assert page.evaluate("""async () => {
                     const {BridgeController} = await import('/src/core/bridge-controller.js');
                     const {BridgeCombinedStore} = await import('/src/core/bridge-combined-store.js');
