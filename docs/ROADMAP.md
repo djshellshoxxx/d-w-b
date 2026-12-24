@@ -1,5 +1,18 @@
 # Roadmap and engineering ledger
 
+## Corrections on top of the successor — 2026-12-24
+
+[Draft #82](https://github.com/djshellshoxxx/d-w-b/pull/82) targets #79 and
+holds every correction found since; there is no other open correction branch.
+
+- #62 recovery checks that the Rack merge had replaced with older ones are back.
+- #66: the Piano Roll grid is one Tab stop and its audition column is reachable.
+- #77: Drift delay repeats at the exact set time, offline and live.
+- Rack faceplates fit at desktop and phone widths; a knob gesture is one undo
+  step; controls that had no effect are off and say why.
+
+Evidence and limits are in [qualification evidence](INTEGRATION_QUALIFICATION.md).
+
 ## Reviewed recovery and Rack successor — 2026-12-19
 
 [Draft #79](https://github.com/djshellshoxxx/d-w-b/pull/79) consolidates #62/#78
@@ -11,8 +24,8 @@ and [independent review](INTEGRATION_REVIEW.md). This supersedes the historical
 source-work freeze for the authorized successor, while keeping the old heads
 intact. The milestone's full Node suite passed 1,006 tests; native recovery and
 Rack cable behavior were demonstrated on explicitly identified cached browsers.
-Mandatory pinned browser/Pages gates and #77 delay correction remain pre-merge
-requirements. No main merge or production publication is claimed.
+Mandatory pinned browser/Pages gates and #77 delay correction (now in #82) remain
+pre-merge requirements. No main merge or production publication is claimed.
 
 ## Release inventory
 

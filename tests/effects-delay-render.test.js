@@ -14,6 +14,10 @@ const impulse = (frames, value = -0.5) => { const x = new Float32Array(frames); 
 const decode = async blob => decodePcm16Wav(await blob.arrayBuffer());
 const echoes = x => { const at = []; x.forEach((v, n) => { if (Math.abs(v) > 0.001) at.push(n); }); return at; };
 const isAbort = error => error?.name === 'AbortError';
+async function until(ready) {
+  const deadline = Date.now() + 5000;
+  while (!ready()) { assert.ok(Date.now() < deadline, 'the awaited render stage never started'); await new Promise(resolve => setImmediate(resolve)); }
+}
 
 /** OfflineAudioContext whose graph is not simulated: each native stage multiplies by `gain`, and is recorded. */
 function fakeOffline({ gain = 1, started = null } = {}) {
@@ -94,21 +98,24 @@ test('racks without positive feedback keep one native stage; bypassed and hosted
 
 test('cancellation: refused before work, after a native stage settles, and reported as AbortError', async () => {
   await assert.rejects(renderEffectsWav({ size: 100, arrayBuffer() { assert.fail('read after abort'); } }, layoutOf([drift('d')]), { signal: AbortSignal.abort() }), isAbort);
-  const controller = new AbortController();
-  let release;
-  const { Offline, contexts } = fakeOffline({ started: () => new Promise(resolve => { release = resolve; }) });
-  await withGlobals({ OfflineAudioContext: Offline }, async () => {
-    let settled = false;
-    const pending = renderEffectsWav(wav([impulse(5000)]), layoutOf([eq('a'), drift('d'), eq('b')]), { signal: controller.signal });
-    pending.catch(() => {}).then(() => { settled = true; });
-    while (!release) await new Promise(resolve => setImmediate(resolve));
-    controller.abort();
-    await new Promise(resolve => setTimeout(resolve, 10));
-    assert.equal(settled, false, 'a native render cannot be interrupted, so it is drained first');
-    release();
-    await assert.rejects(pending, isAbort);
-    assert.equal(contexts.length, 1, 'no later stage starts');
-  });
+  // The second rack has no later stage that could notice the abort.
+  for (const devices of [[eq('a'), drift('d'), eq('b')], [eq('a')]]) {
+    const controller = new AbortController();
+    let release;
+    const { Offline, contexts } = fakeOffline({ started: () => new Promise(resolve => { release = resolve; }) });
+    await withGlobals({ OfflineAudioContext: Offline }, async () => {
+      let settled = false;
+      const pending = renderEffectsWav(wav([impulse(5000)]), layoutOf(devices), { signal: controller.signal });
+      pending.catch(() => {}).then(() => { settled = true; });
+      await until(() => release);
+      controller.abort();
+      await new Promise(resolve => setTimeout(resolve, 10));
+      assert.equal(settled, false, 'a native render cannot be interrupted, so it is drained first');
+      release();
+      await assert.rejects(pending, isAbort);
+      assert.equal(contexts.length, 1, 'no later stage starts');
+    });
+  }
 });
 
 // ---- the worker boundary ---------------------------------------------------------------------------------------
@@ -220,7 +227,7 @@ test('aborting terminates the worker at once, a late reply is ignored and the ne
     const live = new AbortController();
     const file = wav([impulse(5000)]);
     const stopped = renderEffectsWav(file, layoutOf([drift('d')]), { signal: live.signal });
-    while (log.length < 2) await new Promise(resolve => setImmediate(resolve));
+    await until(() => log.length >= 2);
     live.abort();
     await assert.rejects(stopped, isAbort);
     const audio = await decode((await renderEffectsWav(file, layoutOf([drift('d')]), { signal: new AbortController().signal })).processed);

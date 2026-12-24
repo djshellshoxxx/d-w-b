@@ -30,7 +30,7 @@
 ## Process and deliver a WAV
 
 1. Open [Effects](https://djshellshoxxx.github.io/d-w-b/effects/), select **Input WAV**, and add Contour EQ, Press compressor or Drift delay. Use **Connections** to set serial processing order. You can bypass individual devices while comparing settings.
-2. Choose **Render rack**. Audition original and processed audio, then download the processed WAV. Changing a parameter invalidates the last result. Render again to hear the new settings. The output retains the input duration, so leave enough space in the source if you want the end of a delay to ring out.
+2. Choose **Render rack**. **Cancel render** stops a long render. Audition original and processed audio, then download the processed WAV. Changing a parameter invalidates the last result. Render again to hear the new settings. The output retains the input duration, so leave enough space in the source if you want the end of a delay to ring out.
 3. Use **Save rack preset** to keep the rack settings, and **Open rack preset** to apply them to another WAV. **Undo** brings back the previous layout after a preset is opened.
 4. For a portable project, open [Export](https://djshellshoxxx.github.io/d-w-b/export/), choose the file and **Output channels**. Keep the rendered channels or create mono from the average, left, or right channel. Choose **Render WAV**, then **Download rendered WAV**. **Cancel render** abandons the pending result.
 

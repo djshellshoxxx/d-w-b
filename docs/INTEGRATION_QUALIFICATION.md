@@ -63,23 +63,30 @@ Production Pages remains a separate manual `workflow_dispatch` with
 synchronization on main guide changes is an acknowledged existing workflow side
 effect; no Wiki or Pages publication has been invoked in this work.
 
-## Remaining pre-merge blocker: #77
+## #77 Drift delay timing: corrected in draft #82
 
-Current shared renderer blobs differ from R277's guarded installer pins. The
-archive `daw-r277-installer-guard.zip` and its full source were not found in saved
-files; historical comments contain identities and requirements, not the complete
-guarded implementation. No installer pin was changed to force application.
+The defect measured on #79: 48 kHz, 50 ms, feedback 0.5 repeated every 2,528
+frames instead of 2,400, because a native feedback cycle adds one 128-frame
+block per pass. The archive `daw-r277-installer-guard.zip` was not found, so
+draft [#82](https://github.com/djshellshoxxx/d-w-b/pull/82) carries a new
+implementation written from the R270-R277 specification in the issue. It claims
+no equivalence to the lost archive.
 
-A fresh native WebKit test used the actual Effects route and `renderEffectsWav`:
-48 kHz mono, 24,000 frames, 50 ms delay, wet mix, width one. Feedback zero peaked
-at frame 2,400. Feedback 0.5 peaked at 2,400/4,928/7,456/9,984/12,512/15,040:
-repeat spacing 2,528 instead of 2,400 frames. Original WAV bytes and exact output
-length were preserved. This confirms the retained 128-frame timing defect in
-the current shared node builder; recovery and Rack integration do not fix it.
+One fractional-delay kernel (`src/core/drift-delay.js`) serves the offline
+worker and the live AudioWorklet. Delays without feedback stay native and render
+byte for byte as before.
 
-Required next input: recover the prepared source/archive, review its adaptation
-against the current live/offline shared builder, preserve installer guards, and
-qualify timing/lifecycle/parity on the resulting exact head. Keep #79 draft until
-#77 and concrete hosted failures are resolved and mandatory gates are green.
-Future SDK/interchange/overdub expansion and discretionary stress/fuzz remain
-deferred.
+| Check on `a4957e4` | Observed result | Scope |
+| --- | --- | --- |
+| `scripts/effects_timing_checks.py` before the fix | Failed: echoes at 400, 928, 1,456 for an expected spacing of 400 | Chromium 159, 8 kHz mono |
+| The same script after the fix | 4 of 4 areas passed; worst error 1.12 PCM16 codes against an independent reference; live and offline agree within 1.20 codes | Chromium 159: 16 renders, effect order, headroom, the Effects page with Cancel, retry and worker release |
+| Full Node suite | 1,040 passed, zero failures | Includes 33 new tests |
+| Native-to-worklet swap in a running AudioContext | No sample off by more than 0.002 with 1, 12 and 24 delays | Chromium 159, independent reviewer |
+| Injected processor failure while live | Engine returned to native, level unchanged, silent after disposal | Chromium 159, independent reviewer |
+| 50 renders of 12 delays, 60 s stereo | JS heap 0.93 to 1.10 MiB, no worker left | Chromium 159 |
+
+`check_effects_timing` runs in the hosted browser smoke for all three engines;
+Firefox and WebKit evidence comes only from there. Physical audio hardware was
+not tested. #79 stays draft until #82 is merged into it and the mandatory gates
+are green on that head. Expansion of SDK, interchange and overdub scope and
+discretionary stress and fuzz work remain deferred.
