@@ -459,7 +459,7 @@ export class RackRuntime {
   }
 
   _createEntry(device, descriptor, identity) {
-    const entry = { id: device.id, kind: device.kind, identity, descriptor, settled: false, bypassed: false, params: new Map(), adapter: null, adapterName: '', midiKey: '', held: new Map() };
+    const entry = { id: device.id, kind: device.kind, identity, descriptor, settled: false, bypassed: false, params: new Map(), adapter: null, adapterName: '', midiKey: '', held: new Map(), sent: new WeakSet() };
     // Project-owned values (track faders, master, instrument shape) are only
     // forwarded for changes after creation, never as the initial rack defaults.
     const guard = fn => (typeof fn === 'function' ? (...args) => (entry.settled ? fn(...args) : undefined) : undefined);
@@ -599,45 +599,58 @@ export class RackRuntime {
     ramp(this._mains.gain, on ? 1 : 0, this.context.currentTime, RAMP_SECONDS);
   }
 
-  _deliverEngineMidi(detail) {
-    const parsed = validMidi(detail?.data);
-    if (!parsed || this._midiRoutes.size === 0) return;
-    const t = Number.isFinite(detail.timestamp) ? detail.timestamp : this.context.currentTime;
-    this._deliver({ ...parsed, t, source: detail.source }, null);
+  /** Called by the engine with every message shortly before it is due (more than once). Units that can take notes back get it now, the others with the 'midi' event. */
+  onMidi(event) {
+    this._deliverEngineMidi(event, true);
   }
 
-  /** @param {string|null} source the device that injected the message, null for the engine */
-  _deliver(message, source) {
+  _deliverEngineMidi(detail, ahead = false) {
+    const parsed = validMidi(detail?.data);
+    if (this._disposed || !parsed || this._midiRoutes.size === 0) return;
+    const t = Number.isFinite(detail.timestamp) ? detail.timestamp : this.context.currentTime;
+    this._deliver({ ...parsed, t, source: detail.source }, null, detail, ahead);
+  }
+
+  /**
+   * @param {string|null} source the device that injected the message, null for the engine
+   * @param {object} [event] the engine's own event, delivered once to each destination
+   * @param {boolean} [ahead] the event is not due yet
+   */
+  _deliver(message, source, event = message, ahead = false) {
     let delivered = 0;
     for (const [destination, routes] of this._midiRoutes) {
       if (!carries(routes, source, message.status & 0x0f)) continue;
       const entry = this._entries.get(destination);
       if (!entry || typeof entry.adapter.midi !== 'function') continue;
       if (entry.bypassed && !endsNotes(message)) continue;
-      this._trackHeld(entry, message, source);
+      if (entry.sent.has(event) || (ahead && !entry.adapter.midiAhead)) continue;
+      entry.sent.add(event);
+      this._trackHeld(entry, message, source, ahead);
       try { entry.adapter.midi(message); delivered += MAX_MIDI_MESSAGES_PER_EVENT; } catch { /* One faulty unit must not stop the others. */ }
     }
     return delivered;
   }
 
-  /** Count the notes a device was sent and not yet told to release, per source and channel (one pitch can sound more than once). */
-  _trackHeld(entry, message, source) {
+  /** Count the notes a device was sent and not yet told to release, per source and channel (one pitch can sound more than once), and when the last release that was sent ahead takes effect. */
+  _trackHeld(entry, message, source, ahead) {
     const type = message.status & 0xf0, channel = message.status & 0x0f, pitch = message.d1;
     const key = `${source ?? ''} ${channel}`; // No device id is empty.
     if (type === 0xb0 && endsNotes(message)) entry.held.delete(key);
     if (type !== 0x80 && type !== 0x90) return;
-    const { notes } = entry.held.get(key) ?? { notes: new Map() };
-    const count = (notes.get(pitch) ?? 0) + (endsNotes(message) ? -1 : 1);
-    if (count > 0) notes.set(pitch, count); else notes.delete(pitch);
-    if (notes.size) entry.held.set(key, { source, channel, notes }); else entry.held.delete(key);
+    if (!entry.held.has(key)) entry.held.set(key, { source, channel, notes: new Map(), until: 0 });
+    const held = entry.held.get(key), ends = endsNotes(message);
+    const count = (held.notes.get(pitch) ?? 0) + (ends ? -1 : 1);
+    if (count > 0) held.notes.set(pitch, count); else held.notes.delete(pitch);
+    if (ends && ahead) held.until = Math.max(held.until, message.t);
   }
 
-  /** Notes whose cable or source is gone will never get their note-off: release them now. Nothing is sent to a device that holds none. */
+  /** Notes whose cable or source is gone will never get their note-off, or were sent ahead and must not play: end them now. Nothing is sent to a device that holds none. */
   _releaseLostNotes() {
     for (const [id, entry] of this._entries) {
-      for (const [key, { source, channel }] of entry.held) {
+      for (const [key, { source, channel, notes, until }] of entry.held) {
         if (carries(this._midiRoutes.get(id), source, channel)) continue;
         entry.held.delete(key);
+        if (!notes.size && until <= this.context.currentTime) continue;
         try { entry.adapter.midi({ status: 0xb0 | channel, d1: 123, d2: 0, t: this.context.currentTime }); } catch { /* One faulty unit must not stop the others. */ }
       }
     }

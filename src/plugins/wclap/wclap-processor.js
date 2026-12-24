@@ -70,11 +70,19 @@ class WclapProcessor extends AudioWorkletProcessor {
   }
 
   schedule(e) { // e.time: seconds on the AudioContext clock; missing/past => next block
+    if (e?.type === 'cancel') { this.cancelNotes(e); return; }
     if (!e || typeof e !== 'object' || !EVENT_TYPES.has(e.type)) { this.stats.dropped++; return; }
     if (this.queue.length >= LIMITS.maxEventQueue) { this.stats.dropped++; return; }
     const frame = typeof e.time === 'number' && Number.isFinite(e.time) ? Math.round(e.time * sampleRate) : 0;
     const item = { frame, ev: e };
     let i = this.queue.length; while (i > 0 && this.queue[i - 1].frame > frame) i--; this.queue.splice(i, 0, item);
+  }
+
+  /** Take back the note events waiting for `time` or later (channel null: every channel). They and the cancel itself count as consumed, or the page would think they are still in flight. */
+  cancelNotes({ time, channel = null }) {
+    const from = Number.isFinite(time) ? Math.round(time * sampleRate) : 0, before = this.queue.length;
+    this.queue = this.queue.filter(({ frame, ev }) => frame < from || !ev.type.startsWith('note_') || (channel !== null && (ev.channel ?? 0) !== channel));
+    this.stats.consumed += before - this.queue.length + 1;
   }
 
   onMessage(m) {

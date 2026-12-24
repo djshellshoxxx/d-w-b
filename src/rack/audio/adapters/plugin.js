@@ -404,6 +404,7 @@ export function createPluginAdapter(context, device, services = {}) {
         return live.setParam(id, value) !== false;
       } catch { return false; /* Ignore a faulty plugin parameter. */ }
     },
+    get midiAhead() { return instance?.midiAhead === true; },
     /** Deliver a timestamped MIDI message ({t,status,d1,d2}) to the plugin. While bypassed it still gets releases: a note it holds would come back otherwise. */
     midi(message) {
       if (!instance || !message || (bypassed && !endsNotes(message))) return;

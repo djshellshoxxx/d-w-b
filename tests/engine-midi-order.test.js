@@ -48,6 +48,13 @@ test('the old note is released first whichever note was queued first', () => {
   assert.deepEqual(engine._midiQueue.map(m => [m.data[0], m.timestamp]), [[0x90, 1], [0x80, 2], [0x90, 2], [0x80, 3]]);
 });
 
+test('a release that a plugin may have been sent already keeps its time: the next note moves to it', () => {
+  const engine = new AudioEngine();
+  engine._queueMidi(60, 1, 1, 2 + 1e-10, 'sequence', 0);
+  engine._queueMidi(60, 1, 2, 3, 'sequence', 0);
+  assert.deepEqual(engine._midiQueue.map(m => [m.data[0], m.timestamp]), [[0x90, 1], [0x80, 2 + 1e-10], [0x90, 2 + 1e-10], [0x80, 3]]);
+});
+
 test('notes that really overlap or leave a gap keep their own times', () => {
   const engine = new AudioEngine();
   engine._queueMidi(60, 1, 1, 2.00001, 'sequence', 0);

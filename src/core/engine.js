@@ -7,6 +7,7 @@ import { decodeMediaMix } from './media-mix.js';
 
 const SEQUENCE_BEATS = 8;
 const EPSILON = 1e-8;
+const TIMER_SLACK_SECONDS = 0.015; // How late a scheduler tick may be before MIDI sent ahead for it is late too.
 const DRUM_PITCH = { kick: 36, snare: 38, hat: 42 };
 
 export function positionAt(absoluteBeat, transport, endBeat = SEQUENCE_BEATS) {
@@ -315,8 +316,9 @@ export class AudioEngine extends EventTarget {
    * Opt in to rack routing: voices land on per-source buses and the channel
    * strips / master are no longer wired to the destination; `router` patches
    * them via `routing`. Playback is paused (rebuilding the graph drops voices).
-   * `router.onRouting(routing)` is called whenever the routed graph is (re)built.
-   * @param {{onRouting?: (routing: object|null) => void}} [router]
+   * `router.onRouting(routing)` is called whenever the routed graph is (re)built,
+   * `router.onMidi(event)` with every message shortly before it is due.
+   * @param {{onRouting?: (routing: object|null) => void, onMidi?: (event: {data: number[], source: string, timestamp: number}) => void}} [router]
    * @returns {object|null} the routing handle, or null until a context exists
    */
   attachRouting(router = null) {
@@ -520,6 +522,7 @@ export class AudioEngine extends EventTarget {
     try {
       this._voices.add(scheduleSynth(context, voiceBus(this.graph, 'keys'), this.project.instrument, { pitch, velocity }, start, duration));
       this._queueMidi(pitch, velocity, start, start + duration, 'audition', 0);
+      this._sendMidiAhead();
       this._scheduledEvents++;
     } catch (error) {
       this._retireSchedulingFailure(error, context);
@@ -533,7 +536,7 @@ export class AudioEngine extends EventTarget {
     for (const event of this._midiQueue) {
       if (event.data[1] !== pitch || (event.data[0] & 0x0f) !== channel) continue;
       const noteOn = event.data[0] >= 0x90;
-      if (!noteOn && Math.abs(event.timestamp - start) < 1e-6) event.timestamp = start;
+      if (!noteOn && Math.abs(event.timestamp - start) < 1e-6) start = event.timestamp; // Not the other way round: the release may be on its way already.
       else if (noteOn && Math.abs(event.timestamp - end) < 1e-6) end = event.timestamp;
     }
     this._midiQueue.push(
@@ -541,6 +544,19 @@ export class AudioEngine extends EventTarget {
       { data: [0x80 | channel, pitch, 0], source, timestamp: end },
     );
     this._midiQueue.sort((a, b) => a.timestamp - b.timestamp || (a.data[0] >= 0x90) - (b.data[0] >= 0x90));
+  }
+
+  /**
+   * Show the router every message that will be due before the next tick, so that a plugin can play it on its sample. It sees a message once per tick
+   * until the 'midi' event for it. An all-notes-off takes back what was shown and has not been played.
+   */
+  _sendMidiAhead() {
+    if (!this.context || !this._router?.onMidi) return;
+    const horizon = this.context.currentTime + this.project.settings.schedulerIntervalMs / 1000 + TIMER_SLACK_SECONDS;
+    for (const event of this._midiQueue) {
+      if (event.timestamp > horizon) break;
+      this._router.onMidi(event);
+    }
   }
 
   _retireSchedulingFailure(error, context, notify = true) {
@@ -554,7 +570,10 @@ export class AudioEngine extends EventTarget {
   _tick(notifyFailure = true) {
     const context = this.context;
     if (!context || context.state !== 'running' || this._closed) return;
-    try { this._scheduleTick(context); }
+    try {
+      this._scheduleTick(context);
+      this._sendMidiAhead();
+    }
     catch (error) {
       this._retireSchedulingFailure(error, context, notifyFailure);
       throw error;
