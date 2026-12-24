@@ -27,6 +27,9 @@ from text_authority_probe import check_text_authority_probe
 from recovery_checks import check_recovery_regressions
 from rack_faceplate_checks import check_rack_faceplates
 from rack_controls_checks import check_rack_controls
+from rack_mix_checks import check_rack_mix
+from closeup_guard_checks import check_closeup_guard
+from recovery_retry_checks import check_recovery_retry
 from piano_focus_checks import check_piano_focus
 from effects_timing_checks import check_effects_timing
 
@@ -2926,6 +2929,8 @@ def run(browser_name):
                 check_rack_home(browser, origin)
                 check_rack_faceplates(browser, origin)
                 check_rack_controls(browser, origin)
+                check_rack_mix(browser, origin)
+                check_closeup_guard(browser, origin)
                 check_rack_signal_routing(browser, origin)
                 for route, selector in [('mixer', '#mixer-workspace'), ('piano-roll', '#piano-grid')]:
                     page.goto(origin + '/' + route + '/', wait_until='domcontentloaded')
@@ -3259,6 +3264,7 @@ def run(browser_name):
                 check_media_mixer(browser, origin)
                 check_media_preview_timeout(browser, origin)
                 check_media_recovery(browser, origin)
+                check_recovery_retry(browser, origin)
                 check_media_keyboard_layout(browser, origin)
                 check_audio_editor(browser, origin)
                 check_editor_accessibility(browser, origin)
