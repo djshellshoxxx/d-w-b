@@ -1,5 +1,5 @@
 // Drift stereo delay adapter (time, feedback, width, mix). The feedback loop runs
-// through a DelayNode, so a delay in a patch loop is legal WebAudio. MIT.
+// inside the delay's own processor (core/drift-delay-live.js), at exact spacing. MIT.
 import { createEffectAdapter } from './effect.js';
 
 /** @type {(context: BaseAudioContext, device: object, services?: object) => object} */

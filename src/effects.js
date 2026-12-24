@@ -384,16 +384,21 @@ $('device-rack').addEventListener('dragend', () => {
 });
 
 // Render one immutable rack snapshot at a time. Never autoplay a source or result.
-const fxFile = $('fx-file'), fxRender = $('fx-render'), fxAudio = $('fx-audio');
+const fxFile = $('fx-file'), fxRender = $('fx-render'), fxCancel = $('fx-cancel'), fxAudio = $('fx-audio');
 const fxOriginal = $('fx-original'), fxProcessed = $('fx-processed'), fxDownload = $('fx-download');
 let fxGeneration = 0, fxBusy = false, originalUrl = null, processedUrl = null;
+let fxAbort = null; // AbortController of the running render
+let fxCancelled = -1; // generation the user cancelled into; any later change replaces the message
 function refreshAudio() {
   fxRender.disabled = fxBusy || !fxFile.files?.length;
+  fxCancel.disabled = !fxBusy || fxAbort.signal.aborted;
   fxOriginal.disabled = !originalUrl;
   fxProcessed.disabled = !processedUrl;
 }
+// Fence and abort the running render. It stays busy until its last native stage has drained.
 function invalidateAudio() {
   fxGeneration++;
+  fxAbort?.abort();
   fxAudio.pause();
   fxAudio.removeAttribute('src');
   fxAudio.load();
@@ -411,10 +416,11 @@ fxRender.addEventListener('click', async () => {
   invalidateAudio();
   const token = fxGeneration, layout = clone(state);
   fxBusy = true;
+  fxAbort = new AbortController();
   refreshAudio();
   $('fx-status').textContent = 'Rendering locally…';
   try {
-    const result = await renderEffectsWav(file, layout);
+    const result = await renderEffectsWav(file, layout, { signal: fxAbort.signal });
     if (token !== fxGeneration) return;
     originalUrl = URL.createObjectURL(result.original);
     processedUrl = URL.createObjectURL(result.processed);
@@ -428,8 +434,16 @@ fxRender.addEventListener('click', async () => {
     if (token === fxGeneration) $('fx-status').textContent = 'Render failed: ' + error.message;
   } finally {
     fxBusy = false;
+    fxAbort = null;
     refreshAudio();
+    if (fxCancelled === fxGeneration) $('fx-status').textContent = 'Render cancelled.';
   }
+});
+fxCancel.addEventListener('click', () => {
+  if (!fxBusy || fxAbort.signal.aborted) return;
+  invalidateAudio();
+  fxCancelled = fxGeneration;
+  $('fx-status').textContent = 'Cancelling the render…';
 });
 fxOriginal.addEventListener('click', () => { if (originalUrl) { fxAudio.pause(); fxAudio.src = originalUrl; $('fx-status').textContent = 'Original audio selected.'; } });
 fxProcessed.addEventListener('click', () => { if (processedUrl) { fxAudio.pause(); fxAudio.src = processedUrl; $('fx-status').textContent = 'Processed audio selected.'; } });

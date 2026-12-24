@@ -27,6 +27,7 @@
             <p class="fx-audio-note">Mono/stereo PCM16 WAV, up to 60 seconds and 16 MiB. Render at the source rate and duration; effect tails beyond the input are truncated. Plugin displays do not process audio.</p>
             <div class="fx-audio-controls"><label class="field">Input WAV <input id="fx-file" type="file" accept=".wav,audio/wav"></label>
             <button id="fx-render" class="button primary" disabled>Render rack</button>
+            <button id="fx-cancel" class="button" disabled>Cancel render</button>
             <button id="fx-original" class="button" disabled>Original audio</button>
             <button id="fx-processed" class="button" disabled>Processed audio</button>
             <audio id="fx-audio" controls preload="none" aria-label="Rack audio audition"></audio>

@@ -2,6 +2,10 @@
 // EQ, Press compressor, Drift delay). ONE source of truth: the offline render
 // path (effects-render.js) and the live rack adapters (src/rack/audio) both
 // call createEffectNodes(), so a given parameter set sounds identical in both.
+// A delay with feedback is the exception: browsers run a native feedback cycle
+// one 128-frame render quantum late per repeat, so both paths use the Drift
+// kernel (drift-delay.js) for it. The native delay below stays exact for a
+// single pass and serves as the live fallback (drift-delay-live.js).
 // Pure WebAudio; no DOM, no engine dependency. Licence: MIT.
 import { TYPES } from './effects-layout.js';
 
@@ -61,8 +65,8 @@ function gainNode(context, value) {
   return node;
 }
 
-// Glitch-free parameter change: hold the current value, then ramp linearly.
-function rampParam(param, value, at, seconds) {
+/** Glitch-free parameter change: hold the current value, then ramp linearly. */
+export function rampParam(param, value, at, seconds) {
   if (!param) return;
   if (!(seconds > 0) || typeof param.linearRampToValueAtTime !== 'function') {
     if (typeof param.setValueAtTime === 'function') param.setValueAtTime(value, at);
