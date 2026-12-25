@@ -357,18 +357,18 @@ export function knob(opts = {}) {
     });
     entry.addEventListener('input', e => e.stopPropagation());
     entry.addEventListener('pointerdown', e => e.stopPropagation());
-    entry.addEventListener('blur', () => closeEntry(true));
+    entry.addEventListener('blur', () => closeEntry(true, !document.hasFocus())); // left for another control, not for another window
     entry.focus();
     entry.select();
   }
-  function closeEntry(accept) {
+  function closeEntry(accept, refocus = true) {
     if (!entry) return;
     const box = entry;
     entry = null;
     const parsed = accept ? parseValue(box.value, def) : null;
     box.remove();
     if (parsed !== null) { commit(parsed); bus.fire('change', { param: opts.param, value }); }
-    if (document.activeElement === document.body || accept === false) control.focus({ preventScroll: true });
+    if (refocus) control.focus({ preventScroll: true });
   }
 
   paint();

@@ -701,7 +701,12 @@ export class RackView {
         e.preventDefault();
         const id = handle.closest('.dwb-unit').dataset.device;
         const move = keyboardMove(this.#opts.getState(), id, dir);
-        if (move) { this.#run({ type: 'moveDevice', ...move }, { label: 'Move device' }); this.announce(`${this.#nameOf(id)} moved ${dir}`); setTimeout(() => this.#units.get(id)?.el.querySelector('.dwb-face:not([style*="hidden"]) .dwb-ear__btn[data-act="handle"]')?.focus(), 0); }
+        if (move) {
+          this.#run({ type: 'moveDevice', ...move }, { label: 'Move device' });
+          this.announce(`${this.#nameOf(id)} moved ${dir}`);
+          // At once: moving the unit dropped the focus, and the next key may be waiting already.
+          handle.focus();
+        }
         else this.announce(`${this.#nameOf(id)} is already at the ${dir} edge`);
         return;
       }
@@ -849,7 +854,7 @@ export class RackView {
       this.#clearKeyboardMove(false);
       this.#run({ type: 'moveDevice', id, cabinet: pending.cabinet, index: pending.boundary }, { label: 'Move device' });
       this.announce(`${this.#nameOf(id)} moved`);
-      setTimeout(() => this.#units.get(id)?.el.focus({ preventScroll: true }), 0);
+      this.#units.get(id)?.el.focus({ preventScroll: true }); // at once, as above
       return;
     }
     const dir = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' }[e.key];

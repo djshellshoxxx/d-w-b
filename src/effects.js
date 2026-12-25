@@ -27,7 +27,7 @@ const history = [];
 let layoutGeneration = 0;
 // Rack link (close-up / session pages only, see "rack link" at the end of this file). While `active`, the layout shown
 // is the rack's own effect devices: edits become rack commands, nothing is read from or written to local storage.
-const rack = { active: false, client: null, layoutFromRack: null, pending: new Map(), timers: new Map(), dragging: null };
+const rack = { active: false, client: null, layoutFromRack: null, pending: new Map(), timers: new Map(), asked: new Map(), host: null, dragging: null };
 const RACK_DEBOUNCE_MS = 160;
 const RACK_HOLD_MS = 4000;
 try {
@@ -169,11 +169,13 @@ function bodyMarkup(device) {
   return `<div class="display-housing"><div class="display-screen"><span class="screen-heading">${definition.screen}</span><div class="screen-plot-row"><svg class="screen-plot" viewBox="0 0 300 60" role="img" aria-label="${definition.name} illustrative control sketch; not a measured response">${plotMarkup(device)}</svg>${ladderMarkup(device)}</div><div class="screen-footer"><span>CONTROL PREVIEW</span><span>OFFLINE RENDER</span></div><span class="bypass-overlay">BYPASSED</span></div></div><div class="device-parameters parameter-count-${Object.keys(definition.parameters).length}">${parameterMarkup(device)}</div>`;
 }
 
+function bypassLabel(device) { return device.bypassed ? 'Bypassed' : TYPES[device.kind].host ? 'Display on' : 'On'; }
+
 function deviceMarkup(device, index) {
   const definition = TYPES[device.kind];
   const routeIndex = state.chain.indexOf(device.id);
   const destination = routeIndex === state.chain.length - 1 ? 'Output' : deviceName(state.chain[routeIndex + 1]);
-  return `<article class="rack-device ${definition.host ? 'plugin-device' : ''} ${device.bypassed ? 'is-bypassed' : ''} ${device.collapsed ? 'is-collapsed' : ''} ${device.expanded ? 'is-expanded' : ''}" data-id="${device.id}" data-kind="${device.kind}" aria-label="${deviceName(device.id)} rack device"><header class="device-header"><span class="rack-grip" draggable="true" title="Drag to move in rack; routing stays attached" aria-hidden="true">⠿</span><div class="device-title"><h2>${deviceName(device.id)}</h2><p>${definition.subtitle}</p></div><div class="device-actions"><button data-action="bypass" aria-label="${deviceName(device.id)} bypass" aria-pressed="${device.bypassed}"><span class="device-power" aria-hidden="true"></span>${device.bypassed ? 'Bypassed' : definition.host ? 'Display on' : 'On'}</button><button data-action="up" aria-label="Move ${deviceName(device.id)} up" ${index === 0 ? 'disabled' : ''}>↑</button><button data-action="down" aria-label="Move ${deviceName(device.id)} down" ${index === state.devices.length - 1 ? 'disabled' : ''}>↓</button><button data-action="collapse" aria-label="${device.collapsed ? 'Expand' : 'Collapse'} ${deviceName(device.id)}" aria-expanded="${!device.collapsed}">${device.collapsed ? '+' : '−'}</button><button data-action="remove" aria-label="Remove ${deviceName(device.id)}">Remove</button></div></header><div class="device-body">${bodyMarkup(device)}</div><div class="device-footnote"><span class="route-chip">OUT → ${destination}</span><span>${definition.host ? 'HOST PLANNED' : 'BUILT-IN DSP'}</span><button data-action="route">Route</button></div></article>`;
+  return `<article class="rack-device ${definition.host ? 'plugin-device' : ''} ${device.bypassed ? 'is-bypassed' : ''} ${device.collapsed ? 'is-collapsed' : ''} ${device.expanded ? 'is-expanded' : ''}" data-id="${device.id}" data-kind="${device.kind}" aria-label="${deviceName(device.id)} rack device"><header class="device-header"><span class="rack-grip" draggable="true" title="Drag to move in rack; routing stays attached" aria-hidden="true">⠿</span><div class="device-title"><h2>${deviceName(device.id)}</h2><p>${definition.subtitle}</p></div><div class="device-actions"><button data-action="bypass" aria-label="${deviceName(device.id)} bypass" aria-pressed="${device.bypassed}"><span class="device-power" aria-hidden="true"></span>${bypassLabel(device)}</button><button data-action="up" aria-label="Move ${deviceName(device.id)} up" ${index === 0 ? 'disabled' : ''}>↑</button><button data-action="down" aria-label="Move ${deviceName(device.id)} down" ${index === state.devices.length - 1 ? 'disabled' : ''}>↓</button><button data-action="collapse" aria-label="${device.collapsed ? 'Expand' : 'Collapse'} ${deviceName(device.id)}" aria-expanded="${!device.collapsed}">${device.collapsed ? '+' : '−'}</button><button data-action="remove" aria-label="Remove ${deviceName(device.id)}">Remove</button></div></header><div class="device-body">${bodyMarkup(device)}</div><div class="device-footnote"><span class="route-chip">OUT → ${destination}</span><span>${definition.host ? 'HOST PLANNED' : 'BUILT-IN DSP'}</span><button data-action="route">Route</button></div></article>`;
 }
 
 function renderConnections() {
@@ -195,6 +197,12 @@ function render(focusId, focusAction) {
   $('add-device').disabled = state.devices.length >= MAX_DEVICES || rack.active;
   renderConnections();
   decorateRack();
+  // Edits that the rack has not shown yet are not in `state`.
+  for (const { id, key } of rack.pending.values()) {
+    const device = state.devices.find(item => item.id === id);
+    const edits = [...rack.pending.values()].filter(entry => entry.id === id).map(entry => [entry.key, entry.value]);
+    if (device) paintParam({ ...device, params: { ...device.params, ...Object.fromEntries(edits) } }, key);
+  }
   if (focusId) {
     const row = [...$('device-rack').children].find(element => element.dataset.id === focusId);
     const button = row?.querySelector(`[data-action="${focusAction || 'bypass'}"]:not(:disabled)`);
@@ -489,6 +497,16 @@ function paintParam(device, key) {
   updateLadder(row, device);
 }
 
+// The same for the bypass, so that a press or a drag under way keeps its control.
+function paintBypass(device) {
+  const row = rackDeviceRow(device.id);
+  const button = row?.querySelector('[data-action="bypass"]');
+  if (!button) return;
+  row.classList.toggle('is-bypassed', device.bypassed);
+  button.setAttribute('aria-pressed', String(device.bypassed));
+  button.lastChild.data = bypassLabel(device);
+}
+
 function decorateRack() {
   if (!rack.active) return;
   const live = rack.client?.status === 'connected';
@@ -514,7 +532,7 @@ function updateRackLink() {
   decorateRack();
 }
 
-const rackStructure = layout => JSON.stringify([layout.chain, layout.devices.map(device => [device.id, device.kind, device.bypassed])]);
+const rackStructure = layout => JSON.stringify([layout.chain, layout.devices.map(device => [device.id, device.kind])]);
 const rackSignature = layout => JSON.stringify([layout.chain, layout.devices.map(device => [device.id, device.kind, device.bypassed, device.params])]);
 
 function applyRackState() {
@@ -535,6 +553,9 @@ function applyRackState() {
     const device = layout.devices.find(item => item.id === entry.id);
     if (!device || device.params[entry.key] === entry.value || (entry.sent && now > entry.until)) rack.pending.delete(key);
   }
+  if (rack.host !== rack.client.hostId) rack.asked.clear(); // another page owns the rack now and counts from one
+  rack.host = rack.client.hostId;
+  forgetShownBypass();
   layoutGeneration++;
   if (first) history.length = 0;
   rack.active = true;
@@ -548,6 +569,7 @@ function applyRackState() {
     if (active?.id && !(row && action)) document.getElementById(active.id)?.focus({ preventScroll: true });
   } else {
     for (const device of state.devices) {
+      if (previous.devices.find(item => item.id === device.id).bypassed !== device.bypassed) { paintBypass(device); renderConnections(); }
       for (const key of Object.keys(TYPES[device.kind].parameters)) {
         const input = rackDeviceRow(device.id)?.querySelector(`input[data-parameter="${key}"]`);
         if (input && Number(input.value) !== device.params[key] && !rackKeyHeld(device, key)) paintParam(device, key);
@@ -593,9 +615,20 @@ async function rackFlush(id) {
   if (current) paintParam(current, entry.key);
 }
 
+function forgetShownBypass() {
+  for (const [id, asked] of rack.asked) if (rack.client.revision >= asked.revision) rack.asked.delete(id);
+}
+
 async function rackBypass(device, name) {
-  const next = !device.bypassed;
+  // The rack shows a press up to a tenth of a second later. Until then the next one starts from the last one asked for.
+  const last = rack.asked.get(device.id);
+  const next = !(last && performance.now() < last.until ? last.value : device.bypassed);
+  const asked = { value: next, revision: Infinity, until: performance.now() + RACK_HOLD_MS };
+  rack.asked.set(device.id, asked);
   const result = await rack.client.bypass(device.id, next);
+  if (result.ok) asked.revision = result.revision ?? 0;
+  else if (rack.asked.get(device.id) === asked) { if (last) rack.asked.set(device.id, last); else rack.asked.delete(device.id); }
+  forgetShownBypass();
   notify(result.ok ? `${name} ${next ? 'bypassed' : 'enabled'} in the rack. Undo it there.` : `${name} was not changed: ${result.error}`, !result.ok);
 }
 

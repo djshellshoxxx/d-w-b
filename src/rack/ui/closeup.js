@@ -112,7 +112,7 @@ export class CloseupManager {
     this.#opener ??= document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
     this.#current = { tool: String(tool ?? 'tool').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) || 'tool', url, title: String(title ?? tool ?? 'Close-up').slice(0, 80) };
     const titleId = `dwb-closeup-title-${Math.random().toString(36).slice(2, 8)}`;
-    this.#titleEl = h('h2', { id: titleId, text: this.#current.title });
+    this.#titleEl = h('h2', { id: titleId, tabindex: '-1', text: this.#current.title });
     const pop = h('button', { type: 'button', 'aria-label': `Pop out ${this.#current.title} to its own window` }, icon('pop'), h('span', { text: 'Pop out' }));
     const close = h('button', { type: 'button', 'aria-label': `Close ${this.#current.title}` }, icon('close'), h('span', { text: 'Close' }));
     pop.addEventListener('click', () => this.popOut());
@@ -250,10 +250,11 @@ export class CloseupManager {
     if (kind === 'saving') { this.#state.append(h('p', { text: `Saving ${this.#current.title}...` })); return; }
     const retry = h('button', { type: 'button', text: 'Try again' });
     const pop = h('button', { type: 'button', text: 'Open in its own window' });
-    retry.addEventListener('click', () => { this.#setState('loading'); clearTimeout(this.#timer); this.#timer = setTimeout(() => this.#setState('failed'), this.#opts.timeoutMs); this.#iframe.src = buildEmbedUrl(this.#current.url, { origin: this.#opts.origin, session: this.#opts.session }); });
+    // Not to a button: a held Enter repeats, and Close would be the next one pressed.
+    retry.addEventListener('click', () => { this.#titleEl.focus(); this.#setState('loading'); clearTimeout(this.#timer); this.#timer = setTimeout(() => this.#setState('failed'), this.#opts.timeoutMs); this.#iframe.src = buildEmbedUrl(this.#current.url, { origin: this.#opts.origin, session: this.#opts.session }); });
     pop.addEventListener('click', () => this.popOut());
     this.#state.append(h('p', { text: `${this.#current.title} did not load.` }), h('div', { class: 'row', style: { display: 'flex', gap: '8px', justifyContent: 'center' } }, retry, pop));
-    retry.focus();
+    // The focus stays where it is: a press on Close may be on its way.
   }
 
   #onLoad() {

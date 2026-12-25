@@ -43,7 +43,7 @@ function setup(t, options = {}) {
   globalThis.window = Object.assign(new EventTarget(), { confirm: text => { log.confirms.push(text); return answer; } });
   const background = new El('main'), opener = new El('button');
   background.append(opener); body.append(background); opener.focus();
-  const manager = new CloseupManager({ background, origin: ORIGIN, flushMs: options.flushMs ?? 2000,
+  const manager = new CloseupManager({ background, origin: ORIGIN, flushMs: options.flushMs ?? 2000, timeoutMs: options.timeoutMs,
     onBlocked: title => { log.blocked.push(title); },
     windowOpen: (...args) => { log.windows.push({ url: args[0], name: args[1], stillOpen: manager.isOpen }); log.features.push(args[2]); return options.view ?? null; } });
   t.after(() => { manager.destroy(); for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete globalThis[key]; else globalThis[key] = value; } });
@@ -71,6 +71,26 @@ test('a close-up with nothing pending closes at once, without a flush or a promp
   assert.equal(page.flushes, 0);
   assert.deepEqual(h.log.confirms, []);
   assert.equal(h.manager.close(), true, 'nothing open counts as closed');
+});
+
+test('a tool that does not load leaves the focus where it is; Try again hands it to nothing that the next key presses', async t => {
+  const h = setup(t, { timeoutMs: 20 });
+  h.open();
+  const close = globalThis.document.activeElement;
+  assert.equal(close.textContent, 'Close');
+  for (let n = 0; n < 2; n++) {
+    const before = globalThis.document.activeElement;
+    await settle(30);
+    assert.match(h.state().textContent, /did not load/);
+    assert.equal(globalThis.document.activeElement, before, 'a press on Close may be on its way');
+    const retry = h.state().all().find(node => node.textContent === 'Try again');
+    retry.focus();
+    retry.dispatchEvent(new Event('click'));
+    assert.match(h.state().textContent, /^Loading/);
+    // The button that had the focus is gone. A held Enter repeats, so Close must not get it.
+    const { activeElement } = globalThis.document;
+    assert.ok(activeElement.isConnected && activeElement.tag !== 'button' && activeElement.up.tag === 'header', activeElement.tag);
+  }
 });
 
 test('a refused prompt leaves the running take, its frame and the overlay untouched on every way out', async t => {
