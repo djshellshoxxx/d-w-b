@@ -128,7 +128,8 @@ def check_recorder_terminal_order(browser, origin):
               this.port.start();
             }
           };
-          Object.defineProperty(navigator.mediaDevices,'getUserMedia',{configurable:true,value:async()=>{
+          // On the prototype: WebKit may collect the navigator.mediaDevices object, and what was set on it is gone with it.
+          Object.defineProperty(MediaDevices.prototype,'getUserMedia',{configurable:true,value:async()=>{
             const context=new AudioContext();window.fixtureInputContext=context;
             const oscillator=context.createOscillator(), gain=context.createGain(), destination=context.createMediaStreamDestination();
             gain.gain.value=.2;oscillator.frequency.value=440;

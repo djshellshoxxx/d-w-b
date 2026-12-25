@@ -503,7 +503,9 @@ test('the Bridge offers the intact project of a lost mix for download, says so a
       assert.equal(files.at(-1).name, `daewaeb-recovery-${which}-without-mix.daewaeb-bridge`);
       assert.deepEqual(state(decodeBridgeBundle(await files.at(-1).blob.arrayBuffer())), [name, null]);
     }
-    assert.equal(await bridge.claim(), false); // Asking again changes nothing either.
+    const again = bridge.claim(); // Asking again changes nothing either.
+    assert.equal(bridge.recoveryBlocked, true, 'until the answer is known, the reason is not another page');
+    assert.equal(await again, false);
     assert.deepEqual(h.data(), before);
   });
 });
@@ -628,6 +630,22 @@ test('a save without space for a lost mix keeps the only copy of it, also when t
   }
 });
 
+test('a save that finds the mix gone and cannot store it leaves a page that knows it has the only copy', async t => {
+  const media = await bridgeMediaFixture();
+  for (const change of [() => {}, page => page.rename('C')]) {
+    const h = await setup(t, { latest: bundle(named('B'), media) }), { page } = h;
+    h.data().delete(h.mixes()[0]);
+    change(page);
+    h.storage.failPut = quota();
+    await assert.rejects(page.save(), { code: 'quota-exceeded' });
+    h.storage.failPut = null;
+    assert.equal(page.store.needsRewrite, true);
+    await page.save();
+    assert.equal(page.store.needsRewrite, false);
+    assert.deepEqual(state((await fresh()).latest), state(page.snapshots.latest));
+  }
+});
+
 test('a lost mix that leaves the record with this save is not written once more', async t => {
   const media = await bridgeMediaFixture(), h = await setup(t, { latest: bundle(named('B'), null), previous: bundle(named('A'), media) }), { page } = h;
   h.data().delete(h.mixes()[0]);
@@ -648,6 +666,12 @@ test('closing the store while a read is repeated leaves no connection open', asy
   };
   await assert.rejects(store.read());
   await closing;
+  assert.equal(connections.size, others);
+  // Nor does a read that was still waiting for its turn open it again.
+  h.storage.onOperation = null;
+  const reads = [store.read(), store.read()].map(read => read.catch(() => {}));
+  await store.close();
+  await Promise.all(reads);
   assert.equal(connections.size, others);
 });
 

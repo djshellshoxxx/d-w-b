@@ -13,7 +13,8 @@ from playwright.sync_api import expect, sync_playwright
 SLOW = 15000
 FAKE_INPUT = """() => {
   if (!navigator.mediaDevices) return;
-  Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { configurable: true, value: async () => {
+  // On the prototype: WebKit may collect the navigator.mediaDevices object, and what was set on it is gone with it.
+  Object.defineProperty(MediaDevices.prototype, 'getUserMedia', { configurable: true, value: async () => {
     const context = new AudioContext(), tone = context.createOscillator(), out = context.createMediaStreamDestination();
     tone.connect(out); tone.start(); await context.resume();
     return out.stream;

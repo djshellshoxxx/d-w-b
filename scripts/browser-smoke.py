@@ -1256,7 +1256,8 @@ def check_recorder(browser, origin):
             if(window.holdRecording)await new Promise(resolve=>{window.fixtureRelease=resolve;});
             return dest.stream;
           };
-          Object.defineProperty(navigator.mediaDevices,'getUserMedia',{
+          // On the prototype: WebKit may collect the navigator.mediaDevices object, and what was set on it is gone with it.
+          Object.defineProperty(MediaDevices.prototype,'getUserMedia',{
             configurable:true,value:window.fixtureGetUserMedia
           });
         }"""

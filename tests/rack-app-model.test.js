@@ -654,13 +654,24 @@ for (const [name, replace] of [
     assert.equal((await page.store.listBackups()).length, 1, 'later saves owe no backup');
     await page.close();
 
-    // Undone before the rack can be read: nothing was replaced, so nothing is saved.
+    // Undone before the rack can be read: nothing was replaced, so nothing is saved. Redone later, it is replaced.
     ({ page, stored, heal } = await setup());
     await replace(page); page.undo();
     assert.equal(page.dirty, false);
     heal();
     await page.takeOver(); await page.flush();
     assert.deepEqual([(await page.store.listBackups()).length, serializeRack(page.state)], [0, stored]);
+    page.redo(); await page.flush();
+    assert.deepEqual((await page.store.listBackups()).map(item => item.reason), ['pre-import']);
+    await page.close();
+
+    // Undone and followed by an ordinary edit: that replaces nothing either.
+    ({ page, heal } = await setup());
+    await replace(page); page.undo();
+    page.apply({ type: 'bypass', id: 'comp', value: true });
+    heal();
+    await page.takeOver(); await page.flush();
+    assert.deepEqual([page.dirty, (await page.store.listBackups()).length], [false, 0]);
     await page.close();
 
     // An edit that exists only in this page would be in no backup.
@@ -669,6 +680,24 @@ for (const [name, replace] of [
     const shown = serializeRack(page.state);
     await assert.rejects(async () => replace(page), /was not replaced.*could not be read/);
     assert.equal(serializeRack(page.state), shown);
+    await page.close();
+  });
+
+  test(`${name} of a rack that was never read counts as unsaved, also when it changes nothing on screen`, async () => {
+    const { backend, first, second: page } = await pair();
+    await first.load();
+    first.apply({ type: 'removeDevice', id: eq(first.state).id });
+    const stored = serializeRack(first.state);
+    await first.close();
+    const { run } = backend, lost = discarded(page);
+    backend.run = async () => { throw new DOMException('disk', 'UnknownError'); };
+    await page.load({ write: false }); await page.takeOver();
+    assert.equal(page.dirty, false);
+    await replace(page); // the default rack, which is on screen already
+    assert.equal(page.dirty, true);
+    backend.run = run;
+    await page.takeOver(); await page.flush();
+    assert.deepEqual([serializeRack(page.state), page.dirty, lost.length], [stored, false, 1]);
     await page.close();
   });
 

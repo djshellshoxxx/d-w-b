@@ -30,7 +30,8 @@ STORAGE = """(() => {
 MICROPHONE = """(() => {
   const create = AudioContext.prototype.createMediaStreamSource;
   AudioContext.prototype.createMediaStreamSource = function(stream) { window.captureContext = this; return create.call(this, stream); };
-  Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {configurable: true, value: async () => {
+  // On the prototype: WebKit may collect the navigator.mediaDevices object, and what was set on it is gone with it.
+  Object.defineProperty(MediaDevices.prototype, 'getUserMedia', {configurable: true, value: async () => {
     const context = new AudioContext(), oscillator = context.createOscillator(), destination = context.createMediaStreamDestination();
     window.inputContext = context;
     oscillator.connect(destination); oscillator.start(); await context.resume();

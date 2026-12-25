@@ -140,7 +140,10 @@ export class RackView {
   /** Devices, layout, sides and unit chrome of a new state. */
   #syncState(state, prev) {
     const diff = prev ? keyedDiff(prev.devices, state.devices) : { added: state.devices.map(d => d.id), removed: [], changed: [], order: false };
-    for (const id of diff.removed) this.#destroyUnit(id);
+    for (const id of diff.removed) {
+      if (this.#menu?.id === id) this.closeMenu(false);
+      this.#destroyUnit(id);
+    }
     for (const device of state.devices) {
       let rec = this.#units.get(device.id);
       if (!rec) { rec = this.#createUnit(device); this.#units.set(device.id, rec); }
@@ -261,7 +264,7 @@ export class RackView {
       menu.style.left = `${Math.max(4, Math.min(innerWidth - mw - 4, r.right + 6 + mw > innerWidth ? r.left - mw - 6 : r.right + 6))}px`;
       menu.style.top = `${Math.max(4, Math.min(innerHeight - 380, r.top))}px`;
     }
-    this.#menu = { el: menu, anchor, outside: e => { if (!menu.contains(e.target)) this.closeMenu(false); } };
+    this.#menu = { id, el: menu, anchor, outside: e => { if (!menu.contains(e.target)) this.closeMenu(false); } };
     setTimeout(() => this.el.ownerDocument.addEventListener('pointerdown', this.#menu?.outside, true), 0);
     menu.querySelector('button').focus();
   }
@@ -765,6 +768,7 @@ export class RackView {
   }
 
   #startDrag(p) {
+    if (!this.#units.has(p.id)) { this.#press = null; return; } // another rack was loaded under the pointer
     this.closeMenu(false);
     this.#cables.cancel();
     const name = this.#nameOf(p.id);

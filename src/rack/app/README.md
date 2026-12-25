@@ -82,9 +82,12 @@ The live region announces what was undone or redone and which history it was.
 labelled backup. Saves are debounced; `flush` runs on hidden-visibility, `pagehide` and the unload guard. Import writes a
 `pre-import` backup first. The writer lock (`daewaeb:rack:<session>`) is held by the owner only: a page loads the rack
 read-only, takes the lock (waiting for it) after it has won the session lock, and saves and frees it if it loses the
-session.
+session. While storage fails to deliver the rack, the page that holds the lock keeps its edits as unsaved ones, writes
+nothing and reads again every two seconds. Edits are saved when the stored rack is still the one they were made on, with
+the `pre-import` backup if they replaced it.
 
-The unload guard (`beforeunload`) fires when the project has unsaved work (`SessionHost.hasUnsavedWork()`) or the rack
+The unload guard (`beforeunload`) fires when the project has unsaved work (`SessionHost.hasUnsavedWork()`, which counts
+an attached mix that the browser has lost and only this page still holds) or the rack
 model is dirty and not yet flushed. It stays quiet otherwise. The page is bfcache-friendly: `pagehide` disposes, and a
 persisted `pageshow` reloads.
 

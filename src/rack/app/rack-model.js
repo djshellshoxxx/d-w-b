@@ -79,8 +79,8 @@ export class RackModel extends EventTarget {
   // The last read of the stored rack failed. Nothing can be saved: edits stay in this page (`#unsaved`) until
   // `takeOver` has read it.
   #unread = false;
-  // The label of the backup that the save of those edits owes: they replace the whole rack.
-  #backup = undefined;
+  // The undo depth right after the whole rack was replaced, until a save has made the backup of the one before.
+  #owed = null;
 
   /**
    * @param {{store: import('../store.js').RackStore}} options
@@ -124,14 +124,17 @@ export class RackModel extends EventTarget {
     this.dispatchEvent(new CustomEvent('change', { detail: { reason, ...extra } }));
   }
 
+  /** True while the rack on screen comes from a replacement whose backup has not been asked for: not after its undo. */
+  get #owes() { return this.#owed !== null && this.#history.undoDepth >= this.#owed; }
+
   /** Save the rack on screen. Resolves with the store's commit, or null when it was not saved. */
   async #persist(options = {}) {
     if (this.#starting || this.#unread) {
-      this.#unsaved = contentOf(this.#history.state) !== contentOf(this.#loaded.rack);
-      this.#backup ??= options.backup;
+      this.#unsaved = this.#owes || contentOf(this.#history.state) !== contentOf(this.#loaded.rack);
       return null;
     }
     if (!this.writable || !this.#history) return null;
+    if (this.#owes) { options = { ...options, backup: 'pre-import' }; this.#owed = null; }
     try { return await this.#store.save(this.#history.state, options); } catch (error) {
       if (['read-only', 'not-loaded', 'conflict', 'closed'].includes(error?.code)) {
         this.dispatchEvent(new CustomEvent('save-error', { detail: error }));
@@ -247,14 +250,12 @@ export class RackModel extends EventTarget {
 
   #adopt(result, keep = false) {
     const edited = keep && this.#unsaved;
-    const backup = edited ? this.#backup : undefined;
-    this.#backup = undefined;
     this.#loaded = result;
     this.#starting = this.#unsaved = false;
     this.#unread = !result.persistence.available;
     this.#current = this.#store.writer && !this.#unread;
-    if (!keep) this.#history = new RackHistory(result.rack);
-    if (result.needsSave || edited) this.#persist({ immediate: true, backup });
+    if (!keep) { this.#history = new RackHistory(result.rack); this.#owed = null; }
+    if (result.needsSave || edited) this.#persist({ immediate: true });
     this.#emit('load');
     return result;
   }
@@ -273,11 +274,14 @@ export class RackModel extends EventTarget {
     if (!this.#history) throw new Error('The rack has not loaded yet.');
     const transient = isTransientCommand(command);
     if (!transient) this.#assertWritable(this.#editable);
-    const before = this.#history.state;
+    const before = this.#history.state, owes = this.#owes;
     const result = this.#history.apply(command, { label: meta.label ?? label(command), ...(meta.coalesce ? { coalesce: meta.coalesce, coalesceMs: meta.coalesceMs } : {}) });
     const changed = this.#history.state !== before;
     if (changed) {
-      if (!result.transient && !transient) this.#persist();
+      if (!result.transient && !transient) {
+        if (!owes) this.#owed = null; // a replacement that was undone cannot be redone any more
+        this.#persist();
+      }
       this.#emit('command', { command, transient: Boolean(result.transient || transient) });
     }
     return { changed, transient: Boolean(result.transient || transient) };
@@ -334,7 +338,8 @@ export class RackModel extends EventTarget {
     }
     this.#assertWritable();
     this.#history.apply({ type: 'restore', state }, { label: name });
-    const saving = this.#persist({ immediate: true, backup: 'pre-import' });
+    this.#owed = this.#history.undoDepth;
+    const saving = this.#persist({ immediate: true });
     this.#emit('replace');
     const commit = await saving;
     return { saved: commit !== null, backup: Boolean(commit?.backups.some(item => item.reason === 'pre-import')) };

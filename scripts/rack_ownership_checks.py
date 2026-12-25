@@ -168,12 +168,15 @@ def check_unreadable_rack(context, origin, problems):
     assert kept == [True, True, True], kept
     page.close()
 
-    # The stored rack could not be read when the page opened either. No further edit is needed to have it read again.
+    # The stored rack could not be read when the page opened either. No further edit is needed to have it read again. What
+    # the old Effects page left in this browser takes its place until then, and the page says so for as long as that is true.
     for early in (True, False):
         page = context.new_page()
         page.on('pageerror', lambda error: problems.append(str(error)))
         page.add_init_script(HOLD_SESSION)
         page.add_init_script(f'({FAIL_RACK_READS})()')
+        if not early:
+            page.add_init_script("try { localStorage.setItem('daewaeb:effects-layout:v1', '{'); } catch {}")
         page.goto(f"{origin}/bridge/?session={'rack-unread' if early else 'rack-start'}", wait_until='domcontentloaded')
         page.wait_for_function('() => window.__dawRack?.state', timeout=SLOW)
         assert not early or page.evaluate(bypass, 'eq')
@@ -181,17 +184,33 @@ def check_unreadable_rack(context, origin, problems):
         page.wait_for_function('() => window.__dawRack.owner && window.__dawRack.writable', timeout=SLOW)
         assert 'storage-unavailable' in page.evaluate(codes) and page.evaluate(asks) is early, page.evaluate(codes)
         assert page.evaluate(BYPASSED) is early, 'the page shows a rack it cannot have read'
+        assert ('legacy-invalid' in page.evaluate(codes)) is not early, page.evaluate(codes)
         page.evaluate('window.__heal()')
         page.wait_for_function(f"() => !({codes})().includes('storage-unavailable')", timeout=SLOW)
         assert page.evaluate(BYPASSED), 'the stored rack is not shown' if not early else 'the early edit is gone'
         page.evaluate('window.__dawRack.flush()')
-        assert not page.evaluate(asks) and 'rack-discarded' not in page.evaluate(codes), page.evaluate(codes)
+        assert not page.evaluate(asks) and not {'rack-discarded', 'legacy-invalid'} & set(page.evaluate(codes)), page.evaluate(codes)
         page.reload(wait_until='domcontentloaded')
         page.wait_for_function('() => window.__dawRack?.state', timeout=SLOW)
         page.evaluate('window.__heal()')
         page.evaluate('window.__openSession()')
         page.wait_for_function(f'() => window.__dawRack.owner && ({BYPASSED})()', timeout=SLOW)
+        page.evaluate("localStorage.removeItem('daewaeb:effects-layout:v1')")
         page.close()
+
+    # Without Web Locks nobody owns the session, but the rack is saved all the same.
+    page = context.new_page()
+    page.on('pageerror', lambda error: problems.append(str(error)))
+    page.add_init_script("Object.defineProperty(Navigator.prototype, 'locks', {configurable: true, get: () => undefined})")
+    page.add_init_script(f'({FAIL_RACK_READS})()')
+    page.goto(f'{origin}/bridge/?session=rack-no-locks', wait_until='domcontentloaded')
+    page.wait_for_function('() => window.__dawRack?.state && window.__dawRack.writable', timeout=SLOW)
+    assert page.evaluate(bypass, 'eq') and page.evaluate(asks)
+    page.evaluate('window.__heal()')
+    page.wait_for_function(f"() => !({codes})().includes('storage-unavailable')", timeout=SLOW)
+    page.evaluate('window.__dawRack.flush()')
+    assert not page.evaluate(asks) and page.evaluate(BYPASSED)
+    page.close()
 
 
 def check_two_tabs(context, origin, problems):

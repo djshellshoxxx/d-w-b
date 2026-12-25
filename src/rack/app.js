@@ -125,8 +125,8 @@ export async function bootRack(options = {}) {
   const rackWritable = () => model.writable;
   const post = (message, severity = 'info', code = 'notice') => {
     tray.post({ code, slot: code === 'notice' ? 'notice' : undefined, severity, message });
+    if (code === 'notice') win.clearTimeout(noticeTimer); // it ran for the message that this one replaces
     if (code === 'notice' && severity === 'info') {
-      win.clearTimeout(noticeTimer);
       noticeTimer = win.setTimeout(() => tray.clear('notice'), INFO_MS);
     }
   };
@@ -490,7 +490,11 @@ export async function bootRack(options = {}) {
   // ------------------------------------------------------------------ wiring
   model.addEventListener('change', event => {
     // The rack on screen is the stored one again, or is being saved: none of these is true any more.
-    if (event.detail.reason === 'load' && !model.unread) for (const code of ['storage-unavailable', 'save-failed', 'rack-unsaved']) tray.clear(code);
+    if (event.detail.reason === 'load' && !model.unread) {
+      for (const code of ['storage-unavailable', 'save-failed', 'rack-unsaved']) tray.clear(code);
+      // While there was none to read, the old Effects layout may have taken its place.
+      for (const code of ['legacy-migrated', 'legacy-invalid', 'legacy-unreadable']) if (!model.loaded.warnings.some(item => item.code === code)) tray.clear(code);
+    }
     readAgain();
     schedulePaint();
   });

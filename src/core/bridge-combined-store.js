@@ -119,7 +119,8 @@ export class BridgeCombinedStore extends SnapshotRecoveryStore {
             if (held) mixes.set(id, held);
             if (keys) {
               // A save only has to know that a mix this page has read or written is still there. A read reads it again.
-              if (held && (this.#damaged.has(id) || !keys.includes(mediaKey(id)))) lost.push(held);
+              if (!keys.includes(mediaKey(id))) this.#damaged.add(id);
+              if (held && this.#damaged.has(id)) lost.push(held);
               if (held || this.#damaged.has(id)) continue;
             } else if (this.#failed.has(id)) continue;
             waiting++;
@@ -253,9 +254,10 @@ export class BridgeCombinedStore extends SnapshotRecoveryStore {
   // transaction aborts, which would hide the intact projects too. Read again without the mix that failed. One read at
   // a time, so that each knows what failed in it.
   #readAround(read) {
+    const closes = this.#closes; // whoever closed the store meanwhile does not want the database opened again
     const operation = this.#reads.then(async () => {
       this.#failed.clear();
-      const closes = this.#closes; // reading again would open the database again
+      if (this.#closes !== closes) throw new MediaRecoveryError('Combined Bridge recovery was closed.', 'storage-failed');
       for (;;) {
         const known = this.#failed.size;
         try { return await read(); } catch (error) { if (this.#failed.size === known || this.#closes !== closes) throw error; }
