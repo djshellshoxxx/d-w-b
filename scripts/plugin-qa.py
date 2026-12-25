@@ -138,9 +138,19 @@ async ({ base, mode, browserName, only, quick }) => {
   const NOTE_ON = (t, key = 69, vel = 100) => ({ status: 0x90, d1: key, d2: vel, t });
   const NOTE_OFF = (t, key = 69) => ({ status: 0x80, d1: key, d2: 0, t });
 
+  // A scenario that never settles (a worklet that never answers, a clock that never advances) must fail by name instead of
+  // hanging the whole suite until the CI job timeout. The watchdog cannot cancel the scenario, only stop waiting for it.
+  const SCENARIO_LIMIT_MS = 180000;
   const run = async (id, enabled, fn) => {
     if (!want(id) || !enabled) return;
-    try { await fn(); } catch (error) { check(id, 'scenario completed without throwing', false, `${error?.name ?? 'Error'}: ${error?.message ?? error}\n${String(error?.stack ?? '')}`.slice(0, 500)); }
+    const started = performance.now();
+    let timer;
+    try {
+      globalThis.qaProgress?.(id + ' start');
+      const watchdog = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('scenario still running after ' + SCENARIO_LIMIT_MS / 1000 + ' s (watchdog)')), SCENARIO_LIMIT_MS); });
+      await Promise.race([fn(), watchdog]);
+    } catch (error) { check(id, 'scenario completed without throwing', false, `${error?.name ?? 'Error'}: ${error?.message ?? error}\n${String(error?.stack ?? '')}`.slice(0, 500)); }
+    finally { clearTimeout(timer); globalThis.qaProgress?.(id + ' finished in ' + ((performance.now() - started) / 1000).toFixed(1) + ' s'); }
   };
   const catalogue = await P.listPlugins();
   const bundled = catalogue.filter(p => p.status === 'ok');
@@ -843,6 +853,7 @@ def run_mode(playwright, mode, browser_name, only, quick, as_json):
         page.route(f'**/{CLACK_GAIN}', tamper_for('clack-gain', CLACK_GAIN))
         page.route(f'**/{BURNS_DELAY}', tamper_for('burns-delay', BURNS_DELAY))
         page.expose_function('qaTamper', lambda name, value: tamper.__setitem__(name, value))
+        page.expose_function('qaProgress', lambda message: print(f'  [progress] {mode}: {message}', flush=True))
         page.route(origin + base + QA_PAGE, lambda route: route.fulfill(
             status=200, content_type='text/html', headers=headers, body='<!doctype html><title>plugin qa</title>'))
         page.goto(origin + base + QA_PAGE)
@@ -886,6 +897,7 @@ def report(results, as_json, title):
 
 
 def main():
+    sys.stdout.reconfigure(line_buffering=True)  # progress lines must reach a CI log while the suite is still running
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--mode', default='all', choices=['plain', 'prefix', 'coi', 'all'])
     parser.add_argument('--browser', default='chromium', choices=['chromium', 'firefox', 'webkit'])

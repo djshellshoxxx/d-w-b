@@ -185,6 +185,8 @@ jobs:
         shell: bash
         env:
           SUITES: ${{ matrix.suites }}
+          # Unbuffered output: a suite piped through tee otherwise prints nothing until it exits, which hides where a hang is.
+          PYTHONUNBUFFERED: '1'
         run: |
           set +e -u -o pipefail
           shots="$RUNNER_TEMP/qa-shots"
