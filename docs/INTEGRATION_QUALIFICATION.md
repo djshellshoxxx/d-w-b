@@ -105,6 +105,7 @@ head is on [#82](https://github.com/djshellshoxxx/d-w-b/pull/82/checks).
 | [Hosted run 51604592205](https://github.com/djshellshoxxx/d-w-b/actions/runs/51604592205) on `4fe073e` | Node, Chromium 49 of 49, Firefox 49 of 49, WebKit 47 of 49 | CI-pinned builds; predates the two attached-mix checks |
 | [Hosted run 51688121586](https://github.com/djshellshoxxx/d-w-b/actions/runs/51688121586) on `b09714f` | Node, Chromium 51 of 51, Firefox 51 of 51, WebKit 50 of 51 | CI-pinned builds |
 | [Hosted run 51697943474](https://github.com/djshellshoxxx/d-w-b/actions/runs/51697943474) on `0882fc7` | Node, Chromium 51 of 51, Firefox 51 of 51, WebKit 50 of 51 | CI-pinned builds |
+| [Hosted run 51702973414](https://github.com/djshellshoxxx/d-w-b/actions/runs/51702973414) on `86ea41a` | Node, Chromium 51 of 51, Firefox 51 of 51, WebKit 50 of 51 | CI-pinned builds |
 | Files of a stored mix removed or cut on disk | Projects offered without the mix, the other generation intact, nothing written over | Chromium 159 |
 
 The two WebKit failures of the first run have one cause outside this code. WebKit 26.0 on Linux
@@ -128,6 +129,14 @@ opens from a timer made in the click. Local WebKitGTK opened it in 12 of 12
 tries after an ordinary short save, with the blocker on and off, and in none of
 14 before. When a save takes about a second or more and the browser blocks the
 window, the Bridge says so.
+
+The WebKit failure of the fourth run was in the Bridge too. Closing Studio gave
+the focus back twice: the browser at once, and the Bridge again on the later
+close event. Between the two the check had moved to Undo, so its Enter opened
+Studio again and undid nothing. Local WebKitGTK under load lost 1 of 13 undos
+that way, and none of 21 since only the browser gives the focus back. With the
+event delivered at that moment, Chromium failed at the same line. The rack's own
+dialogs had the same fault.
 
 Limits: a mix that the browser loses while a page is open is noticed at the next
 read, not by each save. The project of a closed session that lost its mix can be

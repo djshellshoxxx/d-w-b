@@ -894,10 +894,9 @@ export class RackView {
     const form = h('form', { method: 'dialog' }, h('h2', { text: title }));
     build(form, dlg);
     dlg.append(form);
-    const opener = this.el.ownerDocument.activeElement;
-    dlg.addEventListener('close', () => { dlg.remove(); if (opener?.isConnected) opener.focus({ preventScroll: true }); });
+    dlg.addEventListener('close', () => dlg.remove()); // the browser has given the focus back by then
     this.el.append(dlg);
-    if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.setAttribute('open', '');
+    dlg.showModal();
     return dlg;
   }
 

@@ -71,7 +71,6 @@ export class StudioDialog {
   #mediaView;
   #mediaRead;
   #mediaSeen = null;
-  #lastFocus = null;
 
   /**
    * @param {object} options
@@ -86,8 +85,8 @@ export class StudioDialog {
     this.#dialog = h('dialog', { class: 'dwb-dialog dwb-studio', id: 'studio', 'aria-labelledby': 'studio-title' });
     this.#build();
     options.root.append(this.#dialog);
-    this.#dialog.addEventListener('close', () => { if (this.#lastFocus?.isConnected) this.#lastFocus.focus({ preventScroll: true }); this.#lastFocus = null; });
-    this.#dialog.addEventListener('cancel', () => { /* Escape closes natively. */ });
+    // Escape and the way back of the focus are the browser's. The close event comes too late for that: the user may have
+    // moved on, and the next key would go to the wrong button.
   }
 
   /** True while the dialog is open. */
@@ -98,7 +97,6 @@ export class StudioDialog {
    * @param {string} [section] `project|checkpoints|session|monitor|advanced|rack`
    */
   open(section) {
-    this.#lastFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (!this.#dialog.open) this.#dialog.showModal();
     this.render();
     this.refreshBackups();

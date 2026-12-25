@@ -210,6 +210,7 @@ def check_unreadable_rack(context, origin, problems):
     page.wait_for_function(f"() => !({codes})().includes('storage-unavailable')", timeout=SLOW)
     page.evaluate('window.__dawRack.flush()')
     assert not page.evaluate(asks) and page.evaluate(BYPASSED)
+    check_dialog_focus(page)
     check_unit_that_goes(page)
     page.close()
 
@@ -239,6 +240,24 @@ def check_unit_that_goes(page):
     expect(page.locator('.dwb-insert')).to_have_count(1)
     page.evaluate("() => window.__dawRack.dispatch({type: 'removeDevice', id: 'delay'})")
     expect(page.locator('.dwb-insert')).to_have_count(0)
+
+
+def check_dialog_focus(page):
+    """A dialog gives the focus back as it closes and leaves it alone after that: its close event comes later, when the
+    next key may already belong to another button."""
+    studio, undo = page.locator('#studio-open'), page.locator('#rack-undo')
+    unit = page.locator('.dwb-unit[data-device="eq"]')
+    for opener, key, dialog in [(studio, 'Enter', '#studio'), (unit, 'Delete', '.dwb-dialog[aria-label^="Remove"]')]:
+        for moved in (False, True):
+            opener.press(key)
+            expect(page.locator(dialog)).to_be_visible()
+            page.locator(dialog).evaluate("""async (dialog, moved) => {
+                const closed = new Promise(resolve => dialog.addEventListener('close', () => setTimeout(resolve)));
+                dialog.close();
+                if (moved) document.querySelector('#rack-undo').focus();
+                await closed;
+            }""", moved)
+            expect(undo if moved else opener).to_be_focused(timeout=1000)
 
 
 def check_two_tabs(context, origin, problems):
