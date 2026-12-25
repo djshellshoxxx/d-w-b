@@ -627,6 +627,51 @@ for (const [name, replace] of [
     await first.close();
   });
 
+  test(`${name} while the stored rack cannot be read makes the backup with the later save`, async () => {
+    const setup = async () => {
+      const { backend, first, second: page } = await pair();
+      await first.load();
+      first.apply({ type: 'removeDevice', id: eq(first.state).id });
+      const stored = serializeRack(first.state);
+      await first.close();
+      await page.load({ write: false });
+      const { run } = backend;
+      backend.run = async () => { throw new DOMException('disk', 'UnknownError'); };
+      await page.takeOver();
+      return { page, stored, heal: () => { backend.run = run; } };
+    };
+    let { page, stored, heal } = await setup();
+    const { saved, backup: made } = await replace(page);
+    assert.deepEqual([saved, made], [false, false]);
+    assert.equal(page.dirty, true);
+    heal();
+    await page.takeOver(); await page.flush();
+    const [backup] = await page.store.listBackups();
+    assert.equal(backup?.reason, 'pre-import');
+    assert.equal((await page.store.readBackup(backup.slot)).text, stored);
+    page.apply({ type: 'bypass', id: 'comp', value: true });
+    await page.flush();
+    assert.equal((await page.store.listBackups()).length, 1, 'later saves owe no backup');
+    await page.close();
+
+    // Undone before the rack can be read: nothing was replaced, so nothing is saved.
+    ({ page, stored, heal } = await setup());
+    await replace(page); page.undo();
+    assert.equal(page.dirty, false);
+    heal();
+    await page.takeOver(); await page.flush();
+    assert.deepEqual([(await page.store.listBackups()).length, serializeRack(page.state)], [0, stored]);
+    await page.close();
+
+    // An edit that exists only in this page would be in no backup.
+    ({ page, heal } = await setup());
+    page.apply({ type: 'bypass', id: 'comp', value: true });
+    const shown = serializeRack(page.state);
+    await assert.rejects(async () => replace(page), /was not replaced.*could not be read/);
+    assert.equal(serializeRack(page.state), shown);
+    await page.close();
+  });
+
   test(`${name} says when the new rack could not be saved`, async () => {
     const { backend, first } = await pair();
     await first.load();

@@ -209,6 +209,7 @@ export class SessionHost extends EventTarget {
     if (this.#disposed || (name && this.#pending.has(name)) || (exclusive && this.#replacing)) return false;
     if (name) this.#pending.add(name);
     if (exclusive) this.#replacing = true;
+    if (name === 'claim') this.#lastStatus = ''; // whoever asks again gets an answer, also when it is the same one
     this.#emit('busy');
     let ok = false;
     try {
@@ -256,14 +257,14 @@ export class SessionHost extends EventTarget {
   }
 
   /**
-   * Whether closing the page would lose work: unsaved project changes, an action still running or a recovery
-   * migration in flight.
+   * Whether closing the page would lose work: unsaved project changes, an attached mix that the browser has lost and
+   * only this page still holds, an action still running or a recovery migration in flight.
    * @returns {boolean}
    */
   hasUnsavedWork() {
     const c = this.#controller;
     if (this.#disposed || !this.#ready) return false;
-    return Boolean(c.dirty && c.writable) || this.busy || Boolean(c.migrating);
+    return Boolean(c.writable && (c.dirty || c.store?.needsRewrite)) || this.busy || Boolean(c.migrating);
   }
 
   /**

@@ -79,6 +79,8 @@ export class RackModel extends EventTarget {
   // The last read of the stored rack failed. Nothing can be saved: edits stay in this page (`#unsaved`) until
   // `takeOver` has read it.
   #unread = false;
+  // The label of the backup that the save of those edits owes: they replace the whole rack.
+  #backup = undefined;
 
   /**
    * @param {{store: import('../store.js').RackStore}} options
@@ -97,7 +99,7 @@ export class RackModel extends EventTarget {
 
   /**
    * What the last load found: `{rack, source, needsSave, persistence, warnings}` (null before load). When it could not
-   * read the stored rack, `rack` is the last one known to be stored, or else the default one.
+   * read the stored rack, `rack` is the one this page showed before its unsaved edits.
    */
   get loaded() { return this.#loaded; }
 
@@ -126,6 +128,7 @@ export class RackModel extends EventTarget {
   async #persist(options = {}) {
     if (this.#starting || this.#unread) {
       this.#unsaved = contentOf(this.#history.state) !== contentOf(this.#loaded.rack);
+      this.#backup ??= options.backup;
       return null;
     }
     if (!this.writable || !this.#history) return null;
@@ -244,12 +247,14 @@ export class RackModel extends EventTarget {
 
   #adopt(result, keep = false) {
     const edited = keep && this.#unsaved;
+    const backup = edited ? this.#backup : undefined;
+    this.#backup = undefined;
     this.#loaded = result;
     this.#starting = this.#unsaved = false;
     this.#unread = !result.persistence.available;
     this.#current = this.#store.writer && !this.#unread;
     if (!keep) this.#history = new RackHistory(result.rack);
-    if (result.needsSave || edited) this.#persist({ immediate: true });
+    if (result.needsSave || edited) this.#persist({ immediate: true, backup });
     this.#emit('load');
     return result;
   }
@@ -321,7 +326,10 @@ export class RackModel extends EventTarget {
   async #replace(rack, name) {
     const state = validateRack(rack);
     // The backup is a copy of the stored rack, so the rack on screen has to be that one.
-    try { do await this.#store.flush(); while (this.#store.dirty); } catch (error) {
+    try {
+      do await this.#store.flush(); while (this.#store.dirty);
+      if (this.#unread && this.#unsaved) throw Object.assign(new Error('The stored rack could not be read.'), { code: 'storage-failed' });
+    } catch (error) {
       throw Object.assign(new Error(`The rack was not replaced, because its last changes could not be saved first. ${error.message}`, { cause: error }), { code: error.code });
     }
     this.#assertWritable();

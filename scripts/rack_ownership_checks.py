@@ -63,6 +63,16 @@ FAIL_RACK_WRITES = """() => {
 }"""
 
 
+FAIL_RACK_READS = """() => {
+  const { get } = IDBObjectStore.prototype;
+  window.__heal = () => { IDBObjectStore.prototype.get = get; };
+  IDBObjectStore.prototype.get = function (key) {
+    if (String(key).startsWith('rack:')) throw new DOMException('disk', 'UnknownError');
+    return get.call(this, key);
+  };
+}"""
+
+
 def state(page):
     return page.evaluate(STATE)
 
@@ -141,15 +151,8 @@ def check_unreadable_rack(context, origin, problems):
     codes = '() => window.__dawRack.tray.map(entry => entry.code)'
     asks = "() => !window.dispatchEvent(new Event('beforeunload', {cancelable: true}))"
     assert page.evaluate(bypass, 'comp')
-    page.evaluate("""() => {
-      const { get } = IDBObjectStore.prototype;
-      window.__heal = () => { IDBObjectStore.prototype.get = get; };
-      IDBObjectStore.prototype.get = function (key) {
-        if (String(key).startsWith('rack:')) throw new DOMException('disk', 'UnknownError');
-        return get.call(this, key);
-      };
-      window.__openSession();
-    }""")
+    page.evaluate(FAIL_RACK_READS)
+    page.evaluate('window.__openSession()')
     page.wait_for_function('() => window.__dawRack.owner && window.__dawRack.writable', timeout=SLOW)
     assert 'storage-unavailable' in page.evaluate(codes), page.evaluate(codes)
     assert page.evaluate(BYPASSED) and page.evaluate(asks), 'the early edit is gone or counts as saved'
@@ -164,6 +167,31 @@ def check_unreadable_rack(context, origin, problems):
     kept = page.evaluate("() => window.__dawRack.state.devices.filter(d => ['eq', 'comp', 'delay'].includes(d.id)).map(d => d.bypassed)")
     assert kept == [True, True, True], kept
     page.close()
+
+    # The stored rack could not be read when the page opened either. No further edit is needed to have it read again.
+    for early in (True, False):
+        page = context.new_page()
+        page.on('pageerror', lambda error: problems.append(str(error)))
+        page.add_init_script(HOLD_SESSION)
+        page.add_init_script(f'({FAIL_RACK_READS})()')
+        page.goto(f"{origin}/bridge/?session={'rack-unread' if early else 'rack-start'}", wait_until='domcontentloaded')
+        page.wait_for_function('() => window.__dawRack?.state', timeout=SLOW)
+        assert not early or page.evaluate(bypass, 'eq')
+        page.evaluate('window.__openSession()')
+        page.wait_for_function('() => window.__dawRack.owner && window.__dawRack.writable', timeout=SLOW)
+        assert 'storage-unavailable' in page.evaluate(codes) and page.evaluate(asks) is early, page.evaluate(codes)
+        assert page.evaluate(BYPASSED) is early, 'the page shows a rack it cannot have read'
+        page.evaluate('window.__heal()')
+        page.wait_for_function(f"() => !({codes})().includes('storage-unavailable')", timeout=SLOW)
+        assert page.evaluate(BYPASSED), 'the stored rack is not shown' if not early else 'the early edit is gone'
+        page.evaluate('window.__dawRack.flush()')
+        assert not page.evaluate(asks) and 'rack-discarded' not in page.evaluate(codes), page.evaluate(codes)
+        page.reload(wait_until='domcontentloaded')
+        page.wait_for_function('() => window.__dawRack?.state', timeout=SLOW)
+        page.evaluate('window.__heal()')
+        page.evaluate('window.__openSession()')
+        page.wait_for_function(f'() => window.__dawRack.owner && ({BYPASSED})()', timeout=SLOW)
+        page.close()
 
 
 def check_two_tabs(context, origin, problems):

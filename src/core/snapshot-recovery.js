@@ -40,7 +40,7 @@ function transact(db, storeName, mode, key, action, load) {
 }
 export class SnapshotRecoveryStore {
   constructor({ dbName, storeName, inspect, snapshot, conflictMessage, keepPrevious = () => true, sameSnapshot = () => false,
-    load = null, write = (store, record, key) => store.put(record, key) }, key = 'standalone') {
+    load = null, write = (store, record, key) => store.put(record, key), unchanged = null }, key = 'standalone') {
     this.dbName = dbName;
     this.storeName = storeName;
     this.inspect = inspect;
@@ -49,9 +49,11 @@ export class SnapshotRecoveryStore {
     this.keepPrevious = keepPrevious;
     this.sameSnapshot = sameSnapshot;
     // A record may refer to parts under keys of their own. `load` reads them and hands them to `inspect` and `write`;
-    // all of it runs inside the one transaction of the record.
+    // all of it runs inside the one transaction of the record. `unchanged` is called in place of `write` when the
+    // snapshot to save is the stored one.
     this.load = load;
     this.write = write;
+    this.unchanged = unchanged;
     if (typeof key !== 'string' || !key.trim() || key.length > 160 || /[\u0000-\u001f\u007f]/u.test(key)) throw new TypeError('Invalid media recovery scope.');
     this.key = key;
     this.pending = null;
@@ -113,7 +115,10 @@ export class SnapshotRecoveryStore {
       assertReviewed?.(current);
       // An explicitly configured store may preserve both generations on an
       // identical checkpoint. CAS still runs inside the write transaction.
-      if (!current.recoveredPrevious && current.snapshot && this.sameSnapshot(latest, current.snapshot)) return current.token;
+      if (!current.recoveredPrevious && current.snapshot && this.sameSnapshot(latest, current.snapshot)) {
+        this.unchanged?.(store, current.token, parts);
+        return current.token;
+      }
       // Retain the last valid snapshot, even when the current latest is corrupt.
       this.write(store, { token, latest, previous: this.keepPrevious(latest) ? current.snapshot : null }, this.key, parts);
       return token;

@@ -706,7 +706,8 @@ export class RackStore extends EventTarget {
       // Trying again without success is not news.
       const known = this.#state === 'error' && this.#error?.code === failure.code && this.#warnings.findLast(item => item.message === text);
       warnings.push(known || this.#warn('storage-unavailable', 'error', text, { code: failure.code }));
-      const rack = this.#readLegacy(warnings) ?? createDefaultRack();
+      // The old layout stands in for a rack that was never read, not for one this page has already shown.
+      const rack = (this.#committed ? null : this.#readLegacy(warnings)) ?? createDefaultRack();
       this.#committed = rack;
       this.#setState('error', { code: failure.code, message: failure.message });
       return Object.freeze({ rack, source: 'default', needsSave: false, token: null, revision: 0, savedAt: null, persistence: Object.freeze({ available: false, code: failure.code, writer: this.#writer }), warnings: Object.freeze(warnings), backups: Object.freeze([]) });

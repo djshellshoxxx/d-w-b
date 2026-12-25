@@ -97,8 +97,9 @@ export class BridgeCombinedStore extends SnapshotRecoveryStore {
   #inspectPair;
   #damaged = new Set(); // ids of mixes whose stored copy could not be read. One this page holds is stored again
   #failed = new Set(); // ids whose request failed during the running read, see #readAround
-  #rewritten = new Set(); // ids stored again by a save that has not committed yet
+  #written = null; // what the last transaction that wrote a mix or a record changes here once it has committed
   #reads = Promise.resolve();
+  #closes = 0;
 
   constructor(session, { projectOnly = false, requireValidLatest = false } = {}) {
     // A session never contains '/', so these keys cannot meet the key of a record or those of another session.
@@ -108,20 +109,17 @@ export class BridgeCombinedStore extends SnapshotRecoveryStore {
       dbName: BRIDGE_COMBINED_DB,
       storeName: BRIDGE_COMBINED_STORE,
       load: (record, store, mode, next) => {
-        const mixes = new Map();
+        const mixes = new Map(), lost = []; // lost: mixes of the record that only this page still has
         const load = keys => {
           let waiting = 1;
-          const done = () => { if (--waiting === 0) next({ mixes, keys }); };
+          const done = () => { if (--waiting === 0) next({ mixes, keys, lost }); };
           for (const id of mediaIds(record)) {
             const held = this.#held.get(id);
             // Its bytes never change, so the copy of this page stands in for a stored one that is gone or damaged.
             if (held) mixes.set(id, held);
             if (keys) {
               // A save only has to know that a mix this page has read or written is still there. A read reads it again.
-              if (held && (this.#damaged.has(id) || !keys.includes(mediaKey(id)))) {
-                store.put(held.bytes, mediaKey(id));
-                this.#rewritten.add(id);
-              }
+              if (held && (this.#damaged.has(id) || !keys.includes(mediaKey(id)))) lost.push(held);
               if (held || this.#damaged.has(id)) continue;
             } else if (this.#failed.has(id)) continue;
             waiting++;
@@ -145,7 +143,11 @@ export class BridgeCombinedStore extends SnapshotRecoveryStore {
         const request = store.getAllKeys();
         request.onsuccess = () => load(request.result.filter(key => typeof key === 'string' && key.startsWith(mediaKey(''))));
       },
-      write: (store, { token, latest, previous }, key, { mixes, keys }) => {
+      unchanged: (store, token, { lost }) => {
+        for (const mix of lost) store.put(mix.bytes, mediaKey(mix.id));
+        this.#written = { token, stored: lost, leaving: [] };
+      },
+      write: (store, { token, latest, previous }, key, { mixes, keys, lost }) => {
         const present = [...mixes.values()], kept = new Map();
         const place = generation => {
           if (!generation?.mix) return null;
@@ -153,7 +155,7 @@ export class BridgeCombinedStore extends SnapshotRecoveryStore {
           if (!mix) {
             present.push(mix = generation.mix);
             store.put(mix.bytes, mediaKey(mix.id));
-          }
+          } else if (lost.includes(mix) && !kept.has(mix.id)) store.put(mix.bytes, mediaKey(mix.id));
           kept.set(mix.id, mix);
           return mix.id;
         };
@@ -164,7 +166,11 @@ export class BridgeCombinedStore extends SnapshotRecoveryStore {
         // that an older page left behind when it wrote over a record it could not read.
         for (const other of keys) if (!kept.has(other.slice(mediaKey('').length))) store.delete(other);
         store.put({ token, latest: stored(latest, media[0]), previous: stored(previous, media[1]) }, key);
-        this.#held = kept;
+        // Until this has committed, the record names the mixes it named before, and this page may have the only copy.
+        const leaving = [];
+        for (const id of this.#held.keys()) if (!kept.has(id)) { if (mixes.has(id)) leaving.push(id); else this.#held.delete(id); }
+        for (const mix of kept.values()) this.#held.set(mix.id, mix);
+        this.#written = { token, stored: [...kept.values()], leaving };
       },
       inspect: (record, parts) => {
         const result = inspectPair(record, parts);
@@ -229,13 +235,19 @@ export class BridgeCombinedStore extends SnapshotRecoveryStore {
   /** True when a mix this page holds could not be read from storage. The next save, also an identical one, stores it again. */
   get needsRewrite() { return [...this.#damaged].some(id => this.#held.has(id)); }
 
-  async save(...args) {
-    try {
-      const token = await super.save(...args);
-      for (const id of this.#rewritten) this.#damaged.delete(id);
-      return token;
-    } finally { this.#rewritten.clear(); }
+  save(...args) { return this.#committed(super.save(...args)); }
+  initializePair(...args) { return this.#committed(super.initializePair(...args)); }
+  async #committed(saving) {
+    const token = await saving;
+    if (this.#written?.token === token) {
+      for (const { id } of this.#written.stored) this.#damaged.delete(id);
+      for (const id of this.#written.leaving) this.#held.delete(id);
+      this.#written = null;
+    }
+    return token;
   }
+
+  close() { this.#closes++; return super.close(); }
 
   // Chromium keeps a large value in a file of its own. When that file is gone or cut, the request fails and the
   // transaction aborts, which would hide the intact projects too. Read again without the mix that failed. One read at
@@ -243,9 +255,10 @@ export class BridgeCombinedStore extends SnapshotRecoveryStore {
   #readAround(read) {
     const operation = this.#reads.then(async () => {
       this.#failed.clear();
+      const closes = this.#closes; // reading again would open the database again
       for (;;) {
         const known = this.#failed.size;
-        try { return await read(); } catch (error) { if (this.#failed.size === known) throw error; }
+        try { return await read(); } catch (error) { if (this.#failed.size === known || this.#closes !== closes) throw error; }
       }
     });
     this.#reads = operation.catch(() => {});

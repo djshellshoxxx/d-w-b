@@ -559,6 +559,24 @@ test('legacy Effects layout migrates once, is flagged for saving, and the legacy
   assert.equal(legacy.calls.filter(([name]) => name === 'getItem').length, 1);
 });
 
+test('reading the rack again without success does not report the legacy layout again', async () => {
+  for (const [text, code] of [[legacyLayout, 'legacy-migrated'], ['{', 'legacy-invalid']]) {
+    const { store, backend } = env({ legacyStorage: legacyStorage({ [LEGACY_EFFECTS_KEY]: text }) }), { run } = backend, seen = [];
+    await store.acquireWriter();
+    store.addEventListener('warning', event => seen.push(event.detail.code));
+    backend.run = async () => { throw new DOMException('disk', 'UnknownError'); };
+    for (let i = 0; i < 40; i++) await store.load();
+    assert.deepEqual(seen, ['storage-unavailable', code]);
+    backend.run = run;
+    // Nor does a page that has read its rack once turn to the old layout.
+    await store.save((await store.load()).rack, { immediate: true });
+    seen.length = 0;
+    backend.run = async () => { throw new DOMException('disk', 'UnknownError'); };
+    for (let i = 0; i < 3; i++) await store.load();
+    assert.deepEqual(seen, ['storage-unavailable']);
+  }
+});
+
 test('invalid, oversize or unreadable legacy data falls back to the default rack with a warning', async () => {
   const cases = [
     [{ [LEGACY_EFFECTS_KEY]: '{"version":1,"devices":"x"' }, 'legacy-invalid'],

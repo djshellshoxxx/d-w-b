@@ -243,6 +243,17 @@ def check_media_rescue(browser, origin):
             assert download.value.suggested_filename == f'daewaeb-recovery-{which}-without-mix.daewaeb-bridge'
             rescued = read_bundle(page, download.value.path())
             assert [rescued['project']['name'], rescued['media']] == [name, None], rescued
+        close_studio(page)
+        # The download took the place of the reason. Asking again gets the same reason again, and no other one.
+        page.locator('.dwb-tray__toggle').click()
+        answer = page.locator('.dwb-tray__list li').filter(has_text='The project itself is intact')
+        expect(answer).to_have_count(0)
+        page.locator('.dwb-tray__list').get_by_role('button', name='Claim control').click()
+        expect(answer).to_have_count(1, timeout=SLOW)
+        refused = page.evaluate("() => window.__dawRack.dispatch({type: 'setParam', id: 'bridge', param: 'tempo', value: 97})")
+        assert refused['ok'] is False and 'was not opened' in refused['error'], refused
+        said = page.evaluate('() => window.__dawRack.tray.map(entry => entry.message)')
+        assert not [message for message in said if 'nother Bridge page' in message], f'no other page is open: {said}'
         assert page.evaluate(CONTENTS) == before, 'the rescue changed the stored record'
 
         # Only the previous project lost its mix: the session opens, and says so before a save replaces that project.

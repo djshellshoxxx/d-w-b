@@ -187,15 +187,16 @@ export class BridgeController extends ProjectController {
     if (which !== 'latest' && which !== 'previous') throw new Error('Invalid recovery generation.');
     const store = this.store;
     const stored = await store.read();
-    // The read may have found that the browser lost a mix which this page still has.
-    if (store.needsRewrite) await this.checkpoint();
-    assertCurrent();
+    // A mix that could not be read when the session was opened can be read now: this is the pair the next save replaces.
+    if (this.snapshots.damagedPrevious && !stored.damagedPrevious && stored.token === this.snapshots.token) this.snapshots = stored;
     const snapshot = stored[which];
+    // The read may have found that the browser lost a mix which this page still has. Only a save that changes nothing
+    // else may put it back when there is nothing to restore: another one would replace the project that was asked for.
+    if (store.needsRewrite && (snapshot || !this.dirty)) await this.checkpoint();
+    assertCurrent();
     if (!snapshot) throw new Error(which === 'previous' && stored.damagedPrevious
       ? 'The audio mix of the previous project could not be read from browser storage, so nothing was restored. Try again, or download that project without its mix.'
       : 'No recovery snapshot is available.');
-    // A mix that could not be read when the session was opened can be read now: this is the pair the next save replaces.
-    if (this.snapshots.damagedPrevious && !stored.damagedPrevious && stored.token === this.snapshots.token) this.snapshots = stored;
     const state = this.#recoveryState(snapshot, store === this.combinedStore);
     await this.replaceWholeState(state, `Restored ${which} checkpoint. Playback is stopped.`);
   }
@@ -434,7 +435,6 @@ export class BridgeController extends ProjectController {
       if (this.host?.active && this.writable) return true;
       this.writable = false;
       this.recoveryBackups = null;
-      this.recoveryBlocked = false;
       this._claimPromise = this.claimOwner().finally(() => {
         this._claimPromise = null;
         if (!this.bridgeClosed) emit(this, 'change');
@@ -521,6 +521,7 @@ export class BridgeController extends ProjectController {
       });
       if (this.bridgeClosed || host.closed || this.host !== host) return false;
       this.writable = started && host.active;
+      this.recoveryBlocked = false;
       if (this.writable && this.store.needsRewrite)
         this.checkpoint().catch(error => this.report(`Recovery save failed: ${error.message} Download a portable backup.`));
       const lost = this.snapshots.damagedPrevious?.project.name;

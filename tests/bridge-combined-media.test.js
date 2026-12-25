@@ -563,6 +563,109 @@ test('the Bridge opens when only the previous project lost its mix, says so befo
   });
 });
 
+test('Restore previous that reads the lost mix again leaves a Bridge that still saves, whatever happened meanwhile', async t => {
+  const media = await bridgeMediaFixture();
+  const h = await setup(t, { latest: bundle(named('B'), null), previous: bundle(named('A'), media) }), key = h.mixes()[0];
+  const unreadable = (name, asked) => { if (name === 'get' && asked === key) throw new DOMException('Not now.', 'NotReadableError'); };
+  h.storage.onOperation = unreadable;
+  await withBridge(async bridge => {
+    assert.equal(await bridge.claim(), true);
+    // An edit arrives, for example from a tool, while the mix is read.
+    h.storage.onOperation = (name, asked) => {
+      if (name !== 'get' || asked !== key) return;
+      h.storage.onOperation = null;
+      bridge.commitEdit(named('Edited meanwhile'));
+    };
+    await assert.rejects(bridge.restore('previous'), /changed/i);
+    assert.equal(bridge.hasRecoveryBackup('previous'), false, 'the previous project is whole again');
+    await bridge.checkpoint();
+    assert.equal(bridge.dirty, false, bridge.statusText);
+    assert.deepEqual(await generations(new BridgeWholeStateRecoveryStore(session)), [['Edited meanwhile', null], ['B', null]]);
+  });
+});
+
+test('a mix that can be read again before the next save does not stop that save', async t => {
+  const media = await bridgeMediaFixture();
+  const h = await setup(t, { latest: bundle(named('B'), null), previous: bundle(named('A'), media) }), key = h.mixes()[0];
+  h.storage.onOperation = (name, asked) => { if (name === 'get' && asked === key) throw new DOMException('Not now.', 'NotReadableError'); };
+  const page = await openPage(h.storage);
+  h.storage.onOperation = null;
+  assert.equal((await page.store.read()).previous.project.name, 'A');
+  assert.equal(page.snapshots.damagedPrevious.project.name, 'A');
+  // Only that project may come back: another one in its place is a change nobody has reviewed.
+  const { previous } = h.record();
+  h.record().previous = { ...previous, bytes: bundle(named('Unknown'), null) };
+  page.rename('C');
+  await assert.rejects(page.save(), { code: 'conflict' });
+  h.record().previous = previous;
+  await page.save();
+  assert.deepEqual(await generations(new BridgeWholeStateRecoveryStore(session)), [['C', null], ['B', null]]);
+});
+
+test('a save without space for a lost mix keeps the only copy of it, also when the project changed', async t => {
+  const media = await bridgeMediaFixture(), other = louder(media, 0.2);
+  const changes = [page => page.rename('C'), page => page.attach(other), page => page.attach(louder(media, 0.3))];
+  // The lost mix stays in the record with the project that becomes the previous one, or it leaves the record.
+  for (const [latest, previous] of [[media, null], [null, media]]) for (const change of changes) for (let failing = 0; ; failing++) {
+    const h = await setup(t, { latest: bundle(named('B'), latest), previous: bundle(named('A'), previous) }), { page } = h;
+    h.data().delete(h.mixes()[0]);
+    assert.deepEqual(await generations(page.store), [['B', latest], ['A', previous]]);
+    const before = h.freeze();
+    change(page);
+    let count = 0, failed = null;
+    h.storage.onOperation = name => { if (count++ === failing) { failed = name; throw quota(); } };
+    const result = await page.save().then(() => null, error => error);
+    h.storage.onOperation = null;
+    if (failed) {
+      assert.equal(result.code, 'quota-exceeded', failed);
+      assert.deepEqual([h.data(), page.store.needsRewrite], [before, true], failed);
+      assert.deepEqual(await generations(page.store), [['B', latest], ['A', previous]], failed);
+      await page.save();
+    }
+    assert.equal(page.store.needsRewrite, false);
+    assert.deepEqual(await generations(new BridgeWholeStateRecoveryStore(session)), [state(page.snapshots.latest), ['B', latest]]);
+    if (!failed) { assert.equal(result, null); break; }
+  }
+});
+
+test('a lost mix that leaves the record with this save is not written once more', async t => {
+  const media = await bridgeMediaFixture(), h = await setup(t, { latest: bundle(named('B'), null), previous: bundle(named('A'), media) }), { page } = h;
+  h.data().delete(h.mixes()[0]);
+  assert.deepEqual(await generations(page.store), [['B', null], ['A', media]]);
+  page.rename('C');
+  assert.deepEqual((await page.watch(() => page.save())).filter(([name]) => name === 'put'), [['put', 'record']]);
+  assert.deepEqual([h.mixes(), page.store.needsRewrite], [[], false]);
+});
+
+test('closing the store while a read is repeated leaves no connection open', async t => {
+  const media = await bridgeMediaFixture(), h = await setup(t, { latest: bundle(named('B'), null), previous: bundle(named('A'), media) }), key = h.mixes()[0];
+  const { connections } = h.storage.databases.get(BRIDGE_COMBINED_DB), others = connections.size, store = new BridgeWholeStateRecoveryStore(session);
+  let closing;
+  h.storage.onOperation = (name, asked) => {
+    if (name !== 'get' || asked !== key) return;
+    closing ??= store.close();
+    throw new DOMException('Not now.', 'NotReadableError');
+  };
+  await assert.rejects(store.read());
+  await closing;
+  assert.equal(connections.size, others);
+});
+
+test('Restore previous with nothing to restore does not replace the previous project', async t => {
+  const media = await bridgeMediaFixture(), other = louder(media, 0.2);
+  const h = await setup(t, { latest: bundle(named('B'), media), previous: bundle(named('A'), other) }), gone = session + '/' + h.record().previous.media;
+  h.storage.onOperation = (name, asked) => { if (name === 'get' && asked === gone) throw new DOMException('Not now.', 'NotReadableError'); };
+  await withBridge(async bridge => {
+    assert.equal(await bridge.claim(), true);
+    h.data().delete(session + '/' + h.record().latest.media);
+    const { token } = h.record();
+    bridge.commitEdit(named('Unsaved'));
+    clearTimeout(bridge.saveTimer);
+    await assert.rejects(bridge.restore('previous'), /could not be read.*nothing was restored/i);
+    assert.equal(h.record().token, token);
+  });
+});
+
 test('a store that has not read the record keeps both generations when it saves the identical bundle', async t => {
   const media = await bridgeMediaFixture(), h = await setup(t, { latest: bundle(named('B'), media), previous: bundle(named('A'), media) });
   const before = h.freeze(), { token } = h.record();

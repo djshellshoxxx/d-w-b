@@ -30,6 +30,7 @@ const SEQUENCE_STEP_MS = 140;
 const INFO_MS = 8000;
 const RACK_WAIT_NOTICE_MS = 1500;
 const RACK_RETRY_MS = 2000;
+const BLOCKED_MESSAGE = 'This page is read-only because the saved project of its session was not opened. Claim control to try again.';
 const MODIFIERS = ['shiftKey', 'metaKey', 'ctrlKey', 'altKey'];
 
 /** localStorage when the browser allows it (it can throw), else null. */
@@ -188,8 +189,8 @@ export async function bootRack(options = {}) {
     const viewer = session.ready && !owner() && (session.controller.recoveryBlocked ? 'blocked' : 'viewer');
     if (viewer !== standing.viewer) {
       standing.viewer = viewer;
+      tray.clear('read-only');
       if (viewer) tray.post({ code: 'read-only', severity: 'warning', message: `${viewer === 'blocked' ? `The saved project of session "${sessionId}" was not opened.` : `Another Bridge page owns session "${sessionId}".`} This page is read-only.`, action: { id: 'claim', label: 'Claim control' } });
-      else tray.clear('read-only');
     }
     studio?.render();
     return can;
@@ -251,6 +252,7 @@ export async function bootRack(options = {}) {
         if (applied.changed && !applied.transient) lastDomain = 'rack';
       }
     } catch (error) {
+      if (error?.code === 'read-only' && session.controller.recoveryBlocked) error.message = BLOCKED_MESSAGE; // no other page is the reason
       if (error?.code === 'read-only') post(error.message, 'warning', 'read-only-edit');
       paint({ force: true });
       throw error;
@@ -392,6 +394,7 @@ export async function bootRack(options = {}) {
     if (!owner()) { handRackBack(); return; }
     if (!rackWritable()) await takeRack();
     if (owner() && rackWritable()) for (const code of ['read-only-edit', 'rack-release']) tray.clear(code); // no longer true
+    readAgain();
     if (win.navigator?.userActivation?.hasBeenActive) gesture();
     paint({ poll: true });
   }
@@ -491,12 +494,15 @@ export async function bootRack(options = {}) {
     readAgain();
     schedulePaint();
   });
-  /** While the stored rack cannot be read, edits stay in this page only: keep trying, so that they get saved. */
+  /**
+   * While the stored rack cannot be read, edits stay in this page only: keep trying, so that they get saved. Also before
+   * the first one, because the rack on screen may not be the stored one.
+   */
   function readAgain() {
-    if (unreadTimer || destroyed || !model.unread || !model.dirty || !owner()) return;
+    if (unreadTimer || destroyed || !model.unread || !rackWritable()) return;
     unreadTimer = win.setTimeout(() => {
       unreadTimer = 0;
-      if (owner() && !destroyed) model.takeOver().catch(() => {}).finally(readAgain);
+      if (rackWritable() && !destroyed) model.takeOver().catch(() => {}).finally(readAgain);
     }, RACK_RETRY_MS);
   }
   model.addEventListener('save-error', event => post(event.detail?.message ?? 'The rack could not be saved.', 'error', 'save-failed'));

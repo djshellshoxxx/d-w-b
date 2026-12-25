@@ -221,7 +221,7 @@ export class StudioDialog {
       const can = session.can();
       rescue.forEach((button, i) => setProp(button, 'hidden', !can[`rescue-${['latest', 'previous'][i]}`]));
       setProp(rescueNote, 'hidden', rescue.every(button => button.hidden));
-      setText(rescueNote, damaged ? 'The previous project itself is intact. The next save replaces it: download it without its mix first if you need it.'
+      setText(rescueNote, damaged && c.writable ? 'The previous project itself is intact. The next save replaces it: download it without its mix first if you need it.'
         : 'A recovery bundle was inspected but not opened. Download it before claiming control.');
     });
     const recovery = this.#section('checkpoints', 'Checkpoints and recovery',

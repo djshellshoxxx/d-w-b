@@ -22,7 +22,7 @@ export class BridgeProjectRecoveryStore {
     // The project-only store still refuses media in either generation.
     const explicit = entry => entry ? { ...entry, mediaBytes: null } : null;
     const token = await this.combined.save(encodeBridgeBundle(validated, null), reviewed.token, current => {
-      assertReviewedPair(current, explicit(reviewed.latest), explicit(reviewed.previous));
+      assertReviewedPair(current, { latest: explicit(reviewed.latest), previous: explicit(reviewed.previous) });
     });
     if (token === reviewed.token) return reviewed;
     // The CAS transaction rotates the reviewed latest, not a later reread.
@@ -51,8 +51,12 @@ function matchesReviewed(entry, reviewed) {
   return reviewed.mediaBytes instanceof ArrayBuffer && sameBytes(mediaBytes, reviewed.mediaBytes);
 }
 
-function assertReviewedPair(current, latest, previous) {
-  if (!matchesReviewed(current.latest, latest) || !matchesReviewed(current.previous, previous))
+function assertReviewedPair(current, { latest, previous, damagedPrevious = null }) {
+  // The mix of the previous project could not be read when the pair was reviewed, and can be read now. The user has
+  // been told of that project, and that the next save replaces it.
+  const reappeared = previous === null && damagedPrevious !== null && current.previous &&
+    JSON.stringify(current.previous.bundle.project) === JSON.stringify(damagedPrevious.project);
+  if (!matchesReviewed(current.latest, latest) || !matchesReviewed(reappeared ? null : current.previous, previous))
     throw new MediaRecoveryError('Combined recovery generations changed. Review the committed project before retrying.', 'conflict');
 }
 
@@ -93,10 +97,9 @@ export class BridgeWholeStateRecoveryStore {
     if (prepared) latest.mediaBytes = prepared.mix.bytes;
     else if (latest.mediaBytes !== null) latest.mediaBytes = this.combined.keep(latest.mediaBytes, state.mediaKey);
     const reviewed = { token: expected.token, latest: this.#review(expected.latest), previous: this.#review(expected.previous) };
-    const token = await this.combined.save(value, reviewed.token, current => {
-      assertReviewedPair(current, reviewed.latest, reviewed.previous);
-    });
-    if (token === reviewed.token) return expected.damagedPrevious ? { ...reviewed, damagedPrevious: expected.damagedPrevious } : reviewed;
+    if (expected.damagedPrevious) reviewed.damagedPrevious = expected.damagedPrevious;
+    const token = await this.combined.save(value, reviewed.token, current => { assertReviewedPair(current, reviewed); });
+    if (token === reviewed.token) return reviewed;
     return { token, latest, previous: reviewed.latest };
   }
 

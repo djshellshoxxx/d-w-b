@@ -116,6 +116,7 @@ def check_running_take(context, page, origin, dialogs, answer):
         }""", arg=before, timeout=SLOW)
         assert len(context.pages) == 1, 'a refused Pop out must not open a window'
         assert page.evaluate("window.__dawRack.tray.every(entry => entry.code !== 'closeup-failed')"), 'staying is not an error'
+        assert [kind for kind, _ in dialogs] == ['confirm'], f'{name} asked again: {dialogs}'
         frame.locator('#rec-stop').click()
         expect(frame.locator('#rec-recovery')).to_contain_text('Local recovery saved.', timeout=SLOW)
 

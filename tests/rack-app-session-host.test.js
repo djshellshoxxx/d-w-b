@@ -54,6 +54,20 @@ test('start() reaches ready, reports the controller status once and refuses noth
   assert.deepEqual(notices.at(-1), { message: 'Recovery save failed: disk full', severity: 'error' });
 });
 
+test('a claim that ends as the last one did is answered once more, other actions repeat nothing', async () => {
+  const { controller, host } = make();
+  await host.start();
+  const notices = [];
+  host.addEventListener('notice', event => notices.push(event.detail.message));
+  const report = () => { controller.statusText = 'Bridge recovery unavailable: lost.'; controller.dispatchEvent(new Event('status')); };
+  report();
+  await host.perform(report, { name: 'save' });
+  assert.equal(notices.length, 1);
+  await host.perform(report, { name: 'claim', exclusive: true });
+  await host.perform(report, { name: 'claim', exclusive: true });
+  assert.equal(notices.length, 3);
+});
+
 test('a controller that cannot start leaves the page usable and says why', async () => {
   const { controller, host } = make();
   controller.initFail = new Error('locks denied');
@@ -253,6 +267,10 @@ test('unload guard: unsaved project work, a running action or a migration; never
   controller.writable = false;
   assert.equal(host.hasUnsavedWork(), false, 'a viewer has nothing to lose');
   controller.writable = true; controller.dirty = false;
+  controller.store = { needsRewrite: true };
+  assert.equal(host.hasUnsavedWork(), true, 'the browser lost the attached mix and only this page has it');
+  controller.store.needsRewrite = false;
+  assert.equal(host.hasUnsavedWork(), false);
   let release;
   const running = host.perform(() => new Promise(resolve => { release = resolve; }), { name: 'save' });
   assert.equal(host.hasUnsavedWork(), true);
