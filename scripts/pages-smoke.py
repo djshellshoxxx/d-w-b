@@ -28,7 +28,7 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
-from smoke_launch import launch_browser
+from smoke_launch import launch_browser, wait_for_rack_ready
 
 PROJECT = '/d-w-b/'
 HUB_HREF = 'https://djshellshoxxx.github.io/circuitdriftlabs/'
@@ -189,7 +189,7 @@ def check_tool_route(page, selector, label):
 
 def check_rack_page(page, prefix, route):
     """The rack home page at the project path: chassis, Studio dialog, tool close-ups, overflow."""
-    page.evaluate('window.__dawRack.ready')
+    wait_for_rack_ready(page)
     expect(page.locator('.dwb-unit')).to_have_count(RACK_UNITS, timeout=SLOW)
     assert page.evaluate('window.__dawRack.state.devices.length') == RACK_UNITS
     assert page.evaluate('window.__dawRack.owner') is True and page.evaluate('window.__dawRack.writable') is True
@@ -288,7 +288,7 @@ def check_plugins(browser, prefix, registry, failures):
         seen = {}
         page.on('response', lambda response: seen.__setitem__(response.url, response.headers.get('content-type', '')))
         page.goto(prefix + 'bridge/?session=pages-plugins', wait_until='domcontentloaded')
-        page.evaluate('window.__dawRack.ready')
+        wait_for_rack_ready(page)
         expect(page.locator('#owner-badge')).to_have_text('Session owner', timeout=SLOW)
         probed = page.evaluate("""async (prefix) => {
             const {getRegistry} = await import(prefix + 'src/plugins/registry.js');

@@ -13,7 +13,11 @@ export const MESSAGE_TYPES = Object.freeze(['rack-hello', 'rack-state', 'rack-co
 
 /** Bounds applied to every inbound message. */
 export const SYNC_LIMITS = Object.freeze({
-  commandBytes: 64 * 1024, kindLength: 32, senders: 32, perSecond: 100, publishMs: 100, maxRevision: 2 ** 31 - 1, depth: 3
+  commandBytes: 64 * 1024, kindLength: 32, senders: 32, perSecond: 100, publishMs: 100, maxRevision: 2 ** 31 - 1, depth: 3,
+  // Main-thread time a sender may spend in the owner's command handler per second, and all senders together. A message
+  // count alone does not protect the owner: the limiter sees messages when it HANDLES them, so a burst that costs several
+  // milliseconds each is spread over many seconds and never trips a per-second count.
+  senderBudgetMs: 250, totalBudgetMs: 500, idleMs: 10000
 });
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -138,7 +142,8 @@ export class RackSyncHost extends EventTarget {
   #timer = null;
   #peers = new Map();
   #windows = new Map();
-  #stats = { accepted: 0, rejected: 0, commands: 0, refused: 0 };
+  #stats = { accepted: 0, rejected: 0, commands: 0, refused: 0, throttled: 0 };
+  #total = { start: 0, cost: 0 };
 
   /**
    * @param {object} options
@@ -167,7 +172,7 @@ export class RackSyncHost extends EventTarget {
   get id() { return this.#id; }
   get running() { return this.#channel !== null; }
 
-  /** Message counters (accepted, rejected, commands, refused) for QA and the Studio panel. */
+  /** Message counters (accepted, rejected, commands, refused, throttled) for QA and the Studio panel. */
   get stats() { return { ...this.#stats, peers: this.#peers.size }; }
 
   /**
@@ -215,27 +220,47 @@ export class RackSyncHost extends EventTarget {
     this.#send('rack-state', { ...(to ? { to } : {}), revision: this.#revision, state });
   }
 
-  /** Per-sender rate limit: at most SYNC_LIMITS.perSecond messages in any one second. */
+  /**
+   * Per-sender rate limit: at most SYNC_LIMITS.perSecond messages in any one second. Returns the sender's window (also the
+   * place its handling time is booked, see {@link RackSyncHost}) or null when the message is over the limit. When the table
+   * of senders is full, windows idle for SYNC_LIMITS.idleMs go first, then the oldest sender that never said hello (junk
+   * senders must not keep a real client out), and only then is the newcomer refused.
+   */
   #allow(sender) {
     const now = this.#opts.now();
     let window = this.#windows.get(sender);
     if (!window) {
       if (this.#windows.size >= SYNC_LIMITS.senders) {
-        for (const [id, w] of this.#windows) if (now - w.start > 10000) { this.#windows.delete(id); this.#peers.delete(id); }
-        if (this.#windows.size >= SYNC_LIMITS.senders) return false;
+        for (const [id, w] of this.#windows) if (now - w.start > SYNC_LIMITS.idleMs) { this.#windows.delete(id); this.#peers.delete(id); }
+        if (this.#windows.size >= SYNC_LIMITS.senders) {
+          const stranger = [...this.#windows].find(([id]) => !this.#peers.has(id));
+          if (!stranger) return null;
+          this.#windows.delete(stranger[0]);
+        }
       }
-      window = { start: now, count: 0 };
+      window = { start: now, count: 0, cost: 0 };
       this.#windows.set(sender, window);
     }
-    if (now - window.start >= 1000) { window.start = now; window.count = 0; }
+    if (now - window.start >= 1000) { window.start = now; window.count = 0; window.cost = 0; }
     window.count++;
-    return window.count <= SYNC_LIMITS.perSecond;
+    return window.count <= SYNC_LIMITS.perSecond ? window : null;
+  }
+
+  /** True while the shared handling-time budget of the current second has room. */
+  #roomForCommand(window) {
+    const now = this.#opts.now();
+    if (now - this.#total.start >= 1000) { this.#total.start = now; this.#total.cost = 0; }
+    return window.cost < SYNC_LIMITS.senderBudgetMs && this.#total.cost < SYNC_LIMITS.totalBudgetMs;
   }
 
   #receive(data) {
+    // The sender is charged before the message is parsed, so garbage (and 64 KB commands that fail validation) cost the
+    // sender its budget as well, not only the owner its time.
+    const sender = isPlainObject(data) && typeof data.sender === 'string' && ID.test(data.sender) && data.sender !== this.#id ? data.sender : null;
+    const window = sender ? this.#allow(sender) : null;
+    if (!window) { this.#stats.rejected++; return; }
     const message = parseMessage(data, this.#opts.session);
-    if (!message || message.sender === this.#id || !['rack-hello', 'rack-command'].includes(message.type)) { this.#stats.rejected++; return; }
-    if (!this.#allow(message.sender)) { this.#stats.rejected++; return; }
+    if (!message || !['rack-hello', 'rack-command'].includes(message.type)) { this.#stats.rejected++; return; }
     if (!this.#opts.isOwner()) { this.#stats.rejected++; return; }
     this.#stats.accepted++;
     if (message.type === 'rack-hello') {
@@ -245,20 +270,26 @@ export class RackSyncHost extends EventTarget {
       this.dispatchEvent(new CustomEvent('peer', { detail: { sender: message.sender, kind: message.kind } }));
       return;
     }
-    this.#command(message);
+    this.#command(message, window);
   }
 
-  #command(message) {
+  #command(message, window) {
     const reply = (ok, error) => this.#send('rack-result', { to: message.sender, requestId: message.requestId, ok, ...(error ? { error } : {}), revision: this.#revision });
     this.#stats.commands++;
     if (!this.#peers.has(message.sender)) { this.#stats.refused++; reply(false, 'Say hello first.'); return; }
+    if (!this.#roomForCommand(window)) { this.#stats.throttled++; reply(false, 'The rack is busy with other changes; try again in a moment.'); return; }
     if (isStructural(message.command) && message.revision !== this.#revision) { this.#stats.refused++; reply(false, 'The rack changed; reload it and try again.'); return; }
+    const started = this.#opts.now();
     try {
       this.#opts.apply(message.command);
       reply(true);
     } catch (error) {
       this.#stats.refused++;
       reply(false, typeof error?.message === 'string' ? error.message.slice(0, 200) : 'The rack refused that command.');
+    } finally {
+      const spent = Math.max(0, this.#opts.now() - started);
+      window.cost += spent;
+      this.#total.cost += spent;
     }
   }
 }

@@ -28,6 +28,8 @@ import { getKind } from './core/device-kinds.js';
 const POLL_MS = 100;
 const SEQUENCE_STEP_MS = 140;
 const INFO_MS = 8000;
+const WRITER_RETRY_MS = 150;
+const WRITER_WAIT_MS = 8000;
 const MODIFIERS = ['shiftKey', 'metaKey', 'ctrlKey', 'altKey'];
 
 /** localStorage when the browser allows it (it can throw), else null. */
@@ -86,6 +88,7 @@ export async function bootRack(options = {}) {
   let sequenceTimer = 0;
   let persistTimer = 0;
   let reloading = false;
+  let releasing = false;
   let popOutKey = false;
   let noticeTimer = 0;
   const standing = { viewer: false };
@@ -225,20 +228,27 @@ export async function bootRack(options = {}) {
     const transient = isTransientCommand(command);
     const route = routeCommand(command, model.state, owner() ? session.project : null);
     try {
-      if (route.project.length) {
-        if (!owner()) {
-          const error = new Error('This page is read-only: another Bridge page owns this session. Claim control to edit.');
-          error.code = 'read-only';
-          throw error;
-        }
-        for (const part of route.project) session.edit(part.command, part.key);
-        lastDomain = 'project';
+      // A page that lost the election never edits, whatever it holds: two tabs opened together can briefly leave the rack's
+      // write lock on the page that did NOT win the session (see afterOwnership), and that page must still be a viewer.
+      if (!transient && session.ready && !owner()) {
+        const error = new Error('This page is read-only: another Bridge page owns this session. Claim control to edit.');
+        error.code = 'read-only';
+        throw error;
       }
+      let rackEdited = false;
+      // The rack part goes first: it is validated as a whole and throws before anything has changed, so a batch that mixes a
+      // project-owned knob with an invalid rack edit is refused as a whole. The project edits are clamped and cannot fail here
+      // (a controller error becomes a tray notice, see SessionHost.perform).
       if (route.rack) {
         const applied = model.apply(route.rack, meta);
         // Housekeeping (a plugin's stored state) is not something the user did: it must not move the undo domain.
-        if (applied.changed && !applied.transient && meta?.silent !== true) lastDomain = 'rack';
+        rackEdited = applied.changed && !applied.transient && meta?.silent !== true;
       }
+      if (route.project.length) {
+        for (const part of route.project) session.edit(part.command, part.key);
+        lastDomain = 'project';
+      }
+      if (rackEdited) lastDomain = 'rack';
     } catch (error) {
       if (error?.code === 'read-only') post(error.message, 'warning', 'read-only-edit');
       paint({ force: true });
@@ -276,7 +286,8 @@ export async function bootRack(options = {}) {
     getPlugins: () => plugins,
     getState: () => model.state,
     dispatch: (command, meta) => dispatch(command, meta),
-    canWrite: () => !destroyed && owner() && rackWritable()
+    canWrite: () => !destroyed && owner() && rackWritable(),
+    notify: ({ message }) => post(message, 'warning', 'plugin-state-large')
   });
 
   /** Forward an adapter's parameter change to the project, ignoring echoes of values the project already has. */
@@ -380,11 +391,40 @@ export async function bootRack(options = {}) {
     await afterOwnership();
   }
 
+  /**
+   * Wait for the rack's write lock. The Bridge session lock and the rack store lock are two different Web Locks, and a page
+   * takes the store lock while it boots, before the election result is known. Two tabs opened together therefore often end
+   * with the lock on the page that LOST the election; that page lets go as soon as it knows (afterOwnership) and the winner
+   * retries here until it has it. The wait is bounded: a page that really holds the lock for good (a hung old tab) leaves
+   * the owner read-only, with a visible reason.
+   */
+  async function claimRackWriter() {
+    const until = performance.now() + WRITER_WAIT_MS;
+    for (;;) {
+      if (destroyed || !owner()) return false;
+      if (await model.takeWriter()) return true;
+      if (performance.now() >= until) return false;
+      await new Promise(resolve => win.setTimeout(resolve, WRITER_RETRY_MS));
+    }
+  }
+
   async function afterOwnership() {
-    if (!owner()) return;
+    if (destroyed || !session.ready) return;
+    if (!owner()) {
+      // The lock follows the session: a viewer holds no write lock, so the owner can always take it.
+      if (model.writable && !releasing) {
+        releasing = true;
+        try { await model.releaseWriter(); } finally { releasing = false; }
+        paint({ force: true });
+      }
+      return;
+    }
     if (!rackWritable() && !reloading) {
       reloading = true;
-      try { await model.reload(); } catch (error) { post(error?.message ?? 'The rack could not be reloaded.', 'error', 'rack-reload'); } finally { reloading = false; }
+      try {
+        if (await claimRackWriter()) { await model.reload(); tray.clear('rack-locked'); }
+        else if (owner() && !destroyed) post('Another page still holds this rack\'s write lock, so the rack is read-only here. Close the other Bridge pages of this session, then press Claim control.', 'warning', 'rack-locked');
+      } catch (error) { post(error?.message ?? 'The rack could not be reloaded.', 'error', 'rack-reload'); } finally { reloading = false; }
     }
     if (win.navigator?.userActivation?.hasBeenActive) gesture();
     paint({ poll: true });
@@ -418,7 +458,10 @@ export async function bootRack(options = {}) {
       session: sessionId, getState: () => current, isOwner: () => owner() && rackWritable(),
       apply: command => {
         if (isTransientCommand(command)) throw new Error('View commands stay on each page.');
-        return dispatch(command, { label: 'Remote edit' });
+        // A remote knob moves like a local one: consecutive moves of one parameter are one undo step, so a client that sends
+        // many of them cannot push the user's own history out of the 100-step stack.
+        const knob = command.type === 'setParam' && typeof command.id === 'string' && typeof command.param === 'string';
+        return dispatch(command, { label: 'Remote edit', ...(knob ? { coalesce: `param:${command.id.slice(0, 64)}:${command.param.slice(0, 64)}` } : {}) });
       }
     });
     sync.start();

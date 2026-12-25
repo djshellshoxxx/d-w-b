@@ -21,12 +21,22 @@ export const PERSIST_INTERVAL_MS = 10000;
  * @param {()=>object|null} deps.getState the stored rack state
  * @param {(command:object, meta:object)=>any} deps.dispatch run a rack command (the page's own dispatcher)
  * @param {()=>boolean} deps.canWrite true while this page owns the session and may change the rack
+ * @param {(refusal:{id:string, code:'too-large'|'over-cap', message:string})=>void} [deps.notify] told when a blob cannot be stored
+ *   (over the per-plugin cap, or the rack as a whole would exceed its size limit), so the page can say so instead of losing it silently
  * @returns {{persist:()=>Promise<number>, persistSync:()=>number}} both resolve to how many stored blobs changed
  */
-export function createPluginPersistence({ getRuntime, getPlugins, getState, dispatch, canWrite }) {
+export function createPluginPersistence({ getRuntime, getPlugins, getState, dispatch, canWrite, notify = () => {} }) {
   let running = null;
 
   const pluginDevices = () => (getState()?.devices ?? []).filter(device => device?.plugin);
+
+  const refuse = (device, code) => {
+    const name = String(device.name ?? device.id).slice(0, 40);
+    const message = code === 'over-cap'
+      ? `${name}: the plug-in state is over ${Math.floor(RACK_LIMITS.maxPluginState / 1024)} KB and cannot be stored in the rack. It stays in memory until the page closes; export the plug-in's own preset.`
+      : `${name}: the rack file would pass its ${Math.floor(RACK_LIMITS.maxBytes / 1024)} KiB limit with this plug-in state, so it was not stored. It stays in memory until the page closes.`;
+    try { notify({ id: device.id, code, message }); } catch { /* a notifier must not break saving */ }
+  };
 
   /** Store the adapters' cached blobs that differ from the stored ones. No awaiting. */
   const storeCached = () => {
@@ -37,12 +47,17 @@ export function createPluginPersistence({ getRuntime, getPlugins, getState, disp
     let changed = 0;
     for (const device of pluginDevices()) {
       const text = blobs?.[device.id];
-      if (typeof text !== 'string' || text === '' || text === device.plugin.state || text.length > RACK_LIMITS.maxPluginState) continue;
+      if (typeof text !== 'string' || text === '' || text === device.plugin.state) continue;
+      if (text.length > RACK_LIMITS.maxPluginState) { refuse(device, 'over-cap'); continue; }
       try {
         dispatch({ type: 'setPlugin', id: device.id, plugin: { ...device.plugin, state: text } },
           { label: 'Store plugin state', coalesce: `plugin-state:${device.id}`, silent: true });
         changed++;
-      } catch { /* read-only page, or the rack changed under us: the next pass tries again */ }
+      } catch (error) {
+        // Read-only page, or the rack changed under us: the next pass tries again. A rack that would be over its size limit
+        // never fits, so that one is reported.
+        if (error?.code === 'too-large') refuse(device, 'too-large');
+      }
     }
     return changed;
   };

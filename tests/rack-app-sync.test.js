@@ -152,3 +152,89 @@ test('a host never answers its own messages and stop() closes the channel', () =
   assert.equal(isStructural({ type: 'batch', commands: [{ type: 'setParam' }, { type: 'connect' }] }), true);
   assert.equal(isStructural({ type: 'setParam' }), false);
 });
+
+// ---- hostile traffic (I4): the limiter must bound the owner's CPU, not only a message count -------------------------------
+
+/** A host whose commands cost `cost` ms of a fake clock each, like a real dispatch + paint does. */
+function costly({ cost = 10 } = {}) {
+  const clock = { t: 0 };
+  const ctx = setup({ now: () => clock.t });
+  const applied = [];
+  // Rebuild the host so `apply` can advance the clock.
+  ctx.host.stop();
+  const history = ctx.history;
+  const host = new RackSyncHost({
+    session: 'qa', getState: () => history.state, isOwner: () => true, createChannel: name => ctx.bus.create(name), now: () => clock.t, id: 'host-2',
+    timers: { set: () => 1, clear: () => {} },
+    apply: command => { clock.t += cost; applied.push(command); history.apply(command); return { changed: true }; }
+  });
+  host.start();
+  return { ...ctx, host, clock, applied };
+}
+
+const bypass = (id, requestId) => ({ requestId, revision: 0, command: { type: 'bypass', id, value: true } });
+
+test('a burst of expensive commands is cut off by handling time, with a busy answer, even though the count stays under the limit', () => {
+  const { host, send, received, clock, history } = costly({ cost: 10 });
+  const eq = history.state.devices.find(d => d.kind === 'contour-eq').id;
+  send('rack-hello', { kind: 'viewer' });
+  // 90 commands at 10 ms is 900 ms of handling inside one second: the count (100/s) would let all of them through.
+  for (let i = 0; i < 90; i++) send('rack-command', bypass(eq, `r${i}`));
+  const results = received.filter(m => m.type === 'rack-result');
+  const ok = results.filter(m => m.ok).length;
+  const busy = results.filter(m => !m.ok && /busy/.test(m.error)).length;
+  assert.equal(results.length, 90, 'every command is answered');
+  assert.ok(ok <= SYNC_LIMITS.senderBudgetMs / 10 + 1, `${ok} commands ran, budget allows about ${SYNC_LIMITS.senderBudgetMs / 10}`);
+  assert.equal(ok + busy, 90);
+  assert.equal(host.stats.throttled, busy);
+  clock.t += 1500;
+  send('rack-command', bypass(eq, 'later'));
+  assert.equal(received.filter(m => m.type === 'rack-result').at(-1).ok, true, 'the budget comes back with the next second');
+});
+
+test('the budget is shared: many senders together cannot exceed the owner\'s total handling time', () => {
+  const { host, send, received, history, applied } = costly({ cost: 10 });
+  const eq = history.state.devices.find(d => d.kind === 'contour-eq').id;
+  for (let s = 0; s < 8; s++) send('rack-hello', { kind: 'viewer' }, `c${s}`);
+  for (let i = 0; i < 20; i++) for (let s = 0; s < 8; s++) send('rack-command', bypass(eq, `r${s}-${i}`), `c${s}`);
+  assert.ok(applied.length <= SYNC_LIMITS.totalBudgetMs / 10 + 8, `${applied.length} commands ran`);
+  assert.ok(host.stats.throttled >= 160 - applied.length - 8);
+  assert.equal(received.filter(m => m.type === 'rack-result').length, 160);
+});
+
+test('garbage from a valid sender id is charged to that sender before it is parsed', () => {
+  let t = 0;
+  const { host, send, received } = setup({ now: () => t });
+  for (let i = 0; i < 300; i++) send('rack-nope', { junk: i }, 'noisy');
+  assert.ok(host.stats.rejected >= 300 - SYNC_LIMITS.perSecond - 1);
+  send('rack-hello', { kind: 'viewer' }, 'noisy');
+  assert.equal(received.filter(m => m.type === 'rack-state').length, 0, 'the noisy sender is over its second\'s count');
+  t = 1500;
+  send('rack-hello', { kind: 'viewer' }, 'noisy');
+  assert.equal(received.filter(m => m.type === 'rack-state').length, 1);
+});
+
+test('junk senders cannot keep a real client out: the table evicts senders that never said hello', () => {
+  const { host, send, received } = setup({ now: () => 1000 });
+  const stranger = (name, i) => send('rack-command', { requestId: `q${i}`, revision: 0, command: { type: 'select', ids: [] } }, name);
+  for (let i = 0; i < SYNC_LIMITS.senders * 3; i++) stranger(`junk${i}`, i);
+  send('rack-hello', { kind: 'viewer' }, 'real');
+  assert.equal(received.filter(m => m.type === 'rack-state' && m.to === 'real').length, 1);
+  assert.equal(host.stats.peers, 1);
+  // A registered peer is not evicted by later junk.
+  for (let i = 0; i < SYNC_LIMITS.senders * 3; i++) stranger(`more${i}`, i);
+  assert.equal(host.stats.peers, 1);
+});
+
+test('a forged sender id equal to the host\'s own is dropped; replayed requestIds re-run (the protocol has no replay guard)', () => {
+  const { host, send, received, history } = setup();
+  send('rack-hello', { kind: 'viewer' });
+  const eq = history.state.devices.find(d => d.kind === 'contour-eq').id;
+  const before = history.state;
+  send('rack-command', { requestId: 'f1', revision: 0, command: { type: 'bypass', id: eq, value: true } }, host.id);
+  assert.equal(history.state, before, 'a message claiming to come from the host is ignored');
+  assert.equal(received.filter(m => m.type === 'rack-result').length, 0);
+  // Documented limit: an idempotent command replays harmlessly; a toggle does not.
+  for (let i = 0; i < 3; i++) send('rack-command', { requestId: 'same', revision: 0, command: { type: 'bypass', id: eq } });
+  assert.equal(history.state.devices.find(d => d.id === eq).bypassed, true, 'three replays of a toggle flip it three times');
+});

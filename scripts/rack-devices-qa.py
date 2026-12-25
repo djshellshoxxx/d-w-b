@@ -23,6 +23,7 @@ skipped checks are reported, never counted as passes. MIT licence.
 """
 import argparse
 import os
+import tempfile
 from pathlib import Path
 import queue
 import re
@@ -39,9 +40,8 @@ KINDS = ['power', 'bridge', 'sequencer', 'synth', 'drums', 'mixer', 'monitor', '
 AXE_CANDIDATES = [
     os.environ.get('AXE_CORE', ''),
     str(ROOT / 'node_modules/axe-core/axe.min.js'),
-    '/tmp/claude-0/s/754520404339/scratchpad/qa/node_modules/axe-core/axe.min.js',
 ]
-DEFAULT_SHOTS = '/tmp/claude-0/s/754520404339/scratchpad/shots/devices'
+DEFAULT_SHOTS = str(Path(tempfile.gettempdir()) / 'dwb-qa-shots' / 'devices')
 
 # kind -> param ids that must be reachable (and change the rack state from the keyboard / a click)
 PARAMS = {

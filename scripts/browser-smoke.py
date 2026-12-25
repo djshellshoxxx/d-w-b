@@ -17,7 +17,7 @@ import wave
 
 from playwright.sync_api import expect, sync_playwright
 
-from smoke_launch import launch_browser
+from smoke_launch import launch_browser, wait_for_rack_ready
 from workstation_checks import check_workstation_files
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -71,7 +71,7 @@ def unit_open_key(page, device):
 def open_rack(page, origin, path='/bridge/', session=None, owner=True):
     """Open the rack home page and wait until the app finished booting (rack loaded, ownership decided)."""
     page.goto(origin + path + (f'?session={session}' if session else ''), wait_until='domcontentloaded')
-    page.evaluate('window.__dawRack.ready')
+    wait_for_rack_ready(page)
     if owner:
         expect(page.locator('#owner-badge')).to_have_text('Session owner', timeout=SLOW)
 
@@ -2440,7 +2440,7 @@ def check_bridge_portable_bundle(browser, origin):
         assert current_wav.value.path().read_bytes() == bundle_wav.value.path().read_bytes()
 
         page.reload(wait_until='domcontentloaded')
-        page.evaluate('window.__dawRack.ready')
+        wait_for_rack_ready(page)
         expect(page.locator('#owner-badge')).to_have_text('Session owner', timeout=SLOW)
         open_studio(page)
         expect(page.locator('#owner-label')).to_have_text('Session owner', timeout=SLOW)

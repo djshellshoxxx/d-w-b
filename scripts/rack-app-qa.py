@@ -31,6 +31,7 @@ could not run are reported SKIP, never counted as passes. MIT licence.
 import argparse
 import json
 import os
+import tempfile
 from pathlib import Path
 import queue
 import re
@@ -42,12 +43,11 @@ import time
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_SHOTS = '/tmp/claude-0/s/754520404339/scratchpad/shots/app'
+DEFAULT_SHOTS = str(Path(tempfile.gettempdir()) / 'dwb-qa-shots' / 'app')
 VIEWPORTS = ['320x568', '390x844', '768x1024', '1024x768', '1280x800', '1440x900', '1920x1080']
 AXE_CANDIDATES = [
     os.environ.get('AXE_CORE', ''),
     str(ROOT / 'node_modules/axe-core/axe.min.js'),
-    '/tmp/claude-0/s/754520404339/scratchpad/qa/node_modules/axe-core/axe.min.js',
 ]
 RUN = f'{int(time.time()) % 100000}'
 UNITS = 16

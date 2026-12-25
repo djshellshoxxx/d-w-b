@@ -70,4 +70,4 @@ no copyright line anywhere upstream. `UNVERIFIED` = nothing was found; the entry
 
 - `src/plugins/registry.json` carries `license` (SPDX), `licenseEvidence` (`file` | `package-metadata` | `unverified`), `source`, and `status`.
 - `status: "unsupported"` entries never load. `status: "dev-only"` entries are hidden from `listPlugins()` and refuse to load unless the caller passes `allowDevOnly: true`, so an asset whose redistribution is not established can be kept for development without being offered.
-- The static Pages workflow packages `src/` only. If `THIRD-PARTY-NOTICES.md` should ship with the site, the workflow's `git archive` path list needs it; `src/plugins/THIRD-PARTY-NOTICES.md` is a pointer that does ship.
+- The Pages package ships this file at the site root next to `LICENSE` (the workflow stages it explicitly and the package smoke checks it); `src/plugins/THIRD-PARTY-NOTICES.md` is a pointer that ships too.

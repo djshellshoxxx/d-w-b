@@ -868,7 +868,11 @@ export class PluginController {
     } catch { return false; }
     if (typeof text !== 'string' || text === '' || text === device.plugin.state) return false;
     if (text.length > MAX_STATE_CHARS) { this.#patch(e, { notice: 'The plugin state is too large to store in the rack (over 128 KB); it stays in memory only.' }); return false; }
-    try { this.#dispatch({ type: 'setPlugin', id: e.id, plugin: { ...device.plugin, state: text } }, { label: 'Store plugin state', coalesce: `plugin-state:${e.id}`, silent: true }); } catch { return false; }
+    try { this.#dispatch({ type: 'setPlugin', id: e.id, plugin: { ...device.plugin, state: text } }, { label: 'Store plugin state', coalesce: `plugin-state:${e.id}`, silent: true }); } catch (error) {
+      // The blob fits the plugin cap, but the whole rack would pass its size limit: say so instead of losing the state silently.
+      if (error?.code === 'too-large') this.#patch(e, { notice: 'The rack file would pass its 256 KiB limit with this plugin state, so it was not stored; it stays in memory only.' });
+      return false;
+    }
     this.#refresh(e);
     return true;
   }

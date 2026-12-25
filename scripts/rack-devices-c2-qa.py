@@ -25,6 +25,7 @@ skipped checks are reported, never counted as passes. MIT licence.
 """
 import argparse
 import os
+import tempfile
 from pathlib import Path
 import queue
 import re
@@ -40,9 +41,8 @@ VIEWPORTS = {'compact': (390, 844), 'rack': (1440, 900)}
 AXE_CANDIDATES = [
     os.environ.get('AXE_CORE', ''),
     str(ROOT / 'node_modules/axe-core/axe.min.js'),
-    '/tmp/claude-0/s/754520404339/scratchpad/qa/node_modules/axe-core/axe.min.js',
 ]
-DEFAULT_SHOTS = '/tmp/claude-0/s/754520404339/scratchpad/shots/devices'
+DEFAULT_SHOTS = str(Path(tempfile.gettempdir()) / 'dwb-qa-shots' / 'devices-c2')
 
 # unit id -> (device kind, descriptor params reachable on the front, knob that is also dragged)
 UNITS = {
@@ -328,7 +328,7 @@ def scenario_actions(p, uid, label, report):
         before = p.params(uid)['time']
         tap.focus()
         tap.press('Enter')
-        p.page.wait_for_timeout(400)
+        p.page.wait_for_timeout(600)  # 600 ms differs from the default delay time even with scheduling jitter
         tap.press('Enter')
         after = p.params(uid)['time']
         report.check('actions', f'{label}: TAP twice sets the delay time near the tap gap', before != after and 300 <= after <= 800, f'{before} -> {after}')

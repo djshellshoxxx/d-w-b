@@ -231,7 +231,10 @@ export class RackSyncClient extends EventTarget {
       const { revision, state } = message;
       if (!Number.isInteger(revision) || revision < 0 || revision > SYNC_LIMITS.maxRevision || !isPlain(state)
         || !Array.isArray(state.devices) || !Array.isArray(state.cables) || state.devices.length > 64 || state.cables.length > 256) { this.#stats.ignored++; return; }
-      this.#state = deepFreeze(state);
+      // The state crossed a channel: a hostile one can be nested deeper than the stack. Ignore it instead of throwing out of the handler.
+      let frozen;
+      try { frozen = deepFreeze(state); } catch { this.#stats.ignored++; return; }
+      this.#state = frozen;
       this.#revision = revision;
       this.#hostId = message.sender;
       this.#stats.states++;

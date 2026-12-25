@@ -40,10 +40,10 @@ Without an audio device Firefox keeps its `AudioContext` suspended and the playb
 
 `browser-smoke.py` printed 71 passed checks on Chromium, 70 on Firefox 144 (with a PulseAudio null sink) and 70 on WebKit 26.0 (also once under a CPU load average of about 9 on four cores), with no failures, after the Loop-key telemetry fix below. `pages-smoke.py` checked 12 entry paths, 21 hash-pinned plugin assets (4 `.wasm`), 8 tool close-ups and 2 real plugin loads.
 
-Open items found by the migrated checks, reported rather than relaxed:
+Problems the migrated checks found, reported rather than relaxed (both are fixed now):
 
 - With a mix attached, the Bridge's Loop key was not announced as disabled and its Attach lamp and MIX field stayed dark: `src/rack/app.js` passed `attachedMix: Boolean(c.hasAttachedMix)`, but `src/rack/app/live.js` only accepts a string. Fixed in `25e6989` (a string reaches the Bridge front); `check_bridge_portable_bundle` passes on Chromium and WebKit again.
-- The rack pages (`/`, `/studio/`, `/bridge/`) have no Circuit Drift Labs home link. Every other page has one, and `pages-smoke.py` still requires it on every route.
+- The rack pages (`/`, `/studio/`, `/bridge/`) had no Circuit Drift Labs home link while every other page had one, and `pages-smoke.py` requires it on every route. Restored in `c6d1756`; `pages-smoke.py` passes against the staged package again.
 
 ## Continuous integration (`.github/workflows/qualification.yml`)
 
@@ -66,6 +66,8 @@ The `rack-qa` legs and what each runs (a failing exit status, an unknown suite n
 | devices c2 and audio | `scripts/rack-devices-c2-qa.py` (the nine WS-C2 fronts), `scripts/rack-audio-qa.py` (offline renders and the live engine) |
 | app and sync | `scripts/rack-app-qa.py` (the rack page), `scripts/rack-sync-qa.py` (sync client and the Effects close-up) |
 | plugins | `scripts/plugin-qa.py --mode all` (every bundled plugin served plain at `/`, under `/d-w-b/` through `scripts/serve-prefix.mjs`, and cross-origin isolated) |
+
+The `rack-qa` job checks out the full history (`fetch-depth: 0`). `scripts/rack-audio-qa.py` compares the offline effects render with the version from before `effects-render.js` shared `effects-nodes.js`, which it reads with `git show`; in the depth-1 clone that `actions/checkout` makes by default it finds none, reports `SKIP` for scenario S7, and a `SKIP` fails the leg.
 
 `scripts/rack-integration-qa.py` (the real-plugin journeys inside the live rack) is not in the matrix yet: it took 317 s on the measuring machine and was still failing (the WebCLAP catalogue load and the plugin-editor checks) while it was being written. When it passes, add it as a sixth leg with `suites: 'integration'` and a `case` line in the `rack-qa` step (`scripts/rack-integration-qa.py --shots "$shots/integration"`); the step already rejects an unknown suite name instead of ignoring it. The accessibility scans need axe-core, so the job installs the exact version the suites were written against (`axe-core@4.14.1`, `--ignore-scripts`) and sets `AXE_CORE`; without it each suite would report SKIP and fail the leg.
 

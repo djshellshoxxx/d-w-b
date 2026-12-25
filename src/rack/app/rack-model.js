@@ -57,6 +57,7 @@ export class RackModel extends EventTarget {
   #history = null;
   #loaded = null;
   #closed = false;
+  #settling = false;
 
   /**
    * @param {{store: import('../store.js').RackStore}} options
@@ -77,7 +78,7 @@ export class RackModel extends EventTarget {
   get loaded() { return this.#loaded; }
 
   /** True when this page may change the rack (it holds the store's write lock). */
-  get writable() { return !this.#closed && this.#store.writer; }
+  get writable() { return !this.#closed && !this.#settling && this.#store.writer; }
 
   get canUndo() { return Boolean(this.#history?.canUndo) && this.writable; }
   get canRedo() { return Boolean(this.#history?.canRedo) && this.writable; }
@@ -109,12 +110,43 @@ export class RackModel extends EventTarget {
   }
 
   /**
+   * Try to take the rack's write lock (the page won the session election: the lock follows it). A newly taken lock is not
+   * `writable` until reload() has read what the previous holder saved, so an edit can never be applied to a stale rack
+   * and then thrown away by that reload.
+   * @returns {Promise<boolean>} true when the lock is held; call reload() next
+   */
+  async takeWriter() {
+    if (this.#closed) return false;
+    const had = this.#store.writer;
+    try {
+      const got = await this.#store.acquireWriter();
+      if (got && !had) this.#settling = true;
+      return got;
+    } catch { return false; }
+  }
+
+  /**
+   * Give the write lock back (the page is not the session owner). Saves what is pending first so nothing is lost.
+   * @returns {Promise<void>}
+   */
+  async releaseWriter() {
+    this.#settling = false;
+    if (this.#closed || !this.#store.writer) return;
+    if (this.#store.dirty) await this.#store.flush().catch(() => {});
+    this.#store.releaseWriter();
+  }
+
+  /**
    * Reload after the page claimed ownership, dropping unsaved changes of the viewer it was.
    * @returns {Promise<object>}
    */
   async reload() {
-    await this.#store.acquireWriter();
-    return this.#adopt(await this.#store.load({ discardPending: true }));
+    try {
+      await this.#store.acquireWriter();
+      const result = await this.#store.load({ discardPending: true });
+      this.#settling = false;
+      return this.#adopt(result);
+    } finally { this.#settling = false; }
   }
 
   #adopt(result) {

@@ -32,3 +32,14 @@ def launch_browser(playwright, name):
             except Exception:  # noqa: BLE001 - try the next candidate
                 continue
         raise
+
+
+def wait_for_rack_ready(page, seconds=60):
+    """Await `window.__dawRack.ready`, but fail after `seconds` instead of hanging.
+
+    `page.evaluate` has no timeout of its own: a rack boot that never settles (a Web Lock that is never granted, a
+    request that never answers) would otherwise sit until the 15-minute job limit with no message.
+    """
+    page.evaluate("""(ms) => Promise.race([window.__dawRack.ready, new Promise((resolve, reject) =>
+        setTimeout(() => reject(new Error('the rack did not finish booting within ' + ms / 1000 + ' s')), ms))])""",
+                  seconds * 1000)

@@ -43,7 +43,6 @@ VIEWPORTS = [(320, 568), (390, 844), (768, 1024), (1024, 768), (1440, 900), (192
 AXE_CANDIDATES = [
     os.environ.get('AXE_CORE', ''),
     str(ROOT / 'node_modules/axe-core/axe.min.js'),
-    '/tmp/claude-0/s/754520404339/scratchpad/qa/node_modules/axe-core/axe.min.js',
 ]
 
 

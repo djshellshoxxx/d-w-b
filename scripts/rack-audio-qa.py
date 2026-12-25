@@ -482,8 +482,13 @@ async ({ liveEnabled }) => {
     const context = new AudioContext({ latencyHint: 'interactive' });
     try { await context.resume(); } catch {}
     const t0 = context.currentTime;
-    await new Promise(r => setTimeout(r, 400));
-    if (context.state !== 'running' || !(context.currentTime > t0 + 0.1)) {
+    // The context clock can start 0.4-2 s late on a loaded headless browser: poll up to 5 s before calling it stuck.
+    let advanced = false;
+    for (let i = 0; i < 50 && !advanced; i++) {
+      await new Promise(r => setTimeout(r, 100));
+      advanced = context.state === 'running' && context.currentTime > t0 + 0.1;
+    }
+    if (!advanced) {
       skip(S, `AudioContext did not advance in this browser (state ${context.state}, +${(context.currentTime - t0).toFixed(3)} s)`);
     } else {
       const engine = new AudioEngine({ context });
