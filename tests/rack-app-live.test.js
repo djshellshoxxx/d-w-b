@@ -125,6 +125,7 @@ test('buildLive output survives the contract gate for every kind it fills', () =
   assert.equal(bridge.bpm, project.transport.bpm);
   assert.equal(bridge.canUndo, true);
   assert.equal(bridge.owner, true);
+  assert.equal(bridge.attachedMix, 'Attached', 'a boolean attachedMix must reach the Bridge faceplate (it locks Loop and lights the Attach lamp)');
   assert.equal(sanitizeLive('sequencer', live.telemetry[kindOf(s, 'sequencer').id]).tool, 'draw');
   assert.equal(sanitizeLive('recorder', live.telemetry[kindOf(s, 'recorder').id]).state, 'armed');
   assert.equal(sanitizeLive('power', live.telemetry[kindOf(s, 'power').id]).nightMode, true);
@@ -137,4 +138,24 @@ test('a viewer page reports owner false and no link', () => {
   const bridge = sanitizeLive('bridge', live.telemetry[kindOf(s, 'bridge').id]);
   assert.equal(bridge.owner, false);
   assert.ok(bridge.link === undefined || bridge.link === 'standalone' || bridge.link === 'disconnected');
+});
+
+test('buildLive: the compressor front gets the REAL gain reduction and sidechain state, and only while audio runs', () => {
+  const s = state();
+  const comp = kindOf(s, 'press-compressor');
+  const meters = { [comp.id]: { peak: 0.3, rms: 0.1, gainReduction: 7.25, sidechain: 'keyed' } };
+  const base = { state: s, project: createProject(), stats, meters, session: owner };
+  const running = buildLive({ ...base, context: { state: 'running', sampleRate: 48000, baseLatency: 0.01 } });
+  const t = sanitizeLive('press-compressor', running.telemetry[comp.id]);
+  assert.equal(t.gainReduction, 7.25, 'fed from DynamicsCompressorNode.reduction through the adapter');
+  assert.equal(t.sidechain, 'keyed');
+  assert.equal(t.peakOut, 0.3);
+  const suspended = buildLive({ ...base, context: { state: 'suspended', sampleRate: 48000, baseLatency: 0 } });
+  const idle = sanitizeLive('press-compressor', suspended.telemetry[comp.id] ?? {});
+  assert.equal(idle.gainReduction, undefined, 'no reading without a running context: the ladder stays dark');
+  assert.equal(idle.sidechain, undefined);
+  const hostile = buildLive({ ...base, meters: { [comp.id]: { peak: 0.1, gainReduction: 1e9, sidechain: 'gibberish' } }, context: { state: 'running', sampleRate: 48000, baseLatency: 0 } });
+  const clean = sanitizeLive('press-compressor', hostile.telemetry[comp.id]);
+  assert.ok(clean.gainReduction === undefined || clean.gainReduction <= 60);
+  assert.equal(clean.sidechain, undefined, 'an unknown sidechain label is dropped');
 });

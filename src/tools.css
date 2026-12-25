@@ -297,6 +297,7 @@ body[data-tool="instruments"] .tool-shell .synth-knob { align-items: center; tex
 .instrument-keybed fieldset > p { flex: none; margin: 0; font-size: 12px; color: var(--dwb-tool-ink-dim); }
 .piano-strip { --kh: 56px; position: relative; flex: 1 1 auto; display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); grid-template-rows: minmax(0, 1fr); min-height: clamp(190px, 18vw, 300px); padding: 8px 8px 0; border: 1px solid #000; border-radius: 3px; background: linear-gradient(180deg, #050506, #101113); box-shadow: inset 0 3px 8px rgba(0, 0, 0, .9), 0 1px 0 rgba(255, 255, 255, .14); }
 .tool-shell .piano-strip .key { position: relative; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 5px; min-width: 0; margin: 0; padding: 8px 2px 12px; border: 1px solid #000; border-top: 0; border-radius: 0 0 5px 5px; font: 800 13px/1 var(--dwb-tool-mono); letter-spacing: 0; text-transform: none; text-shadow: none; white-space: nowrap; touch-action: manipulation; }
+.tool-shell .piano-strip .key kbd::before { content: attr(data-key); }
 .tool-shell .piano-strip .key kbd { display: inline-block; min-width: 20px; padding: 2px 4px 1px; border: 1px solid currentColor; border-radius: 3px; font: 700 11px/1.2 var(--dwb-tool-mono); text-align: center; background: transparent; color: inherit; box-shadow: none; opacity: .85; }
 .tool-shell .piano-strip .key.key-white { color: #16181b; background: linear-gradient(180deg, #d9d7cd, #fbfaf6 34%, #e6e4da 92%, #bdbbb0); box-shadow: inset 0 -5px 0 rgba(0, 0, 0, .1), inset 1px 0 0 rgba(255, 255, 255, .8), 0 2px 3px rgba(0, 0, 0, .55); }
 .tool-shell .piano-strip .key.key-white:hover:not(:disabled) { color: #16181b; background: linear-gradient(180deg, #e6e4da, #fff 34%, #efede4 92%, #cbc9be); }
@@ -401,6 +402,13 @@ body[data-tool="piano-roll"] .tool-sidebar .panel { padding: 14px var(--dwb-tool
   body[data-tool="piano-roll"] .tool-connection { flex-wrap: nowrap; }
   body[data-tool="piano-roll"] .tool-connection .connection-copy { flex: 1 1 0; min-width: 0; }
   body[data-tool="piano-roll"] .tool-connection > .button { flex: 0 0 auto; }
+}
+@media (max-width: 420px) { /* 320 px: the status LCD and the Connect key cannot share a row without clipping "Standalone" */
+  body[data-tool="piano-roll"] .tool-connection { flex-wrap: wrap; }
+  body[data-tool="piano-roll"] .tool-connection .connection-copy { flex: 1 1 100%; }
+  body[data-tool="piano-roll"] .tool-connection > .button { flex: 1 1 100%; }
+}
+@media (max-width: 560px) {
   body[data-tool="piano-roll"] .tool-projectbar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 10px 12px; }
   body[data-tool="piano-roll"] .tool-projectbar .project-name { grid-column: 1 / -1; }
   body[data-tool="piano-roll"] .panel.transport-panel { display: flex; flex-direction: column; }

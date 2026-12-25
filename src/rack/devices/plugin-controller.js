@@ -155,6 +155,11 @@ export class PluginController {
       ctx.addEventListener('statechange', onChange);
       this.#ctxOff = () => ctx.removeEventListener?.('statechange', onChange);
     }
+    // A stored plugin was reported as "not loaded, no audio engine" while there was no runtime (the page builds its audio
+    // runtime on the first gesture, after the first `sync`): the runtime now loads it, so watch it until it settles.
+    if (this.#runtime) {
+      for (const e of this.#entries.values()) if (e.status.state === 'empty' && !e.watching && this.#device(e.id)?.plugin) this.#watch(e);
+    }
   }
 
   /**
@@ -810,7 +815,7 @@ export class PluginController {
     } catch { return false; }
     if (typeof text !== 'string' || text === '' || text === device.plugin.state) return false;
     if (text.length > MAX_STATE_CHARS) { this.#patch(e, { notice: 'The plugin state is too large to store in the rack (over 128 KB); it stays in memory only.' }); return false; }
-    try { this.#dispatch({ type: 'setPlugin', id: e.id, plugin: { ...device.plugin, state: text } }, { label: 'Store plugin state', coalesce: `plugin-state:${e.id}` }); } catch { return false; }
+    try { this.#dispatch({ type: 'setPlugin', id: e.id, plugin: { ...device.plugin, state: text } }, { label: 'Store plugin state', coalesce: `plugin-state:${e.id}`, silent: true }); } catch { return false; }
     this.#refresh(e);
     return true;
   }

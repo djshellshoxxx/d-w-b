@@ -21,6 +21,7 @@ pieces (BroadcastChannel, AudioContext, clocks) are injected, so the tests use f
 | `audio-host.js` | `AudioHost`: owner-only AudioContext + `RackRuntime`, created on the first gesture |
 | `actions.js` | front `action` names to behaviour (transport, sequencer, synth, drums, recorder, export, tool open, plugins) |
 | `rack-sync.js` | `RackSyncHost` and the wire protocol (see below) |
+| `persist.js` | `createPluginPersistence`: makes plug-in state blobs current and stores them in the rack (see Persistence) |
 | `panels.js` | `StudioDialog`: project name, files, checkpoints, recovery, mix, export, session, monitor, MIDI log, rack tools |
 
 ## Ownership and audio
@@ -74,6 +75,18 @@ The live region announces what was undone or redone and which history it was.
 (`corrupt-fallback`, `recovered-previous`, `legacy-migrated`, `storage-unavailable`); the unreadable data is kept as a
 labelled backup. Saves are debounced; `flush` runs on hidden-visibility, `pagehide` and the unload guard. Import writes a
 `pre-import` backup first. The writer lock (`daewaeb:rack:<session>`) is held by the owner only.
+
+Plug-in state: a plug-in's own state call is asynchronous, the rack state is written synchronously, so the page makes the
+blobs current first (`app/persist.js`). `persist()` (async) refreshes every plug-in adapter (`adapter.refreshState()`, time
+limited), lets the `PluginController` store its blobs (`persistAll()`), then stores what is left from the freshly refreshed caches
+(devices whose editor is open). It runs before a rack export, before an import or reset replaces the rack (so the backup is
+current), in `__dawRack.flush()`, when the page becomes hidden (after a synchronous store of the cached blobs), and every
+`PERSIST_INTERVAL_MS` (10 s) while the page is visible. A caller arriving while a pass waits on the plug-ins gets one fresh
+follow-up pass. `persistSync()` (no waiting: `runtime.snapshotPluginStates()`) runs on `beforeunload` (after the unsaved-work
+decision, so it never causes a prompt) and `pagehide` (before the runtime is disposed); the cached blob it stores is at most
+one interval old. Stores are `setPlugin` commands with `silent: true`: saved, but not an undo step, no redo clearing and no
+undo-domain change. `chassis.js` ignores `plugin.state` when it decides whether to rebuild a faceplate, so a store never
+tears down an open editor.
 
 The unload guard (`beforeunload`) fires when the project has unsaved work (`SessionHost.hasUnsavedWork()`) or the rack
 model is dirty and not yet flushed. It stays quiet otherwise. The page is bfcache-friendly: `pagehide` disposes, and a
@@ -159,7 +172,7 @@ painted.
 ## QA
 
 `python3 scripts/rack-app-qa.py [--only boot,election,...] [--shots DIR] [--axe PATH]` drives the real page in Chromium:
-seven viewports (320x568 to 1920x1080), two-tab ownership election, no audio before a gesture, Play/Stop/tempo through the
+seven viewports (320x568 to 1920x1080), two-tab ownership election, the real plug-in path (Load key to running plug-in, state stored on flush/export/periodic refresh/close, restored after reload), a patchbay between two devices carrying audio with its lamps following the cables, the compressor's live gain reduction and keyed sidechain, no audio before a gesture, Play/Stop/tempo through the
 rack controls moving the real engine, cable cut silencing the synth (analyser peaks), moving a unit leaving cables
 untouched, reload restoring the rack, a corrupt store giving the default rack plus a warning, undo domains, the Studio
 dialog, every close-up opening and closing, pop-out, the unload guard, axe-core on the chrome. The script makes

@@ -14,6 +14,8 @@ import { CableLayer } from './cables.js';
 import { ConnectionsPanel } from './connections.js';
 
 const EDITABLE = 'input, textarea, select, [contenteditable=""], [contenteditable="true"]';
+/** Kinds the Add unit menu offers: the units a studio adds more of (plugin hosts, patchbay, effects). */
+export const ADDABLE_KINDS = Object.freeze(['plugin-wclap', 'plugin-wam', 'patchbay', 'contour-eq', 'press-compressor', 'drift-delay']);
 const INTERACTIVE = 'button, [role="slider"], input, select, textarea, a, .dwb-jack, .dwb-cable, .dwb-menu, .dwb-screen';
 
 /**
@@ -43,12 +45,28 @@ export function samePlugin(a, b) {
 }
 
 /**
+ * Which units are in the middle of a flip. Keyed by device id (a Set), not a counter: the chassis is updated several
+ * times per frame with the same state, so a unit can be told to flip twice before its first flip has started, and a
+ * unit can be removed while it flips. A counter then never returned to zero, `data-flipping` stayed on the rack and the
+ * cable layer stayed invisible (opacity 0) for good after the first FRONT/REAR switch.
+ */
+export class FlipTracker {
+  #ids = new Set();
+  /** @param {string} id */
+  begin(id) { this.#ids.add(id); }
+  /** @param {string} id */
+  end(id) { this.#ids.delete(id); }
+  /** @returns {boolean} true while any unit is flipping */
+  get active() { return this.#ids.size > 0; }
+}
+
+/**
  * The rack view controller.
  */
 export class RackView {
   #opts; #state = null; #live = null; #units = new Map(); #cabs = []; #plan = null; #ro; #ac = new AbortController();
   #liveRegion; #dock = null; #drawer = null; #conn = null; #cables; #menu = null; #press = null; #drag = null; #kmove = null;
-  #flipping = 0; #focusId = null; #layoutKey = ''; #size = { w: 0, h: 0 }; #raf = 0; #dirty = true; #lastView = null; #autoscroll = 0; #announceTimer = 0;
+  #flips = new FlipTracker(); #focusId = null; #layoutKey = ''; #size = { w: 0, h: 0 }; #raf = 0; #dirty = true; #lastView = null; #autoscroll = 0; #announceTimer = 0;
 
   /**
    * @param {HTMLElement} root element that becomes the rack (`.dwb-rack`, 100dvh grid)
@@ -198,10 +216,36 @@ export class RackView {
       ['rename', 'Rename…', () => this.#renameDialog(device)],
       ['remove', 'Remove…', () => this.#removeDialog(device), true]
     ];
+    this.#showMenu(device.name, `${device.name} actions`, items, anchor, 'beside');
+  }
+
+  /**
+   * Open the Add unit menu (plugin hosts, patchbay, effects): each entry adds one unit to the emptiest cabinet and
+   * patches it Reason-style where that is meaningful (an empty plugin host stays unpatched until a plugin is loaded).
+   * @param {HTMLElement} anchor element that gets focus back on close
+   */
+  openAddMenu(anchor) {
+    this.closeMenu(false);
+    const items = ADDABLE_KINDS.map(kind => {
+      const descriptor = getKind(kind);
+      return [`add-${kind}`, `${descriptor?.name ?? kind} (${descriptor?.model ?? kind})`, () => this.#run({ type: 'addDevice', kind, autoConnect: true }, { label: `Add ${descriptor?.name ?? kind}` })];
+    }).filter(([, label]) => label);
+    this.#showMenu('Add unit', 'Add a unit to the rack', items, anchor, 'above');
+  }
+
+  /**
+   * Build and show a menu; `placement` is 'beside' (a unit's menu) or 'above' (a dock button's menu).
+   * @param {string} title
+   * @param {string} label accessible name
+   * @param {Array<[string,string,()=>void,boolean?]>} items [data-key, text, action, danger]
+   * @param {HTMLElement} anchor
+   * @param {'beside'|'above'} placement
+   */
+  #showMenu(title, label, items, anchor, placement) {
     const coarse = this.el.ownerDocument.defaultView?.matchMedia?.('(pointer: coarse)')?.matches || this.el.querySelector('.dwb-cabinet[data-layout="compact"]') !== null;
-    const menu = h('div', { class: 'dwb-menu', role: 'menu', 'aria-label': `${device.name} actions`, 'data-sheet': coarse ? '1' : undefined }, h('h2', { text: device.name }));
-    for (const [key, label, fn, danger] of items) {
-      const b = h('button', { type: 'button', role: 'menuitem', 'data-key': key, 'data-danger': danger ? '' : undefined, tabindex: '-1', text: label });
+    const menu = h('div', { class: 'dwb-menu', role: 'menu', 'aria-label': label, 'data-sheet': coarse ? '1' : undefined }, h('h2', { text: title }));
+    for (const [key, text, fn, danger] of items) {
+      const b = h('button', { type: 'button', role: 'menuitem', 'data-key': key, 'data-danger': danger ? '' : undefined, tabindex: '-1', text });
       b.addEventListener('click', () => { this.closeMenu(false); fn(); });
       menu.append(b);
     }
@@ -219,8 +263,13 @@ export class RackView {
     const r = anchor.getBoundingClientRect();
     if (!coarse) {
       const mw = 220;
-      menu.style.left = `${Math.max(4, Math.min(innerWidth - mw - 4, r.right + 6 + mw > innerWidth ? r.left - mw - 6 : r.right + 6))}px`;
-      menu.style.top = `${Math.max(4, Math.min(innerHeight - 380, r.top))}px`;
+      if (placement === 'above') {
+        menu.style.left = `${Math.max(4, Math.min(innerWidth - mw - 4, r.left))}px`;
+        menu.style.bottom = `${Math.max(4, innerHeight - r.top + 6)}px`;
+      } else {
+        menu.style.left = `${Math.max(4, Math.min(innerWidth - mw - 4, r.right + 6 + mw > innerWidth ? r.left - mw - 6 : r.right + 6))}px`;
+        menu.style.top = `${Math.max(4, Math.min(innerHeight - 380, r.top))}px`;
+      }
     }
     this.#menu = { el: menu, anchor, outside: e => { if (!menu.contains(e.target)) this.closeMenu(false); } };
     setTimeout(() => this.el.ownerDocument.addEventListener('pointerdown', this.#menu?.outside, true), 0);
@@ -327,7 +376,9 @@ export class RackView {
     const select = h('select', { 'aria-label': 'Cable display', 'data-act': 'cables' },
       ...[['all', 'All cables'], ['dim', 'Dim others'], ['selected', 'Selected only'], ['hidden', 'Hide cables']].map(([v, t]) => h('option', { value: v, text: t })));
     const conn = h('button', { type: 'button', 'data-act': 'connections', 'aria-pressed': 'false', 'aria-expanded': 'false', 'aria-controls': 'dwb-connections' }, icon('cable'), h('span', { text: ' Connections' }));
-    this.#dock = h('div', { class: 'dwb-dock', role: 'toolbar', 'aria-label': 'Rack controls' }, h('div', { class: 'seg', role: 'group', 'aria-label': 'Rack view' }, front, rear), select, conn);
+    const add = h('button', { type: 'button', 'data-act': 'add', 'aria-haspopup': 'menu', title: 'Add a plugin host, patchbay or effect unit to the rack', text: '+ Unit' });
+    this.#dock = h('div', { class: 'dwb-dock', role: 'toolbar', 'aria-label': 'Rack controls' }, h('div', { class: 'seg', role: 'group', 'aria-label': 'Rack view' }, front, rear), select, add, conn);
+    add.addEventListener('click', () => this.openAddMenu(add));
     front.addEventListener('click', () => this.setView('front'));
     rear.addEventListener('click', () => this.setView('rear'));
     select.addEventListener('change', () => { this.#cables.mode = select.value; this.announce(`${select.selectedOptions[0].text}`); });
@@ -368,6 +419,8 @@ export class RackView {
     rec.front?.dwb?.destroy?.();
     rec.el.remove();
     this.#units.delete(id);
+    this.#flips.end(id);
+    if (!this.#flips.active) delete this.el.dataset.flipping;
     this.#cables.invalidate();
   }
 
@@ -478,15 +531,15 @@ export class RackView {
     if (motion) {
       rec.el.dataset.settled = '0';
       this.el.dataset.flipping = '1';
-      this.#flipping++;
+      this.#flips.begin(rec.id);
       rec.pending = true;
-      requestAnimationFrame(() => { rec.el.dataset.side = side; });
+      requestAnimationFrame(() => { rec.el.dataset.side = rec.side; });
       clearTimeout(rec.timer);
       rec.timer = setTimeout(() => this.#settle(rec), 620);
     } else {
       rec.el.dataset.side = side;
       rec.el.dataset.settled = animate ? '0' : '1';
-      if (animate) { this.el.dataset.flipping = '1'; this.#flipping++; rec.pending = true; clearTimeout(rec.timer); rec.timer = setTimeout(() => this.#settle(rec), 200); }
+      if (animate) { this.el.dataset.flipping = '1'; this.#flips.begin(rec.id); rec.pending = true; clearTimeout(rec.timer); rec.timer = setTimeout(() => this.#settle(rec), 200); }
     }
     this.#cables.invalidate();
   }
@@ -494,8 +547,9 @@ export class RackView {
   #settle(rec) {
     clearTimeout(rec.timer);
     rec.el.dataset.settled = '1';
-    if (rec.pending) { rec.pending = false; this.#flipping = Math.max(0, this.#flipping - 1); }
-    if (this.#flipping === 0) delete this.el.dataset.flipping;
+    rec.pending = false;
+    this.#flips.end(rec.id);
+    if (!this.#flips.active) delete this.el.dataset.flipping;
     this.#cables.invalidate();
   }
 

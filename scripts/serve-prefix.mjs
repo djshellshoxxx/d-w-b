@@ -18,7 +18,8 @@ import { fileURLToPath } from 'node:url';
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const prefix = (() => { let p = process.env.PREFIX || '/d-w-b/'; if (!p.startsWith('/')) p = '/' + p; if (!p.endsWith('/')) p += '/'; return p; })();
 const port = Number(process.env.PORT || 4174);
-const SHIPPED = ['index.html', 'src', 'routes', 'LICENSE', '.nojekyll'];
+// Mirrors the "git archive" of .github/workflows/qualification.yml: the rack routes and the tool pages ship with src/.
+const SHIPPED = ['index.html', 'src', 'routes', 'LICENSE', '.nojekyll', 'bridge', 'studio', 'piano-roll', 'mixer', 'audio-editor', 'effects', 'arranger', 'export', 'instruments', 'recorder'];
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json', '.wasm': 'application/wasm', '.png': 'image/png', '.txt': 'text/plain; charset=utf-8', '.md': 'text/plain; charset=utf-8', '.gz': 'application/gzip' };
 const isolation = process.env.COI === '1' ? { 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp', 'Cross-Origin-Resource-Policy': 'same-origin' } : {};
 const extra = new Map(); // urlPrefix (relative to the mount) -> directory

@@ -10,7 +10,7 @@ tests). Code is the reference where this file and the code differ; `tests/plugin
 |---|---|
 | `loadPlugin(descriptor, {context, signal?, confirm?, timeoutMs?, midi?, deviceId?, ...})` | resolves a `PluginInstance` or a `PlaceholderInstance`. Rejects **only** with an `AbortError` when `signal` aborts. |
 | `createPluginLoader(defaults)` | binds `confirm`, `registry` ... once; the result is the `services.loadPlugin(device.plugin, {context, midi, deviceId})` function the rack runtime calls. |
-| `listPlugins({adapter?, kind?, includeDevOnly?, includeUnsupported?})` | bundled catalogue entries (default: `status:'ok'` only) with a resolved `assetUrl`. |
+| `listPlugins({adapter?, kind?, includeDevOnly?, includeUnsupported?})` | bundled catalogue entries with a resolved `assetUrl`. Default: every entry except `dev-only` ones, `unsupported` entries included (the rack's host fronts list them and say why they cannot run); `includeUnsupported:false` gives `status:'ok'` only. |
 | `getPluginInfo(id)` | one entry (any status) or `null`. |
 | `clearPluginCaches()` | drop compiled modules and imported SDKs (tests). Running instances are unaffected. |
 | `PluginError` (`.code`), `LIMITS`, `PlaceholderInstance`, `PluginRegistry`, `validateRegistry`, `sha256Hex`, `decideTrust`, `wamWarning`, `buildParameterPanel`, `mountParameterPanel` | helpers re-exported for tests and UI. |
@@ -159,7 +159,7 @@ init inspection 8 s; plugin-supplied strings 4096 bytes.
 
 ## What the shim should change (requests to the rack owner)
 
-1. `await instance.refreshState?.()` before `saveState()` when saving.
+1. `await instance.refreshState?.()` before `saveState()` when saving. (Done: `adapter.refreshState()` exists and the page calls it, then `PluginController.persistAll()`, before export/flush/replace and on a timer; see `src/rack/app/persist.js`.)
 2. Show `instance.status.state==='placeholder'` (the shim reports `ready` for any loaded instance today) and offer `placeholder.retry()`; swap the result in.
 3. Keep the original blob when `loadState` returns `false`.
 4. `setParam` has no time argument in the shim; timed automation needs `adapter.instance.setParam(id, v, t)`.

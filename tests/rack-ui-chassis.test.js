@@ -1,7 +1,7 @@
 // Pure helpers of the rack chassis (the DOM part is covered by scripts/rack-ui-qa.py). MIT licence.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { samePlugin } from '../src/rack/ui/chassis.js';
+import { samePlugin, FlipTracker } from '../src/rack/ui/chassis.js';
 
 const plugin = (extra = {}) => ({ adapter: 'wclap', pluginId: 'reverb', version: '1.0.0', assetSha256: 'a'.repeat(64), ...extra });
 
@@ -22,4 +22,21 @@ test('samePlugin: another plugin, version or binary, or a load/unload, rebuilds 
   assert.equal(samePlugin(plugin(), undefined), false, 'plugin unloaded');
   assert.equal(samePlugin(null, plugin()), false);
   assert.equal(samePlugin(undefined, undefined), true, 'no plugin on either side');
+});
+
+test('FlipTracker: telling a unit twice to flip, or removing it mid-flip, cannot leave the rack flipping forever', () => {
+  const flips = new FlipTracker();
+  assert.equal(flips.active, false);
+  flips.begin('eq');
+  flips.begin('eq'); // the chassis is updated several times per frame with the same state
+  flips.begin('comp');
+  assert.equal(flips.active, true);
+  flips.end('eq');
+  assert.equal(flips.active, true, 'comp is still flipping');
+  flips.end('comp');
+  assert.equal(flips.active, false, 'a counter would still read 1 here and the cable layer would stay invisible');
+  flips.begin('delay');
+  flips.end('delay'); // removed while flipping
+  flips.end('delay'); // ended twice (timer and transitionend)
+  assert.equal(flips.active, false);
 });

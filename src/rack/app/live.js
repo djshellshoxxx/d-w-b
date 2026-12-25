@@ -268,7 +268,8 @@ export function deviceTelemetry(device, input) {
       put(t, 'saveStatus', saveLabel(session.save));
       t.canUndo = session.canUndo === true;
       t.canRedo = session.canRedo === true;
-      put(t, 'attachedMix', session.attachedMix ? text(session.attachedMix, 48) : undefined);
+      // app.js reports a boolean (a mix is attached); a name string is also accepted. The faceplate shows the text and locks Loop.
+      put(t, 'attachedMix', session.attachedMix === true ? 'Attached' : session.attachedMix ? text(session.attachedMix, 48) : undefined);
       if (stats) t.engine = engine;
       break;
     }

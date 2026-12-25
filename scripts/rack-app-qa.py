@@ -17,6 +17,11 @@ Serves the repository with scripts/serve.mjs and drives /bridge/ with the real d
   studio      the Studio dialog opens, shows real session/engine data, renames the project, closes and returns focus
   closeups    every unit with a tool opens its close-up (iframe ?embed=1&session=...) and closes; pop-out opens the named window
   unload      beforeunload guard fires with unsaved project work and stays quiet when nothing is unsaved
+  plugins     the real plug-in path: Load key (ctx.action payload) -> PluginController -> setPlugin -> runtime adapter ->
+              services.loadPlugin -> status ready; flush/export/periodic/pagehide store the plug-in's CURRENT state
+              without an undo step; a reload restores the plug-in and its parameter
+  routing     patchbay between two devices carries real audio (device -> patchbay -> device) and its front lamps follow
+              every cable change; the compressor's gain-reduction ladder is fed live and its sidechain jack really keys
   axe         axe-core scan of the page chrome (bar, tray, dialog) when axe.min.js is found
 
 Usage: python3 scripts/rack-app-qa.py [--shots DIR] [--axe PATH] [--only name,name] [--viewports 320x568,...]
@@ -550,6 +555,171 @@ def scenario_unload(browser, base, report):
     context.close()
 
 
+def read_state(page, device='wclap'):
+    return api(page, "r.state.devices.find(d => d.id === '%s').plugin?.state ?? null" % device)
+
+
+def converge(page, expression, ms=6000):
+    """Poll an in-page boolean expression (true = done). Plug-in parameters reach the processor on its next audio block, so a
+    flush right after a change may legitimately still see the previous value; the next pass catches up."""
+    end = time.time() + ms / 1000
+    while time.time() < end:
+        if api(page, expression):
+            return True
+        page.wait_for_timeout(150)
+    return False
+
+
+def scenario_plugins(browser, base, report):
+    context = browser.new_context(viewport={'width': 1440, 'height': 900}, accept_downloads=True)
+    session = f'plug{RUN}'
+    page, watch = open_rack(context, base, session)
+    wait(page, 'r.owner === true')
+    wait(page, 'r.writable === true')
+    host = unit(page, 'wclap')
+    wait(page, "document.querySelector('.dwb-unit[data-device=\"wclap\"] select.c2-select') !== null", 10000)
+    # The front attached through ctx.action('plugin-attach', {view}) and the catalogue arrived (payload actions are routed).
+    options = lambda: host.locator('select.c2-select option').count()
+    end = time.time() + 8
+    while options() < 2 and time.time() < end:
+        page.wait_for_timeout(100)
+    report.check('plugins', 'the host front attached to the controller and received the bundled catalogue (payload action routing)', options() >= 2, f'{options()} options')
+    report.check('plugins', 'before the first gesture there is no runtime and the stored plug-in slot is empty', api(page, "r.audio.phase") == 'none' and read_state(page) is None)
+    poke(page)
+    wait(page, "r.audio.phase === 'ready'", 10000)
+    host.locator('select.c2-select').select_option('app.daewaeb.gain')
+    host.locator('button.c2-key', has_text='Load').first.click()
+    wait(page, "r.live.status.wclap && r.live.status.wclap.state === 'ready'", 20000)
+    status = api(page, 'r.live.status.wclap')
+    report.check('plugins', 'the Load key reaches the controller with its payload and the plug-in runs (setRuntime + services.loadPlugin)',
+                 status['state'] == 'ready' and status['name'] and status['audio'] == 'running', json.dumps({k: status[k] for k in ('state', 'name', 'audio', 'reason')}))
+    report.check('plugins', 'the rack state holds the descriptor and the runtime built a plug-in adapter',
+                 api(page, "r.state.devices.find(d => d.id === 'wclap').plugin?.pluginId") == 'app.daewaeb.gain' and api(page, "r.audio.report.adapters.wclap") == 'plugin')
+    report.check('plugins', 'the front shows the loaded plug-in as running (not "loading", not empty)', host.locator('.c2-host').get_attribute('data-mode') == 'running', host.locator('.c2-host').get_attribute('data-mode'))
+    rack_depth = api(page, 'r.undoDepth.rack')
+
+    # ---- flush stores the plug-in's current state; the store is silent (no undo step)
+    api(page, 'r.flush()')
+    first = read_state(page)
+    report.check('plugins', 'flush() stores the plug-in state in the rack before saving', bool(first), str(first))
+    report.check('plugins', 'storing plug-in state adds no undo step', api(page, 'r.undoDepth.rack') == rack_depth, f'{api(page, "r.undoDepth.rack")} vs {rack_depth}')
+    api(page, "r.actions.run('wclap', 'plugin-param', {id: '0', value: -12})")
+    ok = False
+    end = time.time() + 6
+    while time.time() < end and not ok:
+        api(page, 'r.flush()')
+        ok = read_state(page) != first
+        if not ok:
+            page.wait_for_timeout(200)
+    report.check('plugins', 'after a parameter change flush() stores the plug-in\'s CURRENT state (not the stale cached blob)', ok, f'{first} -> {read_state(page)}')
+    second = read_state(page)
+    report.check('plugins', 'the stored-state writes stayed out of the undo history', api(page, 'r.undoDepth.rack') == rack_depth, str(api(page, 'r.undoDepth')))
+
+    # ---- rack export carries the live state
+    api(page, "r.actions.run('wclap', 'plugin-param', {id: '0', value: 3})")
+    page.wait_for_timeout(400)
+    api(page, "r.openStudio('rack')")
+    page.wait_for_selector('#rack-export', state='visible', timeout=5000)
+    with page.expect_download(timeout=10000) as info:
+        page.click('#rack-export')
+    path = info.value.path()
+    text = Path(path).read_text()
+    exported = re.search(r'"id"\s*:\s*"wclap".*?"state"\s*:\s*"([A-Za-z0-9+/=]+)"', text, re.S)
+    report.check('plugins', 'Export rack file refreshes the plug-in first: the file holds the stored, current state', bool(exported) and exported.group(1) == read_state(page), (exported.group(1) if exported else text[:120]))
+    report.check('plugins', 'the exported state differs from the one before the parameter change', bool(exported) and exported.group(1) != second)
+    page.keyboard.press('Escape')
+
+    # ---- periodic refresh (no flush, no export): the stored blob follows the plug-in within one interval
+    api(page, "r.actions.run('wclap', 'plugin-param', {id: '0', value: 9})")
+    before_periodic = read_state(page)
+    t0 = time.time()
+    follows = converge(page, "(() => { const s = r.state.devices.find(d => d.id === 'wclap').plugin?.state; return s && s !== %s; })()" % json.dumps(before_periodic), 16000)
+    report.check('plugins', 'a periodic refresh keeps the stored state current without any save action', follows, f'{time.time() - t0:.1f} s')
+
+    # ---- abrupt close: pagehide stores the cached blob; reload restores the plug-in and its parameter
+    api(page, 'r.flush()')
+    expected_state = read_state(page)
+    page.wait_for_timeout(500)
+    spare = context.new_page()
+    page.close(run_before_unload=True)
+    spare.wait_for_timeout(700)
+    page2, watch2 = open_rack(context, base, session)
+    wait(page2, 'r.owner === true', 15000)
+    wait(page2, 'r.writable === true', 15000)
+    report.check('plugins', 'a reload restores the stored plug-in state from the saved rack', read_state(page2) == expected_state and bool(expected_state), str(read_state(page2)))
+    report.check('plugins', 'a stored plug-in is not claimed to be running before audio exists', api(page2, "r.live.status.wclap.state") != 'ready')
+    poke(page2)
+    wait(page2, "r.live.status.wclap && r.live.status.wclap.state === 'ready'", 20000)
+    value = api(page2, "r.live.status.wclap.params.find(p => p.id === '0')?.value")
+    report.check('plugins', 'after the first gesture the stored plug-in loads and restores its saved parameter (status follows the adapter)', value is not None and abs(value - 9) < 0.01, f'gain {value}')
+    report.check('plugins', 'no console or page errors', not watch.errors and not watch2.errors, '; '.join((watch.errors + watch2.errors)[:3]))
+    context.close()
+
+
+def scenario_routing(browser, base, report):
+    context = browser.new_context(viewport={'width': 1440, 'height': 900})
+    session = f'route{RUN}'
+    page, watch = open_rack(context, base, session)
+    wait(page, 'r.owner === true')
+    wait(page, 'r.writable === true')
+    poke(page)
+    wait(page, "r.audio.phase === 'ready'", 10000)
+    ch1 = "((r.live.telemetry.mixer.channels || []).find(c => c.id === 'ch1') || {}).peak || 0"
+
+    def sample(expression, ms=2200):
+        return page.evaluate("""async ([expr, ms]) => { const r = () => window.__dawRack; const f = new Function('r', 'return ' + expr);
+          let max = 0; const end = performance.now() + ms; while (performance.now() < end) { const v = f(r()); if (Number.isFinite(v) && v > max) max = v; await new Promise(x => setTimeout(x, 40)); } return max; }""", [expression, ms])
+
+    # ---- patchbay: synth -> bay.in-05, bay.out-05 -> mixer.ch1 (the default synth -> ch1 cable is replaced)
+    added = api(page, "r.dispatch({type: 'addDevice', kind: 'patchbay', id: 'bay'})")
+    report.check('routing', 'a patchbay can be added to the rack', added.get('ok') is True, json.dumps(added))
+    page.wait_for_selector('.dwb-unit[data-device="bay"]', timeout=5000)
+    lamps = lambda: api(page, "JSON.stringify([...document.querySelectorAll('.dwb-unit[data-device=\"bay\"] .c2-pt')].map(e => e.dataset.state))")
+    report.check('routing', 'the patchbay front starts with every point normalled', json.loads(lamps()).count('normalled') == 24, lamps())
+    api(page, "r.dispatch({type: 'disconnect', id: 'c16'})")
+    a = api(page, "r.dispatch({type: 'connect', from: {device: 'synth', port: 'out'}, to: {device: 'bay', port: 'in-05'}})")
+    b = api(page, "r.dispatch({type: 'connect', from: {device: 'bay', port: 'out-05'}, to: {device: 'mixer', port: 'ch1'}})")
+    report.check('routing', 'a stereo device output can be patched into a patchbay point and out of it again', a.get('ok') is True and b.get('ok') is True, json.dumps([a, b]))
+    page.wait_for_timeout(400)
+    report.check('routing', 'the runtime resolved every cable (patchbay jacks exist and are stereo)', api(page, 'JSON.stringify(r.audio.report.unresolved)') == '[]' and api(page, 'r.audio.report.errors.length') == 0, api(page, 'JSON.stringify(r.audio.report)')[:300])
+    report.check('routing', 'the patchbay front lamp for point 5 follows the cables (dwbState from the app paint path)', json.loads(lamps())[4] == 'through' and json.loads(lamps()).count('normalled') == 23, lamps())
+    report.check('routing', 'the patchbay front counts the patched jacks', api(page, "document.querySelector('.dwb-unit[data-device=\"bay\"] [aria-label=\"Patched jacks\"]')?.textContent.replace(/\\s/g, '') ?? ''") in ('2', '002'), api(page, "document.querySelector('.dwb-unit[data-device=\"bay\"] [aria-label=\"Patched jacks\"]')?.textContent ?? 'none'"))
+    unit(page, 'bridge').locator('.dwb-btn[data-action="play"]').first.click()
+    wait(page, 'r.stats() && r.stats().playing === true', 10000)
+    page.wait_for_timeout(300)
+    through = sample(ch1)
+    report.check('routing', 'audio flows synth -> patchbay -> mixer channel 1 in the real runtime (analyser peak)', through > 0.002, f'ch1 peak {through:.4f}')
+    api(page, "r.dispatch({type: 'disconnect', id: %s})" % json.dumps(api(page, "r.state.cables.find(c => c.from.device === 'bay').id")))
+    page.wait_for_timeout(500)
+    cut = sample(ch1, 1500)
+    report.check('routing', 'cutting the patchbay output cable silences that mixer channel', cut < 0.0005, f'ch1 peak {cut:.5f} (was {through:.4f})')
+    report.check('routing', 'the patchbay lamp drops to "input only" after the cut', json.loads(lamps())[4] == 'in', lamps())
+
+    # ---- compressor: live gain reduction
+    api(page, "r.dispatch({type: 'setParam', id: 'comp', param: 'threshold', value: -50})")
+    api(page, "r.dispatch({type: 'setParam', id: 'comp', param: 'ratio', value: 8})")
+    page.wait_for_timeout(300)
+    reduction = sample("((r.live.telemetry.comp || {}).gainReduction) || 0", 2500)
+    shown = unit(page, 'comp').locator('.c2-meter__val').first.inner_text()
+    report.check('routing', 'the compressor reports a REAL gain reduction to the front while the mix plays', reduction > 1, f'{reduction:.2f} dB')
+    report.check('routing', 'the GR readout is no longer an em dash', shown.strip() not in ('', '\u2014', '-'), repr(shown))
+    # ---- compressor: sidechain keys it
+    api(page, "r.actions.run('bridge', 'stop')")
+    page.wait_for_timeout(300)
+    result = api(page, "r.dispatch({type: 'connect', from: {device: 'drums', port: 'out'}, to: {device: 'comp', port: 'sidechain'}})")
+    report.check('routing', 'a cable can be patched to the sidechain jack', result.get('ok') is True, json.dumps(result))
+    keyed = converge(page, "r.live.telemetry.comp && r.live.telemetry.comp.sidechain === 'keyed'", 8000)
+    report.check('routing', 'the audio adapter reports the sidechain as keyed (worklet loaded)', keyed, api(page, "JSON.stringify(r.live.telemetry.comp)"))
+    note = unit(page, 'comp').locator('.c2-note', has_text='SC').first.inner_text() if keyed else ''
+    report.check('routing', 'the front says SC KEYED (no UI lie)', 'KEYED' in note.upper(), note)
+    cable = api(page, "r.state.cables.find(c => c.to.device === 'comp' && c.to.port === 'sidechain').id")
+    api(page, "r.dispatch({type: 'disconnect', id: %s})" % json.dumps(cable))
+    opened = converge(page, "r.live.telemetry.comp && r.live.telemetry.comp.sidechain === 'open'", 5000)
+    report.check('routing', 'unpatching the jack returns the compressor to self-keying', opened, api(page, "JSON.stringify(r.live.telemetry.comp)"))
+    report.check('routing', 'no console or page errors', not watch.errors, '; '.join(watch.errors[:3]))
+    context.close()
+
+
 def scenario_axe(browser, base, report, axe_path):
     if not axe_path:
         report.add('axe', 'axe-core scan of the page chrome', 'SKIP', 'axe.min.js not found (set AXE_CORE or --axe)')
@@ -578,7 +748,7 @@ def find_axe(path):
     return ''
 
 
-SCENARIOS = ['boot', 'election', 'transport', 'cable', 'persist', 'undo', 'studio', 'closeups', 'actions', 'unload', 'axe']
+SCENARIOS = ['boot', 'election', 'transport', 'cable', 'persist', 'undo', 'studio', 'closeups', 'actions', 'unload', 'plugins', 'routing', 'axe']
 
 
 def run(only, sizes, shots, axe_path):
@@ -601,6 +771,8 @@ def run(only, sizes, shots, axe_path):
                     'closeups': lambda: scenario_closeups(browser, base, report, shots),
                     'actions': lambda: scenario_actions(browser, base, report),
                     'unload': lambda: scenario_unload(browser, base, report),
+                    'plugins': lambda: scenario_plugins(browser, base, report),
+                    'routing': lambda: scenario_routing(browser, base, report),
                     'axe': lambda: scenario_axe(browser, base, report, axe_path),
                 }
                 for name in SCENARIOS:

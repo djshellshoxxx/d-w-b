@@ -132,7 +132,9 @@ for (const [index, shortcut] of [...shortcuts].entries()) {
   button.setAttribute('aria-keyshortcuts', shortcut.toUpperCase());
   const label = document.createElement('span');
   const binding = document.createElement('kbd');
-  binding.textContent = shortcut.toUpperCase();
+  // Shortcut hint is generated content (tools.css `kbd::before`), so the key's visible text equals its accessible
+  // name (WCAG 2.5.3); aria-keyshortcuts already announces the shortcut.
+  binding.setAttribute('data-key', shortcut.toUpperCase());
   binding.setAttribute('aria-hidden', 'true');
   button.append(label, document.createTextNode(' '), binding);
   button.addEventListener('click', () => audition(index));

@@ -20,6 +20,7 @@ import { TrayModel, StatusTray } from './app/status-tray.js';
 import { StudioDialog } from './app/panels.js';
 import { createActions, toolOfKind, collectActionNames } from './app/actions.js';
 import { RackSyncHost } from './app/rack-sync.js';
+import { createPluginPersistence, PERSIST_INTERVAL_MS } from './app/persist.js';
 import { createOverlayCache, routeCommand, isTransientCommand, freshState } from './app/mappings.js';
 import { buildLive } from './app/live.js';
 import { getKind } from './core/device-kinds.js';
@@ -83,6 +84,7 @@ export async function bootRack(options = {}) {
   let queued = false;
   let timer = 0;
   let sequenceTimer = 0;
+  let persistTimer = 0;
   let reloading = false;
   let popOutKey = false;
   let noticeTimer = 0;
@@ -230,7 +232,8 @@ export async function bootRack(options = {}) {
       }
       if (route.rack) {
         const applied = model.apply(route.rack, meta);
-        if (applied.changed && !applied.transient) lastDomain = 'rack';
+        // Housekeeping (a plugin's stored state) is not something the user did: it must not move the undo domain.
+        if (applied.changed && !applied.transient && meta?.silent !== true) lastDomain = 'rack';
       }
     } catch (error) {
       if (error?.code === 'read-only') post(error.message, 'warning', 'read-only-edit');
@@ -261,6 +264,16 @@ export async function bootRack(options = {}) {
     schedulePaint({ poll: true });
   });
   audio.addEventListener('error', event => post(`Audio could not start: ${event.detail?.message ?? 'unknown error'}`, 'error', 'audio-failed'));
+
+  // Plugin blobs are asynchronous in the plugin and synchronous in the rack state: refresh them before the rack is exported,
+  // flushed, replaced or the page goes hidden (persist), and store the cached ones when waiting is impossible (persistSync).
+  const persistence = createPluginPersistence({
+    getRuntime: () => audio.runtime,
+    getPlugins: () => plugins,
+    getState: () => model.state,
+    dispatch: (command, meta) => dispatch(command, meta),
+    canWrite: () => !destroyed && owner() && rackWritable()
+  });
 
   /** Forward an adapter's parameter change to the project, ignoring echoes of values the project already has. */
   function projectEdit(read, values, base) {
@@ -331,13 +344,19 @@ export async function bootRack(options = {}) {
 
   const rackTools = {
     writable: rackWritable,
-    exportFile: () => { downloadRackFile(model.state); post('Rack file downloaded.', 'info'); },
+    exportFile: async () => {
+      await persistence.persist();
+      downloadRackFile(model.state);
+      post('Rack file downloaded.', 'info');
+    },
     importFile: async file => {
+      await persistence.persist(); // the pre-import backup then holds the current plugin states
       const { migrated } = await model.importFile(file);
       post(migrated ? 'Rack imported and migrated. The previous rack was kept as a backup.' : 'Rack imported. The previous rack was kept as a backup.', 'info');
     },
-    reset: () => {
+    reset: async () => {
       if (!win.confirm('Reset the rack to the default layout? The current rack is kept as a backup and Undo brings it back.')) return;
+      await persistence.persist();
       model.resetToDefault();
       post('Rack reset to the default layout.', 'info');
     },
@@ -438,18 +457,32 @@ export async function bootRack(options = {}) {
 
   const startPolling = () => { win.clearInterval(timer); timer = win.setInterval(() => { paint({ poll: true }); }, POLL_MS); };
   const onVisibility = () => {
-    if (doc.visibilityState === 'hidden') { win.clearInterval(timer); timer = 0; model.flush().catch(() => {}); } else { startPolling(); paint({ poll: true }); }
+    if (doc.visibilityState === 'hidden') {
+      win.clearInterval(timer);
+      timer = 0;
+      // The page may be frozen or closed next: write what is cached now, then refresh the plugins and write again.
+      persistence.persistSync();
+      model.flush().catch(() => {});
+      persistence.persist().then(() => model.flush()).catch(() => {});
+    } else { startPolling(); paint({ poll: true }); }
   };
   doc.addEventListener('visibilitychange', onVisibility);
   if (doc.visibilityState !== 'hidden') startPolling();
+  // A running plugin can change its own state at any time (its editor, automation): keep the stored blobs from going stale,
+  // so a page that is closed abruptly loses at most one interval of plugin edits.
+  persistTimer = win.setInterval(() => { if (doc.visibilityState !== 'hidden') persistence.persist().catch(() => {}); }, PERSIST_INTERVAL_MS);
 
   win.addEventListener('beforeunload', event => {
     if (session.hasUnsavedWork() || model.dirty) { event.preventDefault(); event.returnValue = ''; }
+    // Cannot wait for the plugins here: store the cached blobs (decided after the prompt, so it never causes one).
+    if (persistence.persistSync()) model.flush().catch(() => {});
   });
   win.addEventListener('pagehide', () => {
+    persistence.persistSync(); // before the audio runtime (and with it the plugin adapters) is disposed
     destroyed = true;
     win.clearInterval(timer);
     win.clearInterval(sequenceTimer);
+    win.clearInterval(persistTimer);
     sync?.stop();
     closeup?.destroy();
     audio.dispose();
@@ -490,7 +523,7 @@ export async function bootRack(options = {}) {
     undo: () => undoRedo('undo'),
     redo: () => undoRedo('redo'),
     claim,
-    flush: () => model.flush(),
+    flush: async () => { await persistence.persist(); return model.flush(); },
     openStudio: section => studio.open(section),
     openTool: (deviceId, popOut = false) => { const device = model.state.devices.find(d => d.id === deviceId); if (device) openTool(device, { popOut }); return Boolean(device); },
     closeCloseup: () => closeup?.close()

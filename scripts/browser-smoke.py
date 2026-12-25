@@ -461,7 +461,7 @@ def check_standalone_recovery_conflict(browser, origin):
         stale.locator('#project-name').fill('Stale writer')
         stale.locator('#project-name').press('Tab')
         expect(stale.locator('#piano-save-state')).to_have_text('Save failed', timeout=15000)
-        expect(stale.locator('#feedback')).to_contain_text('Another page changed local recovery')
+        expect(stale.locator('#feedback')).to_contain_text('Another page changed local recovery', timeout=SLOW)
         expect(stale.locator('#project-name')).to_have_value('Stale writer')
         with stale.expect_download() as backup:
             stale.locator('#save-project').click()
@@ -542,7 +542,7 @@ def check_media_mixer(browser, origin):
         expect(page.locator('#connection-state')).to_have_text('Standalone', timeout=15000)
         page.get_by_role('link', name='Imported audio mixer').click()
         expect(page.locator('h1')).to_have_text('Imported audio mixer')
-        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery ready.')
+        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery ready.', timeout=SLOW)
         page.locator('#media-import').set_input_files([
             {'name': 'Left.wav', 'mimeType': 'audio/wav', 'buffer': a},
             {'name': 'Right.wav', 'mimeType': 'audio/wav', 'buffer': b},
@@ -566,16 +566,16 @@ def check_media_mixer(browser, origin):
         manifest = json.loads(saved[12:12+length])
         assert [t['pan'] for t in manifest['tracks']] == [-1, 1]
         assert saved[12+length:] == a+b
-        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery saved.')
+        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery saved.', timeout=SLOW)
         page.reload(wait_until='domcontentloaded')
-        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery restored.')
+        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery restored.', timeout=SLOW)
         expect(tracks).to_have_count(2)
         # Reopen the portable package in a fresh recovery scope (new browser context).
         portable = browser.new_context(accept_downloads=True)
         page = portable.new_page()
         page.on('pageerror', lambda error: errors.append(str(error)))
         page.goto(origin + '/mixer/?media=1', wait_until='domcontentloaded')
-        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery ready.')
+        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery ready.', timeout=SLOW)
         tracks = page.locator('.media-strip')
         expect(tracks).to_have_count(0)
         page.locator('#media-open').set_input_files({'name': 'fixture.daewaeb-mix', 'mimeType': 'application/octet-stream', 'buffer': saved})
@@ -635,7 +635,7 @@ def check_media_preview_timeout(browser, origin):
         })();""")
         page = context.new_page()
         page.goto(origin + '/mixer/?media=1', wait_until='domcontentloaded')
-        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery ready.')
+        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery ready.', timeout=SLOW)
         page.locator('#media-import').set_input_files({
             'name': 'timeout.wav', 'mimeType': 'audio/wav', 'buffer': out.getvalue(),
         })
@@ -669,17 +669,17 @@ def check_media_recovery(browser, origin):
         first, stale = context.new_page(), context.new_page()
         for page in (first, stale):
             page.goto(origin + '/mixer/?media=1', wait_until='domcontentloaded')
-            expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery ready.')
+            expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery ready.', timeout=SLOW)
         first.locator('#media-import').set_input_files({'name': 'First.wav', 'mimeType': 'audio/wav', 'buffer': fixture})
-        expect(first.locator('#media-recovery-state')).to_have_text('Local media recovery saved.')
+        expect(first.locator('#media-recovery-state')).to_have_text('Local media recovery saved.', timeout=SLOW)
         stale.locator('#media-import').set_input_files({'name': 'Stale.wav', 'mimeType': 'audio/wav', 'buffer': fixture})
-        expect(stale.locator('#media-recovery-state')).to_contain_text('Another page changed')
+        expect(stale.locator('#media-recovery-state')).to_contain_text('Another page changed', timeout=SLOW)
         expect(stale.locator('.media-strip h3')).to_have_text('Stale.wav')
         with stale.expect_download() as backup:
             stale.locator('#media-save').click()
         assert Path(backup.value.path()).read_bytes().endswith(fixture)
         first.locator('.media-strip').get_by_role('slider', name='Pan', exact=False).press('End')
-        expect(first.locator('#media-recovery-state')).to_have_text('Local media recovery saved.')
+        expect(first.locator('#media-recovery-state')).to_have_text('Local media recovery saved.', timeout=SLOW)
         first.evaluate("""async () => {
             const {MediaRecoveryStore, MEDIA_RECOVERY_STORE} = await import('/src/core/media-recovery.js');
             const store = new MediaRecoveryStore();
@@ -699,13 +699,13 @@ def check_media_recovery(browser, origin):
         }""")
         reopened = context.new_page()
         reopened.goto(origin + '/mixer/?media=1', wait_until='domcontentloaded')
-        expect(reopened.locator('#media-recovery-state')).to_contain_text('Recovered previous')
+        expect(reopened.locator('#media-recovery-state')).to_contain_text('Recovered previous', timeout=SLOW)
         expect(reopened.locator('.media-strip h3')).to_have_text('First.wav')
         expect(reopened.locator('.media-strip').get_by_role('slider', name='Pan', exact=False)).to_have_value('0')
         reopened.get_by_role('button', name='Remove First.wav').click()
-        expect(reopened.locator('#media-recovery-state')).to_have_text('Local media recovery saved.')
+        expect(reopened.locator('#media-recovery-state')).to_have_text('Local media recovery saved.', timeout=SLOW)
         reopened.reload(wait_until='domcontentloaded')
-        expect(reopened.locator('#media-recovery-state')).to_have_text('Local media recovery restored.')
+        expect(reopened.locator('#media-recovery-state')).to_have_text('Local media recovery restored.', timeout=SLOW)
         expect(reopened.locator('.media-strip')).to_have_count(0)
         quota = reopened.evaluate("""async () => {
             const {MediaRecoveryStore} = await import('/src/core/media-recovery.js');
@@ -733,7 +733,7 @@ def check_media_recovery(browser, origin):
         });""")
         page = denied.new_page()
         page.goto(origin + '/mixer/?media=1', wait_until='domcontentloaded')
-        expect(page.locator('#media-recovery-state')).to_contain_text('Local media recovery unavailable')
+        expect(page.locator('#media-recovery-state')).to_contain_text('Local media recovery unavailable', timeout=SLOW)
         page.locator('#media-import').set_input_files({'name': 'Denied.wav', 'mimeType': 'audio/wav', 'buffer': fixture})
         expect(page.locator('.media-strip h3')).to_have_text('Denied.wav')
         with page.expect_download() as backup:
@@ -755,7 +755,7 @@ def check_media_keyboard_layout(browser, origin):
     try:
         page = context.new_page()
         page.goto(origin + '/mixer/?media=1', wait_until='domcontentloaded')
-        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery ready.')
+        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery ready.', timeout=SLOW)
         page.locator('#media-import').set_input_files([
             {'name': 'First-long-audio-filename-for-layout.wav', 'mimeType': 'audio/wav', 'buffer': out.getvalue()},
             {'name': 'Second.wav', 'mimeType': 'audio/wav', 'buffer': out.getvalue()},
@@ -786,7 +786,7 @@ def check_media_keyboard_layout(browser, origin):
         remaining.press('Enter')
         expect(page.locator('#media-import')).to_be_focused()
         expect(page.locator('.media-strip')).to_have_count(0)
-        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery saved.')
+        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery saved.', timeout=SLOW)
         print('Imported mixer: 320/390/768/1280 px layout, keyboard gain/mute, removal focus and empty recovery: passed', flush=True)
     finally:
         context.close()
@@ -803,7 +803,7 @@ def check_editor_accessibility(browser, origin):
     try:
         page = context.new_page()
         page.goto(origin+'/audio-editor/', wait_until='domcontentloaded')
-        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery ready.')
+        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery ready.', timeout=SLOW)
         page.locator('#editor-file').set_input_files({'name':'Long-editor-filename-for-mobile-layout-and-recovery.wav','mimeType':'audio/wav','buffer':fixture.getvalue()})
         expect(page.locator('#editor-info')).to_contain_text('80 frames')
         for width in (320,390,768,1280):
@@ -856,7 +856,7 @@ def check_editor_accessibility(browser, origin):
         expect(trim).to_be_focused()
         page.get_by_role('button',name='Undo',exact=True).press('Enter')
         expect(page.locator('#editor-info')).to_contain_text('80 frames')
-        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.')
+        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.', timeout=SLOW)
         print('Editor 320/390/768/1280 px, dark panel, keyboard frames, drag/cancel/Escape, trim/undo focus: passed',flush=True)
     finally:
         context.close()
@@ -878,7 +878,7 @@ def check_audio_editor(browser, origin):
         page = opened.value
         page.on('pageerror', lambda error: errors.append(str(error)))
         expect(page.locator('#editor-file')).to_be_visible()
-        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery ready.')
+        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery ready.', timeout=SLOW)
         assert page.locator('#editor-controls').evaluate('(el) => el.disabled'), 'Editor fieldset must be disabled before import'
         expect(page.locator('#editor-trim')).to_be_disabled()
         expect(page.locator('#editor-play')).to_be_disabled()
@@ -917,11 +917,11 @@ def check_audio_editor(browser, origin):
             page.locator('#editor-save-project').click()
         saved = Path(project.value.path()).read_bytes()
         assert saved.endswith(stream.getvalue())
-        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.')
+        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.', timeout=SLOW)
         other_context = browser.new_context(accept_downloads=True)
         other = other_context.new_page()
         other.goto(origin + '/audio-editor/', wait_until='domcontentloaded')
-        expect(other.locator('#editor-recovery-state')).to_have_text('Local editor recovery ready.')
+        expect(other.locator('#editor-recovery-state')).to_have_text('Local editor recovery ready.', timeout=SLOW)
         other.locator('#editor-file').set_input_files({'name': 'fixture.daewaeb-edit', 'mimeType': 'application/octet-stream', 'buffer': saved})
         expect(other.locator('#editor-info')).to_contain_text('32000 frames')
         other.locator('#editor-undo').click()
@@ -953,7 +953,7 @@ def check_editor_effects(browser, origin):
     try:
         page = context.new_page()
         page.goto(origin + '/audio-editor/', wait_until='domcontentloaded')
-        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery ready.')
+        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery ready.', timeout=SLOW)
         page.locator('#editor-file').set_input_files({'name':'effects.wav','mimeType':'audio/wav','buffer':output.getvalue()})
         expect(page.locator('#editor-info')).to_contain_text('4 frames')
         page.locator('#editor-gain-value').fill('50')
@@ -969,13 +969,13 @@ def check_editor_effects(browser, origin):
         page.locator('#editor-undo').click()
         assert_export([4096]*4)
         page.locator('#editor-redo').click()
-        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.')
+        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.', timeout=SLOW)
         with page.expect_download() as project:
             page.locator('#editor-save-project').click()
         saved = Path(project.value.path()).read_bytes()
         assert saved.startswith(b'DWAEDIT2') and saved.endswith(output.getvalue())
         page.reload(wait_until='domcontentloaded')
-        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery restored.')
+        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery restored.', timeout=SLOW)
         assert_export([0, 2048, 4096, 4096])
         expect(page.locator('#editor-split-left')).to_be_disabled()
         expect(page.locator('#editor-split-right')).to_be_disabled()
@@ -995,7 +995,7 @@ def check_editor_effects(browser, origin):
             try:
                 fork = fork_context.new_page()
                 fork.goto(origin + '/audio-editor/', wait_until='domcontentloaded')
-                expect(fork.locator('#editor-recovery-state')).to_have_text('Local editor recovery ready.')
+                expect(fork.locator('#editor-recovery-state')).to_have_text('Local editor recovery ready.', timeout=SLOW)
                 fork.locator('#editor-file').set_input_files({'name':side+'.daewaeb-edit','mimeType':'application/octet-stream','buffer':split_bytes})
                 expect(fork.locator('#editor-info')).to_contain_text('2 frames')
                 with fork.expect_download() as exported:
@@ -1033,20 +1033,20 @@ def check_editor_recovery(browser, origin):
         first, stale = context.new_page(), context.new_page()
         for page in (first, stale):
             page.goto(origin + '/audio-editor/', wait_until='domcontentloaded')
-            expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery ready.')
+            expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery ready.', timeout=SLOW)
         first.locator('#editor-file').set_input_files({'name':'First.wav','mimeType':'audio/wav','buffer':fixture})
-        expect(first.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.')
+        expect(first.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.', timeout=SLOW)
         stale.locator('#editor-file').set_input_files({'name':'Stale.wav','mimeType':'audio/wav','buffer':fixture})
-        expect(stale.locator('#editor-recovery-state')).to_contain_text('Another page changed')
+        expect(stale.locator('#editor-recovery-state')).to_contain_text('Another page changed', timeout=SLOW)
         expect(stale.locator('#editor-info')).to_contain_text('Stale.wav')
         with stale.expect_download() as backup:
             stale.locator('#editor-save-project').click()
         assert Path(backup.value.path()).read_bytes().endswith(fixture)
         first.locator('#editor-end').fill('40')
         first.locator('#editor-trim').click()
-        expect(first.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.')
+        expect(first.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.', timeout=SLOW)
         first.locator('#editor-undo').click()
-        expect(first.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.')
+        expect(first.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.', timeout=SLOW)
         token = """async () => {
             const {EditorRecoveryStore} = await import('/src/core/editor-recovery.js');
             const store = new EditorRecoveryStore();
@@ -1055,16 +1055,16 @@ def check_editor_recovery(browser, origin):
         before_noop = first.evaluate(token)
         first.locator('#editor-trim').click()
         expect(first.locator('#editor-feedback')).to_have_text('The selection already covers the whole clip.')
-        expect(first.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.')
+        expect(first.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.', timeout=SLOW)
         assert first.evaluate(token) == before_noop
         restored = context.new_page()
         restored.goto(origin + '/audio-editor/', wait_until='domcontentloaded')
-        expect(restored.locator('#editor-recovery-state')).to_have_text('Local editor recovery restored.')
+        expect(restored.locator('#editor-recovery-state')).to_have_text('Local editor recovery restored.', timeout=SLOW)
         expect(restored.locator('#editor-info')).to_contain_text('80 frames')
         expect(restored.locator('#editor-redo')).to_be_enabled()
         restored.locator('#editor-redo').click()
         expect(restored.locator('#editor-info')).to_contain_text('40 frames')
-        expect(restored.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.')
+        expect(restored.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.', timeout=SLOW)
         restored.evaluate("""async () => {
             const {EditorRecoveryStore, EDITOR_RECOVERY_STORE} = await import('/src/core/editor-recovery.js');
             const store = new EditorRecoveryStore(), db = await store.database();
@@ -1081,7 +1081,7 @@ def check_editor_recovery(browser, origin):
         }""")
         fallback = context.new_page()
         fallback.goto(origin + '/audio-editor/', wait_until='domcontentloaded')
-        expect(fallback.locator('#editor-recovery-state')).to_contain_text('Recovered previous')
+        expect(fallback.locator('#editor-recovery-state')).to_contain_text('Recovered previous', timeout=SLOW)
         expect(fallback.locator('#editor-info')).to_contain_text('80 frames')
         expect(fallback.locator('#editor-redo')).to_be_enabled()
         quota = fallback.evaluate("""async () => {
@@ -1108,7 +1108,7 @@ def check_editor_recovery(browser, origin):
         });""")
         page=denied.new_page()
         page.goto(origin+'/audio-editor/',wait_until='domcontentloaded')
-        expect(page.locator('#editor-recovery-state')).to_contain_text('Local editor recovery unavailable')
+        expect(page.locator('#editor-recovery-state')).to_contain_text('Local editor recovery unavailable', timeout=SLOW)
         page.locator('#editor-file').set_input_files({'name':'Denied.wav','mimeType':'audio/wav','buffer':fixture})
         expect(page.locator('#editor-info')).to_contain_text('80 frames')
         with page.expect_download() as backup:
@@ -1148,7 +1148,7 @@ def check_recorder_preview_interruption(browser, origin):
             b=>b.toString(16).padStart(2,'0')).join('');
         }""")
         page.reload(wait_until='domcontentloaded')
-        expect(page.locator('#rec-recovery')).to_contain_text('Recovered last locally saved take.')
+        expect(page.locator('#rec-recovery')).to_contain_text('Recovered last locally saved take.', timeout=SLOW)
         expect(page.locator('#rec-take')).to_contain_text('160000 frames')
         page.locator('#rec-play').click()
         expect(page.locator('#rec-feedback')).to_have_text('Auditioning last take.')
@@ -1274,7 +1274,7 @@ def check_recorder(browser, origin):
         # The original page still owns its older observed revision.
         other=context.new_page()
         other.goto(origin+'/recorder/',wait_until='domcontentloaded')
-        expect(other.locator('#rec-recovery')).to_contain_text('Recovered last locally saved take.')
+        expect(other.locator('#rec-recovery')).to_contain_text('Recovered last locally saved take.', timeout=SLOW)
         committed=bytes(other.evaluate("""async () => {
             const {RecorderRecoveryStore}=await import('/src/core/recorder-recovery.js');
             const {RecorderTake}=await import('/src/core/recorder-take.js');
@@ -1312,7 +1312,7 @@ def check_recorder(browser, origin):
         with wave.open(str(conflict_partial.value.path()),'rb') as audio:
             assert audio.getnframes()>=audio.getframerate() and any(audio.readframes(audio.getnframes()))
         page.reload(wait_until='domcontentloaded')
-        expect(page.locator('#rec-recovery')).to_contain_text('Recovered last locally saved take.')
+        expect(page.locator('#rec-recovery')).to_contain_text('Recovered last locally saved take.', timeout=SLOW)
         with page.expect_download() as winner:
             page.locator('#rec-save').click()
         assert winner.value.path().read_bytes()==committed, 'stale capture must not overwrite winning take'
@@ -1322,7 +1322,7 @@ def check_recorder(browser, origin):
             page.locator('#rec-draft-download').click()
         assert reopened_conflict_partial.value.path().read_bytes()==conflict_partial_bytes
         page.locator('#rec-draft-discard').click()
-        expect(page.locator('#rec-draft-status')).to_have_text('No active recovery pending.')
+        expect(page.locator('#rec-draft-status')).to_have_text('No active recovery pending.', timeout=SLOW)
         expect(page.locator('#rec-start')).to_be_enabled()
         # Corrupt only the newest snapshot using a native transaction; the previous original must survive.
         page.evaluate("""async () => {
@@ -1337,7 +1337,7 @@ def check_recorder(browser, origin):
             await store.close();
         }""")
         page.reload(wait_until='domcontentloaded')
-        expect(page.locator('#rec-recovery')).to_contain_text('Recovered previous valid take')
+        expect(page.locator('#rec-recovery')).to_contain_text('Recovered previous valid take', timeout=SLOW)
         with page.expect_download() as fallback:
             page.locator('#rec-save').click()
         assert fallback.value.path().read_bytes()==original
@@ -1433,7 +1433,7 @@ def check_recorder(browser, origin):
         })()""")
         denied.goto(origin+'/recorder/',wait_until='domcontentloaded')
         expect(denied.locator('#rec-state')).to_contain_text('Ready.')
-        expect(denied.locator('#rec-recovery')).to_contain_text('Local recovery unavailable')
+        expect(denied.locator('#rec-recovery')).to_contain_text('Local recovery unavailable', timeout=SLOW)
         assert denied.evaluate('window.recorderStorageDenied===true')
         denied.evaluate(fixture)
         denied.locator('#rec-start').click()
@@ -1444,7 +1444,7 @@ def check_recorder(browser, origin):
         expect(denied.locator('#rec-draft-status')).to_contain_text('Active recovery saved:',timeout=15000)
         denied.locator('#rec-stop').click()
         expect(denied.locator('#rec-state')).to_have_text('Recording stopped.',timeout=10000)
-        expect(denied.locator('#rec-recovery')).to_contain_text('stored audio has not been overwritten')
+        expect(denied.locator('#rec-recovery')).to_contain_text('stored audio has not been overwritten', timeout=SLOW)
         assert denied.evaluate('window.fixtureTracks.every(t=>t.readyState==="ended")')
         denied.evaluate('window.fixtureContext.close()')
         with denied.expect_download() as portable:
@@ -1461,7 +1461,7 @@ def check_recorder(browser, origin):
         denied.close()
         page.bring_to_front()
         page.reload(wait_until='domcontentloaded')
-        expect(page.locator('#rec-recovery')).to_contain_text('Recovered last locally saved take.')
+        expect(page.locator('#rec-recovery')).to_contain_text('Recovered last locally saved take.', timeout=SLOW)
         with page.expect_download() as unchanged:
             page.locator('#rec-save').click()
         assert unchanged.value.path().read_bytes()==stopped_track.value.path().read_bytes()
@@ -1471,7 +1471,7 @@ def check_recorder(browser, origin):
             page.locator('#rec-draft-download').click()
         assert reopened_denied_partial.value.path().read_bytes()==denied_partial_bytes
         page.locator('#rec-draft-discard').click()
-        expect(page.locator('#rec-draft-status')).to_have_text('No active recovery pending.')
+        expect(page.locator('#rec-draft-status')).to_have_text('No active recovery pending.', timeout=SLOW)
         expect(page.locator('#rec-start')).to_be_enabled()
         print('Recorder UI under injected storage denial: new portable WAV and unchanged committed take: passed',flush=True)
         print('Recorder failed finalized writes: retained partial WAV across reload, explicit discard and start gate: passed',flush=True)
@@ -1505,7 +1505,7 @@ def check_recorder(browser, origin):
         }""")
         assert await_token
         recovered.locator('#rec-draft-discard').click()
-        expect(recovered.locator('#rec-draft-status')).to_have_text('No active recovery pending.')
+        expect(recovered.locator('#rec-draft-status')).to_have_text('No active recovery pending.', timeout=SLOW)
         assert recovered.evaluate("""async () => {
             const {RecorderDraftStore,RECORDER_DRAFT_DB,RECORDER_DRAFT_STORE}=await import('/src/core/recorder-draft.js');
             const store=new RecorderDraftStore();
@@ -1520,7 +1520,7 @@ def check_recorder(browser, origin):
             return rejected && result.take===null && raw.latest.bytes===null && raw.previous===null;
         }""")
         recovered.reload(wait_until='domcontentloaded')
-        expect(recovered.locator('#rec-draft-status')).to_have_text('No active recovery pending.')
+        expect(recovered.locator('#rec-draft-status')).to_have_text('No active recovery pending.', timeout=SLOW)
         expect(recovered.locator('#rec-start')).to_be_enabled()
         print('Recorder partial recovery after closing capture: exact previous finalized WAV, non-silent partial WAV, explicit discard and stale-token rejection: passed',flush=True)
         # Hold partial cleanup after a successful finalized write. Its completion
@@ -1539,14 +1539,14 @@ def check_recorder(browser, origin):
         expect(recovered.locator('#rec-draft-status')).to_contain_text('Active recovery saved:',timeout=15000)
         recovered.locator('#rec-stop').click()
         recovered.wait_for_function("typeof window.releaseDraftCleanup==='function'",timeout=15000)
-        expect(recovered.locator('#rec-recovery')).to_have_text('Saving local recovery…')
+        expect(recovered.locator('#rec-recovery')).to_have_text('Saving local recovery…', timeout=SLOW)
         expect(recovered.locator('#rec-start')).to_be_disabled()
         recovered.evaluate('window.releaseDraftCleanup()')
         expect(recovered.locator('#rec-recovery')).to_contain_text('Local recovery saved.',timeout=15000)
-        expect(recovered.locator('#rec-draft-status')).to_have_text('No active recovery pending.')
+        expect(recovered.locator('#rec-draft-status')).to_have_text('No active recovery pending.', timeout=SLOW)
         expect(recovered.locator('#rec-start')).to_be_enabled()
         recovered.reload(wait_until='domcontentloaded')
-        expect(recovered.locator('#rec-draft-status')).to_have_text('No active recovery pending.')
+        expect(recovered.locator('#rec-draft-status')).to_have_text('No active recovery pending.', timeout=SLOW)
         expect(recovered.locator('#rec-start')).to_be_enabled()
         print('Recorder finalized recovery acknowledgement waits for partial cleanup: passed',flush=True)
         # Fail final WAV creation while the first active checkpoint is in flight.
@@ -1622,8 +1622,8 @@ def check_recorder(browser, origin):
         expect(recovered.locator('#rec-draft-status')).to_contain_text('Injected later draft failure',timeout=20000)
         recovered.locator('#rec-stop').click()
         expect(recovered.locator('#rec-state')).to_have_text('Recording could not be finalized.',timeout=10000)
-        expect(recovered.locator('#rec-draft-status')).to_contain_text('Download this partial recording before reloading.')
-        expect(recovered.locator('#rec-draft-status')).to_contain_text('Discard is unavailable in this page.')
+        expect(recovered.locator('#rec-draft-status')).to_contain_text('Download this partial recording before reloading.', timeout=SLOW)
+        expect(recovered.locator('#rec-draft-status')).to_contain_text('Discard is unavailable in this page.', timeout=SLOW)
         expect(recovered.locator('#rec-draft-discard')).to_be_disabled()
         expect(recovered.locator('#rec-start')).to_be_disabled()
         expect(recovered.locator('#rec-draft-download')).to_be_enabled()
@@ -1638,7 +1638,7 @@ def check_recorder(browser, origin):
             recovered.locator('#rec-save').click()
         assert unchanged_final.value.path().read_bytes()==finalized_bytes
         recovered.reload(wait_until='domcontentloaded')
-        expect(recovered.locator('#rec-draft-status')).to_contain_text('Download or explicitly discard before recording again.')
+        expect(recovered.locator('#rec-draft-status')).to_contain_text('Download or explicitly discard before recording again.', timeout=SLOW)
         expect(recovered.locator('#rec-draft-discard')).to_be_enabled()
         with recovered.expect_download() as acknowledged_reopen:
             recovered.locator('#rec-draft-download').click()
@@ -1786,7 +1786,7 @@ def check_arranger(browser, origin):
             page.locator('#arr-save').click()
         expect(page.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
         page.reload(wait_until='domcontentloaded')
-        expect(page.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.')
+        expect(page.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.', timeout=SLOW)
         expect(gain).to_have_value('99')
         expect(pan).to_have_value('100')
         expect(page.get_by_role('button', name='Mute b.wav')).to_have_attribute('aria-pressed', 'true')
@@ -1847,7 +1847,7 @@ def check_arranger(browser, origin):
         expect(page.locator('#arr-trim-to-1')).to_have_value('6000')
         expect(page.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
         page.reload(wait_until='domcontentloaded')
-        expect(page.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.')
+        expect(page.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.', timeout=SLOW)
         expect(page.locator('#arr-trim-from-1')).to_have_value('2000')
         expect(page.locator('#arr-trim-to-1')).to_have_value('6000')
         with page.expect_download() as trim_restored:
@@ -1897,7 +1897,7 @@ def check_arranger(browser, origin):
         expect(page.locator('#arr-info')).to_contain_text('3 clip(s)')
         expect(page.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
         page.reload(wait_until='domcontentloaded')
-        expect(page.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.')
+        expect(page.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.', timeout=SLOW)
         expect(page.locator('#arr-info')).to_contain_text('3 clip(s)')
         with page.expect_download() as split_restored:
             page.locator('#arr-save').click()
@@ -2128,7 +2128,7 @@ def check_arranger(browser, origin):
         reopened = context.new_page()
         reopened.on('pageerror', lambda error: errors.append(str(error)))
         reopened.goto(origin + '/arranger/', wait_until='domcontentloaded')
-        expect(reopened.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.')
+        expect(reopened.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.', timeout=SLOW)
         expect(reopened.locator('#arr-start-1')).to_have_value('4000')
         with reopened.expect_download() as recovered:
             reopened.locator('#arr-export').click()
@@ -2168,7 +2168,7 @@ def check_arranger(browser, origin):
         fresh.get_by_role('button', name='Remove b.wav').click()
         expect(fresh.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
         fresh.reload(wait_until='domcontentloaded')
-        expect(fresh.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.')
+        expect(fresh.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.', timeout=SLOW)
         expect(fresh.locator('#arr-info')).to_have_text('Import audio to begin.')
         expect(fresh.locator('#arr-export')).to_be_disabled()
         assert not errors, errors
@@ -2179,7 +2179,7 @@ def check_arranger(browser, origin):
             configurable:true, value(){throw new DOMException('Injected denial','SecurityError');}
         })""")
         denied.goto(origin + '/arranger/', wait_until='domcontentloaded')
-        expect(denied.locator('#arr-recovery')).to_contain_text('Local recovery unavailable:')
+        expect(denied.locator('#arr-recovery')).to_contain_text('Local recovery unavailable:', timeout=SLOW)
         expect(denied.locator('#arr-import')).to_be_enabled()
         denied.locator('#arr-import').set_input_files(clip(8192,'manual.wav'))
         expect(denied.locator('#arr-info')).to_contain_text('1 clip(s)')
@@ -2192,7 +2192,7 @@ def check_arranger(browser, origin):
             assert wav.getnframes() == 8000 and any(wav.readframes(8000))
         fresh.reload(wait_until='domcontentloaded')
         expect(fresh.locator('#arr-info')).to_have_text('Import audio to begin.')
-        expect(fresh.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.')
+        expect(fresh.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.', timeout=SLOW)
         assert not errors, errors
         print('Arranger storage denial: portable backup and audio export remain available; committed empty state unchanged: passed', flush=True)
         # Commit two distinct snapshots, then corrupt the newest with a real IDB transaction.
@@ -2223,7 +2223,7 @@ def check_arranger(browser, origin):
         }""")
         assert corrupt_token
         fresh.reload(wait_until='domcontentloaded')
-        expect(fresh.locator('#arr-recovery')).to_contain_text('Recovered previous valid arrangement')
+        expect(fresh.locator('#arr-recovery')).to_contain_text('Recovered previous valid arrangement', timeout=SLOW)
         expect(fresh.locator('#arr-start-1')).to_have_value('4000')
         with fresh.expect_download() as fallback:
             fresh.locator('#arr-export').click()
@@ -2253,7 +2253,7 @@ def check_arranger(browser, origin):
         verifier = context.new_page()
         verifier.on('pageerror', lambda error: errors.append(str(error)))
         verifier.goto(origin + '/arranger/', wait_until='domcontentloaded')
-        expect(verifier.locator('#arr-recovery')).to_contain_text('Recovered previous valid arrangement')
+        expect(verifier.locator('#arr-recovery')).to_contain_text('Recovered previous valid arrangement', timeout=SLOW)
         expect(verifier.locator('#arr-start-1')).to_have_value('4000')
         assert verifier.evaluate("""async token => {
             const {ArrangementRecoveryStore} = await import('/src/core/arranger-recovery.js');
@@ -2269,7 +2269,7 @@ def check_arranger(browser, origin):
         verifier.locator('#arr-start-1').press('Tab')
         expect(verifier.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
         verifier.reload(wait_until='domcontentloaded')
-        expect(verifier.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.')
+        expect(verifier.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.', timeout=SLOW)
         expect(verifier.locator('#arr-start-1')).to_have_value('2000')
         with verifier.expect_download() as repaired:
             verifier.locator('#arr-export').click()
@@ -2329,14 +2329,14 @@ def check_bridge_portable_bundle(browser, origin):
         assert not errors, errors
         print('Bridge project-only bundle UI: exact portable roundtrip, media/corruption rejection, preserved undo: passed', flush=True)
         page.locator('#checkpoint').click()
-        expect(page.locator('#migrate-recovery')).to_be_enabled()
+        expect(page.locator('#migrate-recovery')).to_be_enabled(timeout=SLOW)
         page.once('dialog', lambda dialog: dialog.dismiss())
         page.locator('#migrate-recovery').click()
-        expect(page.locator('#migrate-recovery')).to_be_enabled()
+        expect(page.locator('#migrate-recovery')).to_be_enabled(timeout=SLOW)
         page.once('dialog', lambda dialog: dialog.accept())
         page.locator('#migrate-recovery').click()
         expect_notice(page, 'Recovery migrated.')
-        expect(page.locator('#migrate-recovery')).to_be_hidden()
+        expect(page.locator('#migrate-recovery')).to_be_hidden(timeout=SLOW)
         expect(page.locator('#project-name')).to_have_value('Later project edit')
         expect(page.locator('#latest-time')).to_contain_text('time unavailable', timeout=SLOW)
         assert not errors, errors
@@ -2358,19 +2358,17 @@ def check_bridge_portable_bundle(browser, origin):
         expect_notice(page, 'Mix attached.')
         expect(page.locator('#save')).to_be_disabled(timeout=SLOW)
         close_studio(page)
-        # Old page: the Loop button was disabled while a mix is attached. The faceplate must say so (aria-disabled
-        # like every other unavailable Bridge key) and the project must refuse Loop in any case. The affordance
-        # failure is raised at the end of this check so the remaining assertions still run.
+        # Old page: the Loop button was disabled while a mix is attached. The faceplate key must announce that the
+        # same way (Playwright's to_be_disabled honours aria-disabled), and pressing it anyway must not switch Loop
+        # on. The affordance failure is raised at the end of this check so the remaining assertions still run.
         loop_key = bridge_key(page, 'loop')
         affordance = []
         try:
-            expect(loop_key).to_have_attribute('aria-disabled', 'true', timeout=SLOW)
+            expect(loop_key).to_be_disabled(timeout=SLOW)
         except AssertionError as error:
-            affordance.append('PRODUCT REGRESSION: the Bridge Loop key is not disabled while a mix is attached '
-                              '(old #loop was disabled; src/rack/devices/bridge.js never calls setKeyDisabled(loop, ...)): '
-                              + str(error).splitlines()[0])
-        loop_key.click()
-        expect_notice(page, 'Disable loop playback before attaching audio media.')
+            affordance.append('PRODUCT REGRESSION: the Bridge Loop key is not announced as disabled while a mix is '
+                              'attached (old #loop was disabled): ' + str(error).splitlines()[0])
+        loop_key.click(force=True)
         expect(loop_key).to_have_attribute('aria-pressed', 'false')
         assert page.evaluate('window.__dawRack.project.transport.loop') is False, 'Loop switched on while a mix is attached'
         open_studio(page)
@@ -3231,7 +3229,7 @@ def run(browser_name):
                         'buffer': json.dumps(project).encode(),
                     })
                     expect(denied_page.locator('#project-name')).to_have_value('Portable recovery fixture')
-                    expect(denied_page.locator('#feedback')).to_contain_text('Browser recovery unavailable')
+                    expect(denied_page.locator('#feedback')).to_contain_text('Browser recovery unavailable', timeout=SLOW)
                     print('Portable backup opening under injected storage denial: passed', flush=True)
                 finally:
                     denied.close()

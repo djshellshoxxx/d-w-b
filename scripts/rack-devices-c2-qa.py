@@ -481,8 +481,8 @@ def scenario_empty(browser, origin, size, uid, label, report):
 
 
 def scenario_patch_state(p, report, label):
-    """Real cables through the rack history (patchbay jacks are mono, so only outputs can be cabled in the
-    current descriptors), then a synthetic state through the documented `dwbState` hook for the input side."""
+    """Real cables through the rack history (the patchbay jacks are stereo like every other audio jack, so plain cables
+    work in both directions), then a synthetic state through the documented `dwbState` hook for the input side."""
     uid = 'patch'
     p.unit(uid).scroll_into_view_if_needed()
 
@@ -492,8 +492,8 @@ def scenario_patch_state(p, report, label):
     base = lit()
     ok1 = p.page.evaluate("""() => {
       const r = window.__rack;
-      r.dispatch({ type: 'connect', from: { device: 'patch', port: 'out-02' }, to: { device: 'wclap', port: 'in' }, dualMono: true });
-      r.dispatch({ type: 'connect', from: { device: 'patch', port: 'out-05' }, to: { device: 'eq', port: 'in' }, dualMono: true });
+      r.dispatch({ type: 'connect', from: { device: 'patch', port: 'out-02' }, to: { device: 'wclap', port: 'in' } });
+      r.dispatch({ type: 'connect', from: { device: 'patch', port: 'out-05' }, to: { device: 'eq', port: 'in' } });
       return true;
     }""")
     states = lit().split(',')

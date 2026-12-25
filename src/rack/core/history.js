@@ -50,8 +50,9 @@ export class History {
   /**
    * Apply a command. A throwing command leaves state and history untouched.
    * @param {object} command
-   * @param {{label?:string, coalesce?:string}} [options] `coalesce`: consecutive commands with the same
-   *   key merge into one undo step (knob drags).
+   * @param {{label?:string, coalesce?:string, silent?:boolean}} [options] `coalesce`: consecutive commands with the
+   *   same key merge into one undo step (knob drags). `silent`: the change is applied but is not an undo step and
+   *   leaves the redo stack alone (housekeeping the user did not make, e.g. storing a plugin's saved state).
    * @returns {object} the apply result
    */
   apply(command, options = {}) {
@@ -59,7 +60,7 @@ export class History {
     const result = this.#apply(before, command);
     if (result.state === before) return result;
     this.#state = result.state;
-    if (result.transient) return result;
+    if (result.transient || options.silent === true) return result;
     if (this.#depth > 0) { this.#txDirty = true; return result; }
     this.#record(before, result.state, options.label ?? command?.type ?? '', options.coalesce);
     return result;

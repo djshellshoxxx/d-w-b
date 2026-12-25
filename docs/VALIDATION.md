@@ -1,5 +1,50 @@
 # Release qualification
 
+## Rack home page smoke (the rack replaced the Bridge page)
+
+The Bridge page is now the full-viewport rack (`src/rack/app.js`, see `src/rack/app/README.md`). The browser and Pages smoke tests were migrated to it without removing or weakening any check:
+
+| Legacy | Now |
+| --- | --- |
+| `#play #pause #stop #loop #metronome #panic` | The Bridge unit's keys: `.dwb-unit[data-device="bridge"] .dwb-btn[data-action="play|pause|stop|loop|click|panic"]`. The play, pause and stop lamps (`data-on`) report what the engine really does. |
+| `#bpm` | The tempo knob on the Bridge (`role="slider"`, `data-param="tempo"`); one arrow-key step is 2 bpm and lands in the project. |
+| `#undo #redo` | `#rack-undo` and `#rack-redo` in the bar. |
+| `#project-name #save #open #new #claim #attach-mix #detach-mix #render-bundle #export-wav #rescue-* #restore #migrate-recovery #checkpoint #save-bundle #open-bundle #freeze-midi #clear-midi #peer-list #midi-log #owner-label #session-id` and the hidden file inputs | The same ids inside the modal `dialog#studio`. Open it with `#studio-open` or the Bridge Chkpt key and close it before using the rack: a modal dialog keeps the rack inert. |
+| `#notice` | The status tray (`.dwb-tray`): the standing messages are listed in `.dwb-tray__list`. |
+| `#module-<tool>` cards and "Open ... in a new tab" links | The unit's Open key opens a `?embed=1` close-up iframe; a Shift-click opens the standalone tool in its named window. |
+
+Recovery-state and ownership expectations that poll IndexedDB or Web Locks writes now wait up to 15 s instead of Playwright's 5 s default, with the asserted text unchanged. A WebKit run under load failed once on the shorter limit.
+
+New checks: `check_rack_home` boots `/bridge/` and `/studio/` and requires 16 units, no console error, no failed request, the Studio dialog opening and closing (keyboard, Escape, focus return, Chkpt key), the tempo knob reaching the project, Play and Stop driving the engine and its lamps, and a Mixer close-up opening as `?embed=1` and closing with the Close button and with Escape. `scripts/pages-smoke.py` repeats the rack boot under `/d-w-b/` and adds all eight tool close-ups, the plugin registry, every hash-pinned asset URL and two real plugin loads (see [Pages deployment](PAGES_DEPLOYMENT.md)).
+
+### Running the smoke tests on a workstation
+
+```sh
+python -m pip install playwright==1.57.0
+python -m playwright install chromium firefox webkit        # on Linux add: python -m playwright install-deps
+python scripts/browser-smoke.py chromium                    # also: firefox, webkit
+```
+
+If the pinned Chromium build is not installed, `scripts/smoke_launch.py` falls back to any other Chromium under `PLAYWRIGHT_BROWSERS_PATH` (default `/opt/pw-browsers`) with `--no-sandbox`; the scripts print which executable they used. CI always has the pinned build, so its launch is unchanged. Firefox needs a working audio output, so create a virtual sink as the workflow does:
+
+```sh
+pulseaudio --start --exit-idle-time=-1
+pactl load-module module-null-sink sink_name=daewaeb_ci
+pactl set-default-sink daewaeb_ci
+PULSE_SINK=daewaeb_ci python scripts/browser-smoke.py firefox
+```
+
+Without an audio device Firefox keeps its `AudioContext` suspended and the playback checks cannot pass; this is an environment limit, not an application failure.
+
+### Local results (Linux, Playwright 1.57.0, 2026-12-25)
+
+`browser-smoke.py` printed 71 passed checks on Chromium, 70 on Firefox 144 (with a PulseAudio null sink) and 70 on WebKit 26.0 (also once under a CPU load average of about 9 on four cores), with no failures, after the Loop-key telemetry fix below. `pages-smoke.py` checked 12 entry paths, 21 hash-pinned plugin assets (4 `.wasm`), 8 tool close-ups and 2 real plugin loads.
+
+Open items found by the migrated checks, reported rather than relaxed:
+
+- With a mix attached, the Bridge's Loop key is not announced as disabled and its Attach lamp and MIX field stay dark. `src/rack/app.js` passes `attachedMix: Boolean(c.hasAttachedMix)`, but `src/rack/app/live.js` only accepts a string, so the Bridge front never sees the mix. Passing `c.hasAttachedMix ? 'Mix attached' : undefined` fixes it (verified on a copy); `check_bridge_portable_bundle` fails until then.
+- The rack pages (`/`, `/studio/`, `/bridge/`) have no Circuit Drift Labs home link. Every other page has one, and `pages-smoke.py` still requires it on every route.
+
 ## December 2 browser DAW
 
 The combined app incorporated PR #56 and the Circuit Drift Labs styling on `8bb2962`. PR #56 merged at `f923bef` after independent local checks on the same tree as the GitHub merge.

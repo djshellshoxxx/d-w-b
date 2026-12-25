@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PluginController, classifyFailure, bundledDescriptor, descriptorKey, safeId, sha256Of } from '../src/rack/devices/plugin-controller.js';
-import { FakeInstance, fakeView, makeRig, fakeLoader, FAKE_CATALOGUE } from './rack-devices-c2-fakes.js';
+import { FakeInstance, FakeRuntime, fakeView, makeRig, fakeLoader, FAKE_CATALOGUE } from './rack-devices-c2-fakes.js';
 
 const tick = (ms = 0) => new Promise(res => setTimeout(res, ms));
 const plugin = (rig, id = 'wclap') => rig.state().devices.find(d => d.id === id).plugin;
@@ -228,7 +228,7 @@ test('state is stored only when the editor is closed, only when changed, and nev
   assert.equal(stateWrites(rig).length, writes);
   assert.match(rig.controller.getStatus('wclap').notice, /too large/);
   assert.equal(plugin(rig).state, 'AQEB', 'the previous stored state stays');
-  assert.ok(rig.dispatched.filter(d => d.meta?.label === 'Store plugin state').every(d => typeof d.meta.coalesce === 'string'));
+  assert.ok(rig.dispatched.filter(d => d.meta?.label === 'Store plugin state').every(d => typeof d.meta.coalesce === 'string' && d.meta.silent === true));
 });
 
 test('persistAll skips devices whose editor is open and counts changes', async () => {
@@ -520,4 +520,24 @@ test('the number of tracked devices is bounded', () => {
   for (let i = 0; i < 120; i++) if (controller.attach(`d${i}`, fakeView())) accepted++;
   assert.equal(accepted, 64);
   assert.equal(controller.attach('not-a-device', fakeView()), false);
+});
+
+test('a runtime that arrives after the first sync (the page builds audio on the first gesture) picks up the stored plugin', async () => {
+  const rig = rig0({ runtime: false, loaderOptions: { delay: 10 } });
+  rig.history.apply({ type: 'setPlugin', id: 'wclap', plugin: bundledDescriptor(FAKE_CATALOGUE[0]) });
+  rig.controller.sync(rig.state());
+  await tick();
+  assert.equal(rig.controller.getStatus('wclap').state, 'empty', 'no audio engine yet');
+  const runtime = new FakeRuntime({ services: {} });
+  runtime.services.loadPlugin = rig.controller.loadPlugin;
+  runtime.apply(rig.state());
+  rig.controller.setRuntime(runtime);
+  await tick(1);
+  assert.equal(rig.controller.getStatus('wclap').state, 'loading');
+  await tick(60);
+  const st = rig.controller.getStatus('wclap');
+  assert.equal(st.state, 'ready', 'the status follows the adapter instead of staying "loading" forever');
+  assert.equal(st.params.length, 1);
+  assert.equal(runtime.getAdapter('wclap').instance, rig.loader.instances[0]);
+  rig.controller.dispose();
 });
