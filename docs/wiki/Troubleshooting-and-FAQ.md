@@ -20,6 +20,6 @@ Download the portable project and open it on the destination device. Browser rec
 
 ## Can I load third-party plugins or desktop DAW sessions?
 
-The current rack processes audio with the built-in EQ, compressor and delay. WAM 2 and WebCLAP displays are reserved for future host support. Exchange a rendered WAV or a Piano Roll MIDI file with other tools. [Roadmap](https://github.com/djshellshoxxx/d-w-b/blob/main/docs/ROADMAP.md)
+Not desktop sessions: exchange a rendered WAV or a Piano Roll MIDI file with other tools. Plugins: the rack page has two host units, HX-C for WebCLAP and HX-W for WAM 2. They load the plugins bundled with the app (listed in the repository's third-party notices) and, from the host unit's URL field or file chooser, a WebCLAP (`.wasm`, `.wclap`) or WAM 2 plugin you supply. A WAM is JavaScript that runs with full access to the page, so the app asks you to confirm each one; use only code you trust. A plugin you supply is not restored after a reload; choose it again. Desktop `.clap`, VST3 and Audio Unit binaries cannot run in a browser. The standalone Effects page does not host plugins. [Roadmap](https://github.com/djshellshoxxx/d-w-b/blob/main/docs/ROADMAP.md)
 
 [Source repository](https://github.com/djshellshoxxx/d-w-b) · [Report an issue](https://github.com/djshellshoxxx/d-w-b/issues) · [Circuit Drift Labs](https://djshellshoxxx.github.io/circuitdriftlabs/)

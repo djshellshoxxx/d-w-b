@@ -14,8 +14,58 @@ engine.setProject(project);
 let generation = 0;
 const status = message => { $('instrument-status').textContent = message; };
 
+// Hardware-style dials: a pointer-only companion to each number field. The field stays the focusable,
+// labelled control (keyboard, typed entry, screen readers); the dial only mirrors and edits its value.
+function bindKnobs() {
+  if (typeof document.querySelectorAll !== 'function') return [];
+  const coarse = Boolean(globalThis.matchMedia?.('(pointer: coarse)').matches);
+  return [...document.querySelectorAll('.hw-knob')].map(knob => {
+    const input = $(knob.dataset.for);
+    const min = Number(input.min), max = Number(input.max), step = Number(input.step) || 0.001;
+    const decimals = (String(step).split('.')[1] || '').length;
+    const log = knob.dataset.curve === 'log';
+    const clamp = t => Math.min(1, Math.max(0, t));
+    const toT = value => clamp(log ? Math.log(value / min) / Math.log(max / min) : (value - min) / (max - min));
+    const fromT = t => log ? min * (max / min) ** t : min + t * (max - min);
+    const sync = () => knob.style.setProperty('--t', String(Number.isFinite(input.valueAsNumber) ? toT(input.valueAsNumber) : 0));
+    let drag = null;
+    knob.addEventListener('pointerdown', event => {
+      if (event.button > 0 || input.matches(':disabled')) return;
+      event.preventDefault();
+      generation++;
+      knob.setPointerCapture?.(event.pointerId);
+      drag = { y: event.clientY, t: toT(input.valueAsNumber), moved: false };
+    });
+    knob.addEventListener('pointermove', event => {
+      if (!drag) return;
+      drag.t = clamp(drag.t + (drag.y - event.clientY) / (coarse ? 160 : 200) * (event.shiftKey ? 0.1 : 1));
+      drag.y = event.clientY;
+      const value = Math.min(max, Math.max(min, Math.round(fromT(drag.t) / step) * step)).toFixed(decimals);
+      if (Number(value) === input.valueAsNumber) return;
+      drag.moved = true;
+      input.value = value;
+      sync();
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const release = () => {
+      if (!drag) return;
+      const { moved } = drag;
+      drag = null;
+      if (moved) input.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    knob.addEventListener('pointerup', release);
+    knob.addEventListener('pointercancel', release);
+    knob.addEventListener('dblclick', () => { input.focus(); input.select?.(); });
+    input.addEventListener('input', sync);
+    return { sync };
+  });
+}
+const knobs = bindKnobs();
+
 function refresh() {
   for (const field of fields) $('instrument-' + field).value = project.instrument[field];
+  $('instrument-wave-glyph').setAttribute('data-wave', project.instrument.waveform);
+  for (const knob of knobs) knob.sync();
 }
 function adopt(instrument) {
   const validated = validateInstrument(instrument);
@@ -57,20 +107,34 @@ function labelKeys() {
 async function audition(index) {
   const name = noteName(index);
   const token = ++generation;
+  flash(index);
   engine.panic();
   try {
     await engine.preview(12 * (octave + 1) + index, 0.8, 1);
     if (token === generation) status('Audition: ' + name);
   } catch (error) { if (token === generation) status('Audio unavailable: ' + error.message); }
 }
+// Piano layout classes: white keys get a column (key-w1..8), black keys the boundary they straddle (key-b1..6).
+const blackKeys = new Set([1, 3, 6, 8, 10]);
+let whiteCount = 0;
+let litKey = null, litTimer = 0;
+function flash(index) {
+  clearTimeout(litTimer);
+  if (litKey) litKey.className = litKey.className.replace(' is-playing', '');
+  litKey = keys.children[index];
+  litKey.className += ' is-playing';
+  litTimer = setTimeout(() => { litKey.className = litKey.className.replace(' is-playing', ''); litKey = null; }, 420);
+}
 for (const [index, shortcut] of [...shortcuts].entries()) {
   const button = document.createElement('button');
   button.type = 'button';
-  button.className = 'button';
+  button.className = 'button key ' + (blackKeys.has(index) ? 'key-black key-b' + whiteCount : 'key-white key-w' + ++whiteCount);
   button.setAttribute('aria-keyshortcuts', shortcut.toUpperCase());
   const label = document.createElement('span');
   const binding = document.createElement('kbd');
-  binding.textContent = shortcut.toUpperCase();
+  // Shortcut hint is generated content (tools.css `kbd::before`), so the key's visible text equals its accessible
+  // name (WCAG 2.5.3); aria-keyshortcuts already announces the shortcut.
+  binding.setAttribute('data-key', shortcut.toUpperCase());
   binding.setAttribute('aria-hidden', 'true');
   button.append(label, document.createTextNode(' '), binding);
   button.addEventListener('click', () => audition(index));

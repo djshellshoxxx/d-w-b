@@ -30,8 +30,11 @@ The standalone Export workspace renders the composition, Bridge, mix, arrangemen
 | Media core and renderers | Decode supported WAVs, keep original source bytes, and render selections, arrangements, mixes and serial effects. |
 | IndexedDB and portable files | Keep local recovery checkpoints and independent downloadable backups. Source bytes travel inside the media project formats. |
 | Recorder AudioWorklet | Capture mono/stereo input while reporting levels. Stored partial capture checkpoints and finalized takes are handled separately. |
-| Effects rack | Contour EQ, Press compressor and Drift delay process local WAVs in the serial order shown in Connections. Front-panel placement is a separate setting. |
+| The rack page | The home page is a rack of units whose rear-panel cables are real audio, MIDI and session routing. It owns the one AudioContext (created on the first gesture), builds its graph from the cables, and stores the rack in IndexedDB. |
+| Plugin hosts | The HX-C (WebCLAP) and HX-W (WAM 2) units load bundled plugins after verifying their SHA-256, or a plugin you supply. Plugin state is stored in the rack. |
+| Recorder and Export units | The Recorder unit records plain, unaligned takes from its own input and adds them to the project. The Export unit renders the whole rack (cables, mixer, effects, plugin hosts) to a WAV; other export paths render the project alone. |
+| Effects rack | Contour EQ, Press compressor and Drift delay process local WAVs in the serial order shown in Connections. Front-panel placement is a separate setting. The same three effects also exist as rack units. |
 
-Third-party WebCLAP and WAM 2 hosting, native desktop project import, aligned overdubbing, and buses/sends automation are roadmap items. The Effects rack currently provides display slots for the two proposed plugin formats.
+Native desktop project import and aligned overdubbing are roadmap items, and buses, per-channel sends and automation are partly built (see the roadmap). WebCLAP and WAM 2 plugin hosting exists for the named bundled builds listed in the repository's third-party notices; the standalone Effects page still only provides display slots for the two formats.
 
 [Source modules](https://github.com/djshellshoxxx/d-w-b/tree/main/src/core) · [Feature roadmap](https://github.com/djshellshoxxx/d-w-b/blob/main/docs/ROADMAP.md) · [Circuit Drift Labs](https://djshellshoxxx.github.io/circuitdriftlabs/)

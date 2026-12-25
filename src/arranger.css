@@ -1,28 +1,176 @@
-#arr-lanes { display:grid; gap:12px; }
-.arr-lane { min-width:0; padding:12px; border:1px solid #556254; background:#171e1c; }
-.arr-lane h3 { overflow-wrap:anywhere; margin:0 0 8px; }
-.arr-track { height:56px; position:relative; background:#0c100e; border:1px solid #63735e; overflow:hidden; }
-.arr-clip { position:absolute; box-sizing:border-box; height:100%; overflow:hidden; background:#7aa66b; border:1px solid #b2d0a2; }
-.arr-wave { display:block; width:100%; height:100%; overflow:hidden; }
-.arr-wave path { fill:none; vector-effect:non-scaling-stroke; }
-.arr-wave-mid { stroke:#3e5837; stroke-width:1; }
-.arr-wave-peaks { stroke:#162d19; stroke-width:1.4; stroke-linecap:round; }
-#arr-view,#arr-view-start { min-height:44px; max-width:100%; }
-#arr-view-start { width:180px; }
-#arr-view-status { overflow-wrap:anywhere; }
-#arr-feedback { overflow-wrap:anywhere; }
+/* Arranger (AR-01 "Songline"): oxblood panel, amber sequencer-matrix display. MIT licence.
 
-/* Only the draggable clip consumes touch gestures; the surrounding page scrolls. */
-.arr-clip { cursor:grab; touch-action:none; user-select:none; }
-.arr-clip.arr-dragging { cursor:grabbing; outline:2px solid #e6c573; outline-offset:-2px; }
-.arr-wave { pointer-events:none; }
+   Shares the editor family parts from audio-editor.css (.ed-group / .ed-caption / .ed-lcd / .ed-status / .editor-row / .ed-ico);
+   this file only adds the arranger-specific hue tokens, the song matrix (ruler + lanes + clip blocks) and the layout.
+   Loads before tool-theme.css, so rules here use `.tool-shell.ed-song ...` / `.editor-shell .arr-x` (0,2,0+).
 
-/* Prevent long labels and status text from widening the narrow rack. */
-#arr-controls .field { min-width:0; max-width:100%; overflow-wrap:anywhere; }
-#arr-info,#arr-recovery,#arr-position-help { overflow-wrap:anywhere; }
+   MATRIX   #arr-ruler (glass strip, labels painted by arranger.js) over #arr-lanes. Each .arr-lane is a row:
+            header (title, gain, pan, mute, solo) | glass track with clip block | numeric edit row below.
+            #arr-lanes carries --arr-grid (vertical graticule gradient set by arranger.js, one declaration for all lanes).
+   CLIPS    .arr-clip keeps its exact class list (browser-smoke asserts "arr-clip" / "arr-clip arr-dragging"); per-lane colour
+            comes from the lane's position (:nth-child), text/wave ink is the near-black --arr-ink on a bright fill (>= 7:1).
+   TOUCH    the whole clip is the drag target (touch-action: none, pointer capture in arranger.js). Handle grips are drawn on its
+            ends; on coarse pointers a clip is never narrower than 44 px and every lane track is >= 88 px tall. */
 
-/* Leave a small layout-rounding margin above the 44 CSS-pixel hit target. */
-#arr-controls input,#arr-controls select,#arr-controls button { min-height:46px; }
+.tool-shell.ed-song {
+  --ed-hi: #4d2529; --ed-lo: #180b0d;                     /* AR-4: oxblood plate */
+  --ed-legend: #f3e6c8; --ed-title: #ffb000;
+  --ed-glass-bg: #0d0708; --ed-glass-ink: #ffb02e; --ed-glass-dim: #d7a24a;
+  --dwb-tool-accent: #ffb000;
+  --arr-ink: #170a0b; --arr-line: rgba(255, 176, 46, .22); --arr-line-minor: rgba(255, 176, 46, .07);
+  --arr-pad: 10px; --arr-head: 260px;
+}
+.tool-shell.ed-song .panel.arr-deck { background: var(--ed-faceplate); padding: var(--dwb-tool-pad-y) var(--ed-pad) calc(var(--dwb-tool-pad-y) + 4px); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--ed-gap); align-content: stretch; grid-template-rows: minmax(0, 1fr) auto; }
+.tool-shell.ed-song .panel.arr-deck > * { grid-column: 1 / -1; }
+.tool-shell.ed-song .tool-heading h1 { color: var(--ed-title); }
 
-.arr-mix input[type=range] { width:9rem; max-width:100%; }
-.arr-mix button[aria-pressed=true] { color:#102025; background:#8de0df; border-color:#8de0df; }
+/* ------------------------------------------------------------------ deck layout: control strip + matrix */
+.editor-shell .arr-controls { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--ed-gap); align-content: start; align-self: stretch; min-width: 0; margin: 0; padding: 0; border: 0; background: none; box-shadow: none; opacity: 1; }
+.editor-shell .arr-controls > legend { float: none; width: auto; padding: 0; margin: 0 0 6px; color: var(--ed-legend); font: 800 11px/1.2 var(--dwb-tool-font); letter-spacing: .16em; }
+.editor-shell .arr-side { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap: var(--ed-gap); align-content: start; align-items: start; min-width: 0; }
+.editor-shell .arr-main { display: flex; flex-direction: column; gap: var(--ed-gap); min-width: 0; min-height: 0; }
+.editor-shell .arr-hint { align-self: center; color: var(--dwb-tool-ink-dim); font-size: 12px; }
+.editor-shell .arr-side .editor-row > button { min-width: 88px; }
+.editor-shell .arr-view-group #arr-view-start, .editor-shell .arr-view-group #arr-view { width: 100%; }
+.editor-shell .arr-view-group .editor-row > .field { flex: 1 1 100%; }
+@media (min-width: 640px) and (max-width: 1099px) { .editor-shell .arr-view-group .editor-row > .field { flex-basis: 200px; } }
+#arr-info, #arr-view-status, #arr-recovery, #arr-position-help, #arr-feedback { overflow-wrap: anywhere; }
+#arr-controls .field { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+
+/* ------------------------------------------------------------------ matrix display: bezel + ruler + lanes */
+.editor-shell .arr-matrix {
+  flex: 1 1 auto; display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 0; padding: 10px; border: 1px solid #000; border-radius: 8px;
+  background: linear-gradient(145deg, #3d3033, #0a0809 55%, #1e1719);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .22), inset 0 -1px 0 #000, 0 2px 5px rgba(0, 0, 0, .6), 0 1px 0 rgba(255, 255, 255, .1);
+}
+.editor-shell .arr-ruler { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 12px; padding: 0 calc(var(--arr-pad) + 1px); flex: none; }
+.editor-shell .arr-ruler-label { display: none; align-self: center; color: var(--ed-glass-dim); font: 800 10px/1 var(--dwb-tool-font); letter-spacing: .2em; text-transform: uppercase; }
+.editor-shell .arr-ruler-scale {
+  position: relative; height: 30px; min-width: 0; overflow: hidden; border: 1px solid #000; border-radius: 3px; background: linear-gradient(180deg, #060403, var(--dwb-tool-lcd-bg));
+  box-shadow: inset 0 3px 8px rgba(0, 0, 0, .9), 0 1px 0 rgba(255, 255, 255, .14);
+}
+.editor-shell .arr-ruler-scale span { position: absolute; top: 0; bottom: 0; padding-left: 5px; border-left: 1px solid rgba(255, 176, 46, .55); color: var(--dwb-tool-lcd-ink); font: 700 11px/28px var(--dwb-tool-mono); letter-spacing: .02em; white-space: nowrap; }
+#arr-lanes { display: grid; flex: 1 1 auto; grid-auto-rows: minmax(min-content, 1fr); gap: 10px; min-width: 0; counter-reset: arr-lane; }
+#arr-lanes:empty { min-height: clamp(110px, 24dvh, 340px); place-items: center; border: 1px solid #000; border-radius: 3px; background: linear-gradient(180deg, #0b0607, #160c0e); box-shadow: inset 0 3px 8px rgba(0, 0, 0, .9); }
+#arr-lanes:empty::before { content: "NO CLIPS LOADED"; color: var(--ed-glass-dim); font: 700 13px/1.2 var(--dwb-tool-mono); letter-spacing: .18em; }
+
+.arr-lane {
+  display: grid; grid-template-columns: minmax(0, 1fr); grid-template-areas: "title" "track" "mix" "edit"; gap: 8px 12px; min-width: 0; padding: var(--arr-pad);
+  border: 1px solid #000; border-radius: 3px; background: linear-gradient(180deg, rgba(255, 255, 255, .06), rgba(0, 0, 0, .22)), #26161a;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .12), 0 1px 0 rgba(255, 255, 255, .06); counter-increment: arr-lane;
+  --arr-clip: #ffb02e;
+}
+.arr-lane:nth-child(8n + 2) { --arr-clip: #4fd8e8; }
+.arr-lane:nth-child(8n + 3) { --arr-clip: #9be564; }
+.arr-lane:nth-child(8n + 4) { --arr-clip: #f59be8; }
+.arr-lane:nth-child(8n + 5) { --arr-clip: #ff8f6b; }
+.arr-lane:nth-child(8n + 6) { --arr-clip: #9db4ff; }
+.arr-lane:nth-child(8n + 7) { --arr-clip: #f3e46c; }
+.arr-lane:nth-child(8n + 8) { --arr-clip: #5fe3b4; }
+.arr-lane h3 { grid-area: title; display: flex; align-items: center; gap: 10px; margin: 0; min-width: 0; color: var(--ed-legend); font: 800 15px/1.2 var(--dwb-tool-font); letter-spacing: .03em; overflow-wrap: anywhere; }
+.arr-lane h3::before {
+  content: counter(arr-lane, decimal-leading-zero); flex: none; min-width: 34px; padding: 3px 7px; text-align: center; border: 1px solid #000; border-radius: 2px;
+  background: var(--dwb-tool-lcd-bg); box-shadow: inset 0 2px 4px rgba(0, 0, 0, .9); color: var(--dwb-tool-lcd-ink); font: 700 12px/1.2 var(--dwb-tool-mono);
+}
+.arr-lane > .arr-track { grid-area: track; }
+.arr-lane > .arr-mix { grid-area: mix; }
+.arr-lane > .arr-edit { grid-area: edit; }
+.editor-shell .arr-lane .arr-edit { padding-top: 8px; border-top: 1px solid rgba(255, 255, 255, .1); }
+
+/* ---- the glass track with its clip block */
+.arr-track {
+  position: relative; min-width: 0; height: clamp(88px, 12dvh, 168px); overflow: hidden; border: 1px solid #000; border-radius: 3px;
+  background: var(--arr-grid, none), linear-gradient(0deg, transparent calc(50% - .5px), var(--arr-line-minor) calc(50% - .5px) calc(50% + .5px), transparent calc(50% + .5px)), linear-gradient(180deg, #0b0607, #170d0f);
+  box-shadow: inset 0 3px 8px rgba(0, 0, 0, .9), inset 0 0 0 1px rgba(255, 176, 46, .05), 0 1px 0 rgba(255, 255, 255, .14);
+}
+.arr-track::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(160deg, rgba(255, 255, 255, .07), transparent 36%); }
+.arr-clip {
+  position: absolute; top: 4px; height: calc(100% - 8px); box-sizing: border-box; overflow: hidden; border: 1px solid rgba(255, 255, 255, .55); border-radius: 3px;
+  background: var(--arr-clip); background: linear-gradient(180deg, color-mix(in srgb, var(--arr-clip) 78%, #fff), var(--arr-clip) 34%, color-mix(in srgb, var(--arr-clip) 84%, #000));
+  box-shadow: 0 2px 6px rgba(0, 0, 0, .65), inset 0 1px 0 rgba(255, 255, 255, .55);
+  cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; z-index: 1;
+}
+.arr-clip::before {
+  content: attr(data-name); position: absolute; left: 0; right: 0; top: 0; height: 19px; padding: 0 8px 0 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; z-index: 2;
+  background: rgba(0, 0, 0, .2); color: var(--arr-ink); font: 800 11px/19px var(--dwb-tool-font); letter-spacing: .03em;
+}
+.arr-clip::after { /* handle grips on both ends: decoration only, the whole clip is the drag target */
+  content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 2;
+  background:
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, .85) 0 2px, transparent 2px 4px) left 3px center / 8px 18px no-repeat,
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, .85) 0 2px, transparent 2px 4px) right 3px center / 8px 18px no-repeat,
+    linear-gradient(rgba(23, 10, 11, .78), rgba(23, 10, 11, .78)) left 1px center / 12px 26px no-repeat,
+    linear-gradient(rgba(23, 10, 11, .78), rgba(23, 10, 11, .78)) right 1px center / 12px 26px no-repeat;
+}
+.arr-clip.arr-dragging { cursor: grabbing; outline: 2px solid #fff; outline-offset: 1px; filter: brightness(1.1); z-index: 3; }
+.arr-wave { position: absolute; left: 0; top: 19px; display: block; width: 100%; height: calc(100% - 19px); overflow: hidden; pointer-events: none; }
+.arr-wave path { fill: none; vector-effect: non-scaling-stroke; }
+.arr-wave-mid { stroke: rgba(23, 10, 11, .5); stroke-width: 1; }
+.arr-wave-peaks { stroke: var(--arr-ink); stroke-width: 1.5; stroke-linecap: round; }
+
+/* ---- lane header controls: gain / pan on top, mute / solo below */
+.editor-shell .arr-mix { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 10px; align-items: end; margin: 0; }
+.editor-shell .arr-mix > .field { min-width: 0; flex: none; }
+.editor-shell .arr-mix input[type=range] { width: 100%; max-width: 100%; }
+.editor-shell .arr-mix > button { min-width: 0; }
+.editor-shell .arr-edit { margin: 0; }
+.editor-shell .arr-edit > .field { flex: 1 1 128px; }
+.editor-shell .arr-edit > button { flex: 1 1 auto; }
+#arr-controls input, #arr-controls select, #arr-controls button { min-height: 46px; }
+#arr-view, #arr-view-start { max-width: 100%; }
+
+/* ---- transport */
+.editor-shell .arr-transport .editor-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.editor-shell .arr-transport button { min-height: clamp(52px, 5.4dvh, 68px); }
+.editor-shell .arr-transport #arr-play, .editor-shell .arr-transport #arr-save { grid-column: 1 / -1; }
+.editor-shell .arr-transport:has(#arr-stop:not(:disabled)) #arr-play { background: linear-gradient(180deg, #131417, #25272b); color: var(--dwb-tool-lcd-ink); box-shadow: inset 0 2px 5px rgba(0, 0, 0, .8), inset 0 0 0 1px rgba(255, 176, 46, .55); }
+
+/* ------------------------------------------------------------------ responsive */
+@media (min-width: 640px) {
+  .editor-shell .arr-transport .editor-row { grid-template-columns: repeat(12, minmax(0, 1fr)); }
+  .editor-shell .arr-transport #arr-play { grid-column: span 5; }
+  .editor-shell .arr-transport #arr-stop { grid-column: span 3; }
+  .editor-shell .arr-transport #arr-export { grid-column: span 4; }
+  .editor-shell .arr-transport #arr-save { grid-column: 1 / -1; }
+}
+@media (min-width: 640px) and (max-width: 1099px) {
+  .editor-shell .arr-side { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-areas: "files view" "history view" "info view"; }
+  .editor-shell .arr-files { grid-area: files; } .editor-shell .arr-history { grid-area: history; } .editor-shell .arr-side > #arr-info { grid-area: info; } .editor-shell .arr-view-group { grid-area: view; }
+}
+@media (min-width: 700px) {
+  .arr-lane { grid-template-columns: var(--arr-head) minmax(0, 1fr); grid-template-rows: auto 1fr auto; grid-template-areas: "title track" "mix track" "edit edit"; }
+  .arr-lane > .arr-track { height: auto; min-height: 96px; }
+  .editor-shell .arr-ruler { grid-template-columns: var(--arr-head) minmax(0, 1fr); }
+  .editor-shell .arr-ruler-label { display: block; }
+}
+@media (min-width: 1100px) {
+  .editor-shell .arr-controls { grid-template-columns: clamp(290px, 23vw, 400px) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); align-items: stretch; }
+  .editor-shell .arr-side { grid-template-columns: minmax(0, 1fr); }
+  .tool-shell.ed-song { --arr-head: clamp(250px, 21vw, 340px); }
+  .editor-shell .arr-transport .editor-row { grid-template-columns: repeat(12, minmax(0, 1fr)); }
+  .editor-shell .arr-transport #arr-play { grid-column: span 4; }
+  .editor-shell .arr-transport #arr-stop { grid-column: span 2; }
+  .editor-shell .arr-transport #arr-export { grid-column: span 3; }
+  .editor-shell .arr-transport #arr-save { grid-column: span 3; }
+}
+@media (min-width: 1100px) and (min-height: 760px) {
+  .editor-shell .arr-transport { position: sticky; bottom: 8px; z-index: 5; background: linear-gradient(rgba(0, 0, 0, .3), rgba(0, 0, 0, .3)), #2b1519; box-shadow: inset 0 2px 6px rgba(0, 0, 0, .55), 0 -6px 14px rgba(0, 0, 0, .55), 0 1px 0 rgba(255, 255, 255, .08); }
+}
+@media (min-width: 1920px) { .tool-shell.ed-song { --arr-pad: 14px; } .arr-track { height: clamp(110px, 13dvh, 200px); } }
+@media (max-width: 500px) {
+  .arr-lane { --arr-pad: 8px; padding: 8px; }
+  .editor-shell .arr-edit > .field { flex-basis: 105px; }
+  .editor-shell .arr-matrix { padding: 7px; border-radius: 6px; }
+}
+@media (pointer: coarse) {
+  .arr-clip { min-width: 44px; }
+  .arr-track { min-height: 88px; }
+}
+@media (prefers-reduced-motion: reduce) { .arr-clip.arr-dragging { filter: none; } }
+@media (prefers-contrast: more), (forced-colors: active) {
+  .tool-shell.ed-song .panel.arr-deck, .editor-shell .arr-matrix, .arr-lane, .arr-track, .arr-ruler-scale { background: #000; border: 1px solid currentColor; box-shadow: none; }
+  .arr-clip { background: Highlight; border: 2px solid currentColor; }
+  .arr-clip::before { color: HighlightText; background: transparent; }
+}
+
+@media (min-width: 1100px) and (min-height: 760px) { html:has(.ed-song) { scroll-padding-bottom: 120px; } }

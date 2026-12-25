@@ -11,11 +11,13 @@ import queue
 import re
 import subprocess
 import threading
+import time
 import struct
 import wave
 
 from playwright.sync_api import expect, sync_playwright
 
+from smoke_launch import launch_browser, wait_for_rack_ready
 from workstation_checks import check_workstation_files
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,6 +40,186 @@ def serve():
     return child, lines
 
 
+# --- The rack home page (/bridge/ and its alias /studio/) -------------------------------------------------------
+# The Bridge is a unit of the rack. Transport keys live on its faceplate; everything else the old Bridge page
+# offered (project name, files, checkpoints, recovery, mix, export, session, monitor, MIDI log) sits in the one
+# Studio dialog (dialog#studio) under the ids the old page used. The dialog is modal, so the rack is inert while
+# it is open, and its fields are refreshed only while it is open: open it before reading its ids, close it before
+# using the rack.
+BRIDGE_UNIT = '.dwb-unit[data-device="bridge"]'
+RACK_UNIT_COUNT = 16
+# A recovery-state / ownership expectation polls asynchronous IndexedDB and Web Locks writes; WebKit under load
+# needs far more than the 5 s Playwright default (observed failing at 5 s).
+SLOW = 15000
+
+
+def bridge_key(page, action):
+    """A key of the Bridge faceplate: play, pause, stop, loop, click, panic, ..."""
+    return page.locator(f'{BRIDGE_UNIT} .dwb-btn[data-action="{action}"]')
+
+
+def bridge_lamp(page, action):
+    """The lamp next to a transport key (`data-on` is 1 while lit): play = playing, pause, stop."""
+    return page.locator(f'{BRIDGE_UNIT} .dwb-cell:has(> .dwb-btn[data-action="{action}"]) > .dwb-led')
+
+
+def unit_open_key(page, device):
+    """The key that opens a unit's tool: its accessible name starts with "Open" (Open, Open mixer, ...)."""
+    return page.locator(f'.dwb-unit[data-device="{device}"]').get_by_role('button', name=re.compile(r'^Open( |$)'))
+
+
+def open_rack(page, origin, path='/bridge/', session=None, owner=True):
+    """Open the rack home page and wait until the app finished booting (rack loaded, ownership decided)."""
+    page.goto(origin + path + (f'?session={session}' if session else ''), wait_until='domcontentloaded')
+    wait_for_rack_ready(page)
+    if owner:
+        expect(page.locator('#owner-badge')).to_have_text('Session owner', timeout=SLOW)
+
+
+def open_studio(page):
+    """Open the Studio dialog (idempotent) and wait until it is shown."""
+    dialog = page.locator('dialog#studio')
+    if not dialog.evaluate('(element) => element.open'):
+        page.locator('#studio-open').click()
+    expect(dialog).to_be_visible(timeout=SLOW)
+
+
+def close_studio(page):
+    """Close the Studio dialog (idempotent) so the rack can be used again."""
+    dialog = page.locator('dialog#studio')
+    if dialog.evaluate('(element) => element.open'):
+        page.locator('#studio-close').click()
+    expect(dialog).to_be_hidden()
+
+
+def expect_notice(page, text, timeout=SLOW):
+    """The status tray (the old page's #notice) tells the user `text`.
+
+    The tray strip shows only its most severe message, and a standing warning (a read-only viewer) outranks a
+    session notice, so look at the full list of standing messages. The tray itself must be on screen.
+    """
+    expect(page.locator('.dwb-tray')).to_be_visible(timeout=timeout)
+    expect(page.locator('.dwb-tray__list li').filter(has_text=re.compile(re.escape(text))).first).to_be_attached(timeout=timeout)
+
+
+
+def watch_problems(page):
+    """Collect everything that must not happen while a page boots: uncaught errors, console errors, failed or
+    erroring script/style/data requests. Returns the live list."""
+    problems = []
+
+    def on_console(message):
+        if message.type == 'error':
+            problems.append(f'console error: {message.text}')
+
+    def on_failed(request):
+        if request.resource_type not in ('script', 'stylesheet', 'fetch', 'xhr'):
+            return
+        try:
+            if request.frame.is_detached:  # a close-up frame removed while still loading is not a failure
+                return
+        except Exception:  # noqa: BLE001 - the frame is already gone
+            return
+        problems.append(f'request failed: {request.url} ({request.failure})')
+
+    def on_response(response):
+        if response.status >= 400:
+            problems.append(f'HTTP {response.status}: {response.url}')
+
+    page.on('pageerror', lambda error: problems.append(f'uncaught: {error}'))
+    page.on('console', on_console)
+    page.on('requestfailed', on_failed)
+    page.on('response', on_response)
+    return problems
+
+
+def check_rack_home(browser, origin):
+    """The rack is the home page: /bridge/ and its /studio/ alias boot the same 16-unit chassis without errors,
+    the Studio dialog opens and closes, tempo and transport reach the real project and engine, and a close-up
+    opens a tool page as an embedded iframe (?embed=1)."""
+    for path in ('/bridge/', '/studio/'):
+        context = browser.new_context()
+        try:
+            page = context.new_page()
+            problems = watch_problems(page)
+            session = 'rack-home-' + path.strip('/')
+            open_rack(page, origin, path, session=session)
+            expect(page.locator('.dwb-unit')).to_have_count(RACK_UNIT_COUNT, timeout=SLOW)
+            assert page.evaluate('window.__dawRack.state.devices.length') == RACK_UNIT_COUNT
+            assert page.evaluate('window.__dawRack.owner') is True and page.evaluate('window.__dawRack.writable') is True
+
+            # Studio dialog: opens from the bar (keyboard, so focus is deterministic in every engine), shows the
+            # session facts, closes on Escape and gives focus back; the Bridge Chkpt key opens it too.
+            studio = page.locator('dialog#studio')
+            expect(studio).to_be_hidden()
+            studio_open = page.locator('#studio-open')
+            studio_open.focus()
+            studio_open.press('Enter')
+            expect(studio).to_be_visible(timeout=SLOW)
+            assert page.evaluate('window.__dawRack.studioOpen') is True
+            expect(page.locator('#owner-label')).to_have_text('Session owner', timeout=SLOW)
+            expect(page.locator('#session-id')).to_have_text(session)
+            page.keyboard.press('Escape')
+            expect(studio).to_be_hidden()
+            assert page.evaluate('window.__dawRack.studioOpen') is False
+            expect(studio_open).to_be_focused()
+            bridge_key(page, 'checkpoints').click()
+            expect(studio).to_be_visible(timeout=SLOW)
+            expect(page.locator('#latest-time')).to_be_visible()
+            page.locator('#studio-close').click()
+            expect(studio).to_be_hidden()
+
+            # Tempo is a knob on the Bridge; one arrow-key step is 2 bpm and lands in the real project.
+            tempo = page.locator(f'{BRIDGE_UNIT} [role="slider"][data-param="tempo"]')
+            before = page.evaluate('window.__dawRack.project.transport.bpm')
+            tempo.focus()
+            tempo.press('ArrowUp')
+            expect(tempo).to_have_attribute('aria-valuenow', str(before + 2), timeout=SLOW)
+            assert page.evaluate('window.__dawRack.project.transport.bpm') == before + 2
+
+            if path == '/bridge/':
+                # Transport keys drive the real engine; the lamps report what the engine really does.
+                bridge_key(page, 'play').click()
+                expect(bridge_lamp(page, 'play')).to_have_attribute('data-on', '1', timeout=SLOW)
+                assert page.evaluate('window.__dawRack.stats().playing') is True
+                bridge_key(page, 'stop').click()
+                expect(bridge_lamp(page, 'play')).to_have_attribute('data-on', '0', timeout=SLOW)
+                expect(bridge_lamp(page, 'stop')).to_have_attribute('data-on', '1', timeout=SLOW)
+                assert page.evaluate('window.__dawRack.stats().playing') is False
+
+            # Close-up: the Mixer unit opens the tool page inside the rack as an embedded iframe.
+            closeup = page.locator('.dwb-closeup')
+            expect(closeup).to_have_count(0)
+            unit_open_key(page, 'mixer').click()
+            expect(closeup).to_be_visible(timeout=SLOW)
+            frame_element = closeup.locator('iframe')
+            expect(frame_element).to_have_attribute('src', re.compile(r'^/mixer/\?(?=.*\bembed=1\b)(?=.*\bsession=' + session + r'\b)'))
+            opened = page.evaluate('window.__dawRack.closeup')
+            assert opened['open'] is True and 'embed=1' in opened['src'], opened
+            # The loading state clears when the frame's load event (all module scripts included) has fired.
+            expect(closeup.locator('.dwb-closeup__state')).to_be_hidden(timeout=SLOW)
+            embedded = page.frame_locator('.dwb-closeup iframe')
+            expect(embedded.locator('html.dwb-embed')).to_have_count(1, timeout=SLOW)
+            expect(embedded.locator('#mixer-workspace')).to_be_visible(timeout=SLOW)
+            # The embedded tool finished its own startup (local recovery read) when its project name is filled.
+            expect(embedded.locator('#project-name')).not_to_have_value('', timeout=SLOW)
+            closeup.get_by_role('button', name=re.compile(r'^Close')).click()
+            expect(closeup).to_have_count(0)
+            assert page.evaluate('window.__dawRack.closeup') == {'open': False, 'src': None}
+            unit_open_key(page, 'mixer').click()
+            expect(closeup).to_be_visible(timeout=SLOW)
+            expect(closeup.locator('.dwb-closeup__state')).to_be_hidden(timeout=SLOW)
+            expect(page.frame_locator('.dwb-closeup iframe').locator('html.dwb-embed')).to_have_count(1, timeout=SLOW)
+            expect(page.frame_locator('.dwb-closeup iframe').locator('#project-name')).not_to_have_value('', timeout=SLOW)
+            page.keyboard.press('Escape')
+            expect(closeup).to_have_count(0, timeout=SLOW)
+
+            expect(page.locator('#owner-badge')).to_have_text('Session owner')
+            assert not problems, problems
+            print(f'Rack home {path}: {RACK_UNIT_COUNT} units, no console errors, Studio dialog, tempo, transport, embedded close-up: passed', flush=True)
+        finally:
+            context.close()
+
 
 def check_attachment(browser, origin):
     """Native Web Locks, BroadcastChannel and IndexedDB in two actual pages."""
@@ -45,8 +227,11 @@ def check_attachment(browser, origin):
     try:
         bridge = context.new_page()
         mixer = context.new_page()
-        bridge.goto(origin + '/bridge/?session=qualification', wait_until='domcontentloaded')
-        expect(bridge.locator('#owner-label')).to_have_text('Session owner', timeout=15000)
+        open_rack(bridge, origin, session='qualification')
+        open_studio(bridge)
+        expect(bridge.locator('#owner-label')).to_have_text('Session owner', timeout=SLOW)
+        # The dialog fills its fields on the next rack paint when its first render found the name field focused.
+        expect(bridge.locator('#project-name')).not_to_have_value('', timeout=SLOW)
         bridge_name = bridge.locator('#project-name').input_value()
         mixer.goto(origin + '/mixer/?session=qualification', wait_until='domcontentloaded')
         expect(mixer.locator('#connection-state')).to_have_text('Standalone', timeout=15000)
@@ -59,7 +244,7 @@ def check_attachment(browser, origin):
         expect(mixer.locator('#project-name')).to_have_value(bridge_name)
         mixer.locator('#project-name').fill('Connected fixture')
         mixer.locator('#project-name').press('Tab')
-        expect(bridge.locator('#project-name')).to_have_value('Connected fixture')
+        expect(bridge.locator('#project-name')).to_have_value('Connected fixture', timeout=SLOW)
         bridge.close()
         expect(mixer.locator('#connection-state')).to_have_text('Bridge disconnected', timeout=25000)
         expect(mixer.locator('#project-name')).to_have_value('Connected fixture')
@@ -277,7 +462,7 @@ def check_standalone_recovery_conflict(browser, origin):
         stale.locator('#project-name').fill('Stale writer')
         stale.locator('#project-name').press('Tab')
         expect(stale.locator('#piano-save-state')).to_have_text('Save failed', timeout=15000)
-        expect(stale.locator('#feedback')).to_contain_text('Another page changed local recovery')
+        expect(stale.locator('#feedback')).to_contain_text('Another page changed local recovery', timeout=SLOW)
         expect(stale.locator('#project-name')).to_have_value('Stale writer')
         with stale.expect_download() as backup:
             stale.locator('#save-project').click()
@@ -358,7 +543,7 @@ def check_media_mixer(browser, origin):
         expect(page.locator('#connection-state')).to_have_text('Standalone', timeout=15000)
         page.get_by_role('link', name='Imported audio mixer').click()
         expect(page.locator('h1')).to_have_text('Imported audio mixer')
-        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery ready.')
+        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery ready.', timeout=SLOW)
         page.locator('#media-import').set_input_files([
             {'name': 'Left.wav', 'mimeType': 'audio/wav', 'buffer': a},
             {'name': 'Right.wav', 'mimeType': 'audio/wav', 'buffer': b},
@@ -382,16 +567,16 @@ def check_media_mixer(browser, origin):
         manifest = json.loads(saved[12:12+length])
         assert [t['pan'] for t in manifest['tracks']] == [-1, 1]
         assert saved[12+length:] == a+b
-        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery saved.')
+        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery saved.', timeout=SLOW)
         page.reload(wait_until='domcontentloaded')
-        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery restored.')
+        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery restored.', timeout=SLOW)
         expect(tracks).to_have_count(2)
         # Reopen the portable package in a fresh recovery scope (new browser context).
         portable = browser.new_context(accept_downloads=True)
         page = portable.new_page()
         page.on('pageerror', lambda error: errors.append(str(error)))
         page.goto(origin + '/mixer/?media=1', wait_until='domcontentloaded')
-        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery ready.')
+        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery ready.', timeout=SLOW)
         tracks = page.locator('.media-strip')
         expect(tracks).to_have_count(0)
         page.locator('#media-open').set_input_files({'name': 'fixture.daewaeb-mix', 'mimeType': 'application/octet-stream', 'buffer': saved})
@@ -451,7 +636,7 @@ def check_media_preview_timeout(browser, origin):
         })();""")
         page = context.new_page()
         page.goto(origin + '/mixer/?media=1', wait_until='domcontentloaded')
-        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery ready.')
+        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery ready.', timeout=SLOW)
         page.locator('#media-import').set_input_files({
             'name': 'timeout.wav', 'mimeType': 'audio/wav', 'buffer': out.getvalue(),
         })
@@ -485,17 +670,17 @@ def check_media_recovery(browser, origin):
         first, stale = context.new_page(), context.new_page()
         for page in (first, stale):
             page.goto(origin + '/mixer/?media=1', wait_until='domcontentloaded')
-            expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery ready.')
+            expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery ready.', timeout=SLOW)
         first.locator('#media-import').set_input_files({'name': 'First.wav', 'mimeType': 'audio/wav', 'buffer': fixture})
-        expect(first.locator('#media-recovery-state')).to_have_text('Local media recovery saved.')
+        expect(first.locator('#media-recovery-state')).to_have_text('Local media recovery saved.', timeout=SLOW)
         stale.locator('#media-import').set_input_files({'name': 'Stale.wav', 'mimeType': 'audio/wav', 'buffer': fixture})
-        expect(stale.locator('#media-recovery-state')).to_contain_text('Another page changed')
+        expect(stale.locator('#media-recovery-state')).to_contain_text('Another page changed', timeout=SLOW)
         expect(stale.locator('.media-strip h3')).to_have_text('Stale.wav')
         with stale.expect_download() as backup:
             stale.locator('#media-save').click()
         assert Path(backup.value.path()).read_bytes().endswith(fixture)
         first.locator('.media-strip').get_by_role('slider', name='Pan', exact=False).press('End')
-        expect(first.locator('#media-recovery-state')).to_have_text('Local media recovery saved.')
+        expect(first.locator('#media-recovery-state')).to_have_text('Local media recovery saved.', timeout=SLOW)
         first.evaluate("""async () => {
             const {MediaRecoveryStore, MEDIA_RECOVERY_STORE} = await import('/src/core/media-recovery.js');
             const store = new MediaRecoveryStore();
@@ -515,13 +700,13 @@ def check_media_recovery(browser, origin):
         }""")
         reopened = context.new_page()
         reopened.goto(origin + '/mixer/?media=1', wait_until='domcontentloaded')
-        expect(reopened.locator('#media-recovery-state')).to_contain_text('Recovered previous')
+        expect(reopened.locator('#media-recovery-state')).to_contain_text('Recovered previous', timeout=SLOW)
         expect(reopened.locator('.media-strip h3')).to_have_text('First.wav')
         expect(reopened.locator('.media-strip').get_by_role('slider', name='Pan', exact=False)).to_have_value('0')
         reopened.get_by_role('button', name='Remove First.wav').click()
-        expect(reopened.locator('#media-recovery-state')).to_have_text('Local media recovery saved.')
+        expect(reopened.locator('#media-recovery-state')).to_have_text('Local media recovery saved.', timeout=SLOW)
         reopened.reload(wait_until='domcontentloaded')
-        expect(reopened.locator('#media-recovery-state')).to_have_text('Local media recovery restored.')
+        expect(reopened.locator('#media-recovery-state')).to_have_text('Local media recovery restored.', timeout=SLOW)
         expect(reopened.locator('.media-strip')).to_have_count(0)
         quota = reopened.evaluate("""async () => {
             const {MediaRecoveryStore} = await import('/src/core/media-recovery.js');
@@ -549,7 +734,7 @@ def check_media_recovery(browser, origin):
         });""")
         page = denied.new_page()
         page.goto(origin + '/mixer/?media=1', wait_until='domcontentloaded')
-        expect(page.locator('#media-recovery-state')).to_contain_text('Local media recovery unavailable')
+        expect(page.locator('#media-recovery-state')).to_contain_text('Local media recovery unavailable', timeout=SLOW)
         page.locator('#media-import').set_input_files({'name': 'Denied.wav', 'mimeType': 'audio/wav', 'buffer': fixture})
         expect(page.locator('.media-strip h3')).to_have_text('Denied.wav')
         with page.expect_download() as backup:
@@ -571,7 +756,7 @@ def check_media_keyboard_layout(browser, origin):
     try:
         page = context.new_page()
         page.goto(origin + '/mixer/?media=1', wait_until='domcontentloaded')
-        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery ready.')
+        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery ready.', timeout=SLOW)
         page.locator('#media-import').set_input_files([
             {'name': 'First-long-audio-filename-for-layout.wav', 'mimeType': 'audio/wav', 'buffer': out.getvalue()},
             {'name': 'Second.wav', 'mimeType': 'audio/wav', 'buffer': out.getvalue()},
@@ -602,7 +787,7 @@ def check_media_keyboard_layout(browser, origin):
         remaining.press('Enter')
         expect(page.locator('#media-import')).to_be_focused()
         expect(page.locator('.media-strip')).to_have_count(0)
-        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery saved.')
+        expect(page.locator('#media-recovery-state')).to_have_text('Local media recovery saved.', timeout=SLOW)
         print('Imported mixer: 320/390/768/1280 px layout, keyboard gain/mute, removal focus and empty recovery: passed', flush=True)
     finally:
         context.close()
@@ -619,7 +804,7 @@ def check_editor_accessibility(browser, origin):
     try:
         page = context.new_page()
         page.goto(origin+'/audio-editor/', wait_until='domcontentloaded')
-        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery ready.')
+        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery ready.', timeout=SLOW)
         page.locator('#editor-file').set_input_files({'name':'Long-editor-filename-for-mobile-layout-and-recovery.wav','mimeType':'audio/wav','buffer':fixture.getvalue()})
         expect(page.locator('#editor-info')).to_contain_text('80 frames')
         for width in (320,390,768,1280):
@@ -672,7 +857,7 @@ def check_editor_accessibility(browser, origin):
         expect(trim).to_be_focused()
         page.get_by_role('button',name='Undo',exact=True).press('Enter')
         expect(page.locator('#editor-info')).to_contain_text('80 frames')
-        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.')
+        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.', timeout=SLOW)
         print('Editor 320/390/768/1280 px, dark panel, keyboard frames, drag/cancel/Escape, trim/undo focus: passed',flush=True)
     finally:
         context.close()
@@ -687,14 +872,14 @@ def check_audio_editor(browser, origin):
         page = context.new_page()
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))
-        page.goto(origin + '/bridge/', wait_until='domcontentloaded')
-        editor_link = page.get_by_role('link', name='Open Audio editor in a new tab')
+        open_rack(page, origin)
+        # A modifier-click on a unit's Open key pops the standalone tool out into its named session window.
         with page.expect_popup() as opened:
-            editor_link.click()
+            unit_open_key(page, 'editor').click(modifiers=['Shift'])
         page = opened.value
         page.on('pageerror', lambda error: errors.append(str(error)))
         expect(page.locator('#editor-file')).to_be_visible()
-        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery ready.')
+        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery ready.', timeout=SLOW)
         assert page.locator('#editor-controls').evaluate('(el) => el.disabled'), 'Editor fieldset must be disabled before import'
         expect(page.locator('#editor-trim')).to_be_disabled()
         expect(page.locator('#editor-play')).to_be_disabled()
@@ -733,11 +918,11 @@ def check_audio_editor(browser, origin):
             page.locator('#editor-save-project').click()
         saved = Path(project.value.path()).read_bytes()
         assert saved.endswith(stream.getvalue())
-        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.')
+        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.', timeout=SLOW)
         other_context = browser.new_context(accept_downloads=True)
         other = other_context.new_page()
         other.goto(origin + '/audio-editor/', wait_until='domcontentloaded')
-        expect(other.locator('#editor-recovery-state')).to_have_text('Local editor recovery ready.')
+        expect(other.locator('#editor-recovery-state')).to_have_text('Local editor recovery ready.', timeout=SLOW)
         other.locator('#editor-file').set_input_files({'name': 'fixture.daewaeb-edit', 'mimeType': 'application/octet-stream', 'buffer': saved})
         expect(other.locator('#editor-info')).to_contain_text('32000 frames')
         other.locator('#editor-undo').click()
@@ -769,7 +954,7 @@ def check_editor_effects(browser, origin):
     try:
         page = context.new_page()
         page.goto(origin + '/audio-editor/', wait_until='domcontentloaded')
-        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery ready.')
+        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery ready.', timeout=SLOW)
         page.locator('#editor-file').set_input_files({'name':'effects.wav','mimeType':'audio/wav','buffer':output.getvalue()})
         expect(page.locator('#editor-info')).to_contain_text('4 frames')
         page.locator('#editor-gain-value').fill('50')
@@ -785,13 +970,13 @@ def check_editor_effects(browser, origin):
         page.locator('#editor-undo').click()
         assert_export([4096]*4)
         page.locator('#editor-redo').click()
-        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.')
+        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.', timeout=SLOW)
         with page.expect_download() as project:
             page.locator('#editor-save-project').click()
         saved = Path(project.value.path()).read_bytes()
         assert saved.startswith(b'DWAEDIT2') and saved.endswith(output.getvalue())
         page.reload(wait_until='domcontentloaded')
-        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery restored.')
+        expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery restored.', timeout=SLOW)
         assert_export([0, 2048, 4096, 4096])
         expect(page.locator('#editor-split-left')).to_be_disabled()
         expect(page.locator('#editor-split-right')).to_be_disabled()
@@ -811,7 +996,7 @@ def check_editor_effects(browser, origin):
             try:
                 fork = fork_context.new_page()
                 fork.goto(origin + '/audio-editor/', wait_until='domcontentloaded')
-                expect(fork.locator('#editor-recovery-state')).to_have_text('Local editor recovery ready.')
+                expect(fork.locator('#editor-recovery-state')).to_have_text('Local editor recovery ready.', timeout=SLOW)
                 fork.locator('#editor-file').set_input_files({'name':side+'.daewaeb-edit','mimeType':'application/octet-stream','buffer':split_bytes})
                 expect(fork.locator('#editor-info')).to_contain_text('2 frames')
                 with fork.expect_download() as exported:
@@ -849,20 +1034,20 @@ def check_editor_recovery(browser, origin):
         first, stale = context.new_page(), context.new_page()
         for page in (first, stale):
             page.goto(origin + '/audio-editor/', wait_until='domcontentloaded')
-            expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery ready.')
+            expect(page.locator('#editor-recovery-state')).to_have_text('Local editor recovery ready.', timeout=SLOW)
         first.locator('#editor-file').set_input_files({'name':'First.wav','mimeType':'audio/wav','buffer':fixture})
-        expect(first.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.')
+        expect(first.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.', timeout=SLOW)
         stale.locator('#editor-file').set_input_files({'name':'Stale.wav','mimeType':'audio/wav','buffer':fixture})
-        expect(stale.locator('#editor-recovery-state')).to_contain_text('Another page changed')
+        expect(stale.locator('#editor-recovery-state')).to_contain_text('Another page changed', timeout=SLOW)
         expect(stale.locator('#editor-info')).to_contain_text('Stale.wav')
         with stale.expect_download() as backup:
             stale.locator('#editor-save-project').click()
         assert Path(backup.value.path()).read_bytes().endswith(fixture)
         first.locator('#editor-end').fill('40')
         first.locator('#editor-trim').click()
-        expect(first.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.')
+        expect(first.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.', timeout=SLOW)
         first.locator('#editor-undo').click()
-        expect(first.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.')
+        expect(first.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.', timeout=SLOW)
         token = """async () => {
             const {EditorRecoveryStore} = await import('/src/core/editor-recovery.js');
             const store = new EditorRecoveryStore();
@@ -871,16 +1056,16 @@ def check_editor_recovery(browser, origin):
         before_noop = first.evaluate(token)
         first.locator('#editor-trim').click()
         expect(first.locator('#editor-feedback')).to_have_text('The selection already covers the whole clip.')
-        expect(first.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.')
+        expect(first.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.', timeout=SLOW)
         assert first.evaluate(token) == before_noop
         restored = context.new_page()
         restored.goto(origin + '/audio-editor/', wait_until='domcontentloaded')
-        expect(restored.locator('#editor-recovery-state')).to_have_text('Local editor recovery restored.')
+        expect(restored.locator('#editor-recovery-state')).to_have_text('Local editor recovery restored.', timeout=SLOW)
         expect(restored.locator('#editor-info')).to_contain_text('80 frames')
         expect(restored.locator('#editor-redo')).to_be_enabled()
         restored.locator('#editor-redo').click()
         expect(restored.locator('#editor-info')).to_contain_text('40 frames')
-        expect(restored.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.')
+        expect(restored.locator('#editor-recovery-state')).to_have_text('Local editor recovery saved.', timeout=SLOW)
         restored.evaluate("""async () => {
             const {EditorRecoveryStore, EDITOR_RECOVERY_STORE} = await import('/src/core/editor-recovery.js');
             const store = new EditorRecoveryStore(), db = await store.database();
@@ -897,7 +1082,7 @@ def check_editor_recovery(browser, origin):
         }""")
         fallback = context.new_page()
         fallback.goto(origin + '/audio-editor/', wait_until='domcontentloaded')
-        expect(fallback.locator('#editor-recovery-state')).to_contain_text('Recovered previous')
+        expect(fallback.locator('#editor-recovery-state')).to_contain_text('Recovered previous', timeout=SLOW)
         expect(fallback.locator('#editor-info')).to_contain_text('80 frames')
         expect(fallback.locator('#editor-redo')).to_be_enabled()
         quota = fallback.evaluate("""async () => {
@@ -924,7 +1109,7 @@ def check_editor_recovery(browser, origin):
         });""")
         page=denied.new_page()
         page.goto(origin+'/audio-editor/',wait_until='domcontentloaded')
-        expect(page.locator('#editor-recovery-state')).to_contain_text('Local editor recovery unavailable')
+        expect(page.locator('#editor-recovery-state')).to_contain_text('Local editor recovery unavailable', timeout=SLOW)
         page.locator('#editor-file').set_input_files({'name':'Denied.wav','mimeType':'audio/wav','buffer':fixture})
         expect(page.locator('#editor-info')).to_contain_text('80 frames')
         with page.expect_download() as backup:
@@ -964,7 +1149,7 @@ def check_recorder_preview_interruption(browser, origin):
             b=>b.toString(16).padStart(2,'0')).join('');
         }""")
         page.reload(wait_until='domcontentloaded')
-        expect(page.locator('#rec-recovery')).to_contain_text('Recovered last locally saved take.')
+        expect(page.locator('#rec-recovery')).to_contain_text('Recovered last locally saved take.', timeout=SLOW)
         expect(page.locator('#rec-take')).to_contain_text('160000 frames')
         page.locator('#rec-play').click()
         expect(page.locator('#rec-feedback')).to_have_text('Auditioning last take.')
@@ -1090,7 +1275,7 @@ def check_recorder(browser, origin):
         # The original page still owns its older observed revision.
         other=context.new_page()
         other.goto(origin+'/recorder/',wait_until='domcontentloaded')
-        expect(other.locator('#rec-recovery')).to_contain_text('Recovered last locally saved take.')
+        expect(other.locator('#rec-recovery')).to_contain_text('Recovered last locally saved take.', timeout=SLOW)
         committed=bytes(other.evaluate("""async () => {
             const {RecorderRecoveryStore}=await import('/src/core/recorder-recovery.js');
             const {RecorderTake}=await import('/src/core/recorder-take.js');
@@ -1128,7 +1313,7 @@ def check_recorder(browser, origin):
         with wave.open(str(conflict_partial.value.path()),'rb') as audio:
             assert audio.getnframes()>=audio.getframerate() and any(audio.readframes(audio.getnframes()))
         page.reload(wait_until='domcontentloaded')
-        expect(page.locator('#rec-recovery')).to_contain_text('Recovered last locally saved take.')
+        expect(page.locator('#rec-recovery')).to_contain_text('Recovered last locally saved take.', timeout=SLOW)
         with page.expect_download() as winner:
             page.locator('#rec-save').click()
         assert winner.value.path().read_bytes()==committed, 'stale capture must not overwrite winning take'
@@ -1138,7 +1323,7 @@ def check_recorder(browser, origin):
             page.locator('#rec-draft-download').click()
         assert reopened_conflict_partial.value.path().read_bytes()==conflict_partial_bytes
         page.locator('#rec-draft-discard').click()
-        expect(page.locator('#rec-draft-status')).to_have_text('No active recovery pending.')
+        expect(page.locator('#rec-draft-status')).to_have_text('No active recovery pending.', timeout=SLOW)
         expect(page.locator('#rec-start')).to_be_enabled()
         # Corrupt only the newest snapshot using a native transaction; the previous original must survive.
         page.evaluate("""async () => {
@@ -1153,7 +1338,7 @@ def check_recorder(browser, origin):
             await store.close();
         }""")
         page.reload(wait_until='domcontentloaded')
-        expect(page.locator('#rec-recovery')).to_contain_text('Recovered previous valid take')
+        expect(page.locator('#rec-recovery')).to_contain_text('Recovered previous valid take', timeout=SLOW)
         with page.expect_download() as fallback:
             page.locator('#rec-save').click()
         assert fallback.value.path().read_bytes()==original
@@ -1249,7 +1434,7 @@ def check_recorder(browser, origin):
         })()""")
         denied.goto(origin+'/recorder/',wait_until='domcontentloaded')
         expect(denied.locator('#rec-state')).to_contain_text('Ready.')
-        expect(denied.locator('#rec-recovery')).to_contain_text('Local recovery unavailable')
+        expect(denied.locator('#rec-recovery')).to_contain_text('Local recovery unavailable', timeout=SLOW)
         assert denied.evaluate('window.recorderStorageDenied===true')
         denied.evaluate(fixture)
         denied.locator('#rec-start').click()
@@ -1260,7 +1445,7 @@ def check_recorder(browser, origin):
         expect(denied.locator('#rec-draft-status')).to_contain_text('Active recovery saved:',timeout=15000)
         denied.locator('#rec-stop').click()
         expect(denied.locator('#rec-state')).to_have_text('Recording stopped.',timeout=10000)
-        expect(denied.locator('#rec-recovery')).to_contain_text('stored audio has not been overwritten')
+        expect(denied.locator('#rec-recovery')).to_contain_text('stored audio has not been overwritten', timeout=SLOW)
         assert denied.evaluate('window.fixtureTracks.every(t=>t.readyState==="ended")')
         denied.evaluate('window.fixtureContext.close()')
         with denied.expect_download() as portable:
@@ -1277,7 +1462,7 @@ def check_recorder(browser, origin):
         denied.close()
         page.bring_to_front()
         page.reload(wait_until='domcontentloaded')
-        expect(page.locator('#rec-recovery')).to_contain_text('Recovered last locally saved take.')
+        expect(page.locator('#rec-recovery')).to_contain_text('Recovered last locally saved take.', timeout=SLOW)
         with page.expect_download() as unchanged:
             page.locator('#rec-save').click()
         assert unchanged.value.path().read_bytes()==stopped_track.value.path().read_bytes()
@@ -1287,7 +1472,7 @@ def check_recorder(browser, origin):
             page.locator('#rec-draft-download').click()
         assert reopened_denied_partial.value.path().read_bytes()==denied_partial_bytes
         page.locator('#rec-draft-discard').click()
-        expect(page.locator('#rec-draft-status')).to_have_text('No active recovery pending.')
+        expect(page.locator('#rec-draft-status')).to_have_text('No active recovery pending.', timeout=SLOW)
         expect(page.locator('#rec-start')).to_be_enabled()
         print('Recorder UI under injected storage denial: new portable WAV and unchanged committed take: passed',flush=True)
         print('Recorder failed finalized writes: retained partial WAV across reload, explicit discard and start gate: passed',flush=True)
@@ -1321,7 +1506,7 @@ def check_recorder(browser, origin):
         }""")
         assert await_token
         recovered.locator('#rec-draft-discard').click()
-        expect(recovered.locator('#rec-draft-status')).to_have_text('No active recovery pending.')
+        expect(recovered.locator('#rec-draft-status')).to_have_text('No active recovery pending.', timeout=SLOW)
         assert recovered.evaluate("""async () => {
             const {RecorderDraftStore,RECORDER_DRAFT_DB,RECORDER_DRAFT_STORE}=await import('/src/core/recorder-draft.js');
             const store=new RecorderDraftStore();
@@ -1336,7 +1521,7 @@ def check_recorder(browser, origin):
             return rejected && result.take===null && raw.latest.bytes===null && raw.previous===null;
         }""")
         recovered.reload(wait_until='domcontentloaded')
-        expect(recovered.locator('#rec-draft-status')).to_have_text('No active recovery pending.')
+        expect(recovered.locator('#rec-draft-status')).to_have_text('No active recovery pending.', timeout=SLOW)
         expect(recovered.locator('#rec-start')).to_be_enabled()
         print('Recorder partial recovery after closing capture: exact previous finalized WAV, non-silent partial WAV, explicit discard and stale-token rejection: passed',flush=True)
         # Hold partial cleanup after a successful finalized write. Its completion
@@ -1355,14 +1540,14 @@ def check_recorder(browser, origin):
         expect(recovered.locator('#rec-draft-status')).to_contain_text('Active recovery saved:',timeout=15000)
         recovered.locator('#rec-stop').click()
         recovered.wait_for_function("typeof window.releaseDraftCleanup==='function'",timeout=15000)
-        expect(recovered.locator('#rec-recovery')).to_have_text('Saving local recovery…')
+        expect(recovered.locator('#rec-recovery')).to_have_text('Saving local recovery…', timeout=SLOW)
         expect(recovered.locator('#rec-start')).to_be_disabled()
         recovered.evaluate('window.releaseDraftCleanup()')
         expect(recovered.locator('#rec-recovery')).to_contain_text('Local recovery saved.',timeout=15000)
-        expect(recovered.locator('#rec-draft-status')).to_have_text('No active recovery pending.')
+        expect(recovered.locator('#rec-draft-status')).to_have_text('No active recovery pending.', timeout=SLOW)
         expect(recovered.locator('#rec-start')).to_be_enabled()
         recovered.reload(wait_until='domcontentloaded')
-        expect(recovered.locator('#rec-draft-status')).to_have_text('No active recovery pending.')
+        expect(recovered.locator('#rec-draft-status')).to_have_text('No active recovery pending.', timeout=SLOW)
         expect(recovered.locator('#rec-start')).to_be_enabled()
         print('Recorder finalized recovery acknowledgement waits for partial cleanup: passed',flush=True)
         # Fail final WAV creation while the first active checkpoint is in flight.
@@ -1438,8 +1623,8 @@ def check_recorder(browser, origin):
         expect(recovered.locator('#rec-draft-status')).to_contain_text('Injected later draft failure',timeout=20000)
         recovered.locator('#rec-stop').click()
         expect(recovered.locator('#rec-state')).to_have_text('Recording could not be finalized.',timeout=10000)
-        expect(recovered.locator('#rec-draft-status')).to_contain_text('Download this partial recording before reloading.')
-        expect(recovered.locator('#rec-draft-status')).to_contain_text('Discard is unavailable in this page.')
+        expect(recovered.locator('#rec-draft-status')).to_contain_text('Download this partial recording before reloading.', timeout=SLOW)
+        expect(recovered.locator('#rec-draft-status')).to_contain_text('Discard is unavailable in this page.', timeout=SLOW)
         expect(recovered.locator('#rec-draft-discard')).to_be_disabled()
         expect(recovered.locator('#rec-start')).to_be_disabled()
         expect(recovered.locator('#rec-draft-download')).to_be_enabled()
@@ -1454,7 +1639,7 @@ def check_recorder(browser, origin):
             recovered.locator('#rec-save').click()
         assert unchanged_final.value.path().read_bytes()==finalized_bytes
         recovered.reload(wait_until='domcontentloaded')
-        expect(recovered.locator('#rec-draft-status')).to_contain_text('Download or explicitly discard before recording again.')
+        expect(recovered.locator('#rec-draft-status')).to_contain_text('Download or explicitly discard before recording again.', timeout=SLOW)
         expect(recovered.locator('#rec-draft-discard')).to_be_enabled()
         with recovered.expect_download() as acknowledged_reopen:
             recovered.locator('#rec-draft-download').click()
@@ -1602,7 +1787,7 @@ def check_arranger(browser, origin):
             page.locator('#arr-save').click()
         expect(page.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
         page.reload(wait_until='domcontentloaded')
-        expect(page.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.')
+        expect(page.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.', timeout=SLOW)
         expect(gain).to_have_value('99')
         expect(pan).to_have_value('100')
         expect(page.get_by_role('button', name='Mute b.wav')).to_have_attribute('aria-pressed', 'true')
@@ -1663,7 +1848,7 @@ def check_arranger(browser, origin):
         expect(page.locator('#arr-trim-to-1')).to_have_value('6000')
         expect(page.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
         page.reload(wait_until='domcontentloaded')
-        expect(page.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.')
+        expect(page.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.', timeout=SLOW)
         expect(page.locator('#arr-trim-from-1')).to_have_value('2000')
         expect(page.locator('#arr-trim-to-1')).to_have_value('6000')
         with page.expect_download() as trim_restored:
@@ -1713,7 +1898,7 @@ def check_arranger(browser, origin):
         expect(page.locator('#arr-info')).to_contain_text('3 clip(s)')
         expect(page.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
         page.reload(wait_until='domcontentloaded')
-        expect(page.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.')
+        expect(page.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.', timeout=SLOW)
         expect(page.locator('#arr-info')).to_contain_text('3 clip(s)')
         with page.expect_download() as split_restored:
             page.locator('#arr-save').click()
@@ -1944,7 +2129,7 @@ def check_arranger(browser, origin):
         reopened = context.new_page()
         reopened.on('pageerror', lambda error: errors.append(str(error)))
         reopened.goto(origin + '/arranger/', wait_until='domcontentloaded')
-        expect(reopened.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.')
+        expect(reopened.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.', timeout=SLOW)
         expect(reopened.locator('#arr-start-1')).to_have_value('4000')
         with reopened.expect_download() as recovered:
             reopened.locator('#arr-export').click()
@@ -1984,7 +2169,7 @@ def check_arranger(browser, origin):
         fresh.get_by_role('button', name='Remove b.wav').click()
         expect(fresh.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
         fresh.reload(wait_until='domcontentloaded')
-        expect(fresh.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.')
+        expect(fresh.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.', timeout=SLOW)
         expect(fresh.locator('#arr-info')).to_have_text('Import audio to begin.')
         expect(fresh.locator('#arr-export')).to_be_disabled()
         assert not errors, errors
@@ -1995,7 +2180,7 @@ def check_arranger(browser, origin):
             configurable:true, value(){throw new DOMException('Injected denial','SecurityError');}
         })""")
         denied.goto(origin + '/arranger/', wait_until='domcontentloaded')
-        expect(denied.locator('#arr-recovery')).to_contain_text('Local recovery unavailable:')
+        expect(denied.locator('#arr-recovery')).to_contain_text('Local recovery unavailable:', timeout=SLOW)
         expect(denied.locator('#arr-import')).to_be_enabled()
         denied.locator('#arr-import').set_input_files(clip(8192,'manual.wav'))
         expect(denied.locator('#arr-info')).to_contain_text('1 clip(s)')
@@ -2008,7 +2193,7 @@ def check_arranger(browser, origin):
             assert wav.getnframes() == 8000 and any(wav.readframes(8000))
         fresh.reload(wait_until='domcontentloaded')
         expect(fresh.locator('#arr-info')).to_have_text('Import audio to begin.')
-        expect(fresh.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.')
+        expect(fresh.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.', timeout=SLOW)
         assert not errors, errors
         print('Arranger storage denial: portable backup and audio export remain available; committed empty state unchanged: passed', flush=True)
         # Commit two distinct snapshots, then corrupt the newest with a real IDB transaction.
@@ -2039,7 +2224,7 @@ def check_arranger(browser, origin):
         }""")
         assert corrupt_token
         fresh.reload(wait_until='domcontentloaded')
-        expect(fresh.locator('#arr-recovery')).to_contain_text('Recovered previous valid arrangement')
+        expect(fresh.locator('#arr-recovery')).to_contain_text('Recovered previous valid arrangement', timeout=SLOW)
         expect(fresh.locator('#arr-start-1')).to_have_value('4000')
         with fresh.expect_download() as fallback:
             fresh.locator('#arr-export').click()
@@ -2069,7 +2254,7 @@ def check_arranger(browser, origin):
         verifier = context.new_page()
         verifier.on('pageerror', lambda error: errors.append(str(error)))
         verifier.goto(origin + '/arranger/', wait_until='domcontentloaded')
-        expect(verifier.locator('#arr-recovery')).to_contain_text('Recovered previous valid arrangement')
+        expect(verifier.locator('#arr-recovery')).to_contain_text('Recovered previous valid arrangement', timeout=SLOW)
         expect(verifier.locator('#arr-start-1')).to_have_value('4000')
         assert verifier.evaluate("""async token => {
             const {ArrangementRecoveryStore} = await import('/src/core/arranger-recovery.js');
@@ -2085,7 +2270,7 @@ def check_arranger(browser, origin):
         verifier.locator('#arr-start-1').press('Tab')
         expect(verifier.locator('#arr-recovery')).to_contain_text('Local recovery saved.', timeout=15000)
         verifier.reload(wait_until='domcontentloaded')
-        expect(verifier.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.')
+        expect(verifier.locator('#arr-recovery')).to_contain_text('Recovered local arrangement.', timeout=SLOW)
         expect(verifier.locator('#arr-start-1')).to_have_value('2000')
         with verifier.expect_download() as repaired:
             verifier.locator('#arr-export').click()
@@ -2102,8 +2287,9 @@ def check_bridge_portable_bundle(browser, origin):
         errors = []
         page = context.new_page()
         page.on('pageerror', lambda error: errors.append(str(error)))
-        page.goto(origin + '/bridge/?session=portable-bundle', wait_until='domcontentloaded')
-        expect(page.locator('#owner-label')).to_have_text('Session owner', timeout=15000)
+        open_rack(page, origin, session='portable-bundle')
+        open_studio(page)
+        expect(page.locator('#owner-label')).to_have_text('Session owner', timeout=SLOW)
         page.locator('#project-name').fill('Portable bundle fixture')
         page.locator('#project-name').press('Tab')
         with page.expect_download() as saved:
@@ -2116,7 +2302,7 @@ def check_bridge_portable_bundle(browser, origin):
         page.locator('#project-name').press('Tab')
         page.locator('#bundle-file').set_input_files({
             'name':'backup.daewaeb-bridge', 'mimeType':'application/octet-stream', 'buffer':original})
-        expect(page.locator('#notice')).to_contain_text('Project-only bundle loaded.')
+        expect_notice(page, 'Project-only bundle loaded.')
         expect(page.locator('#project-name')).to_have_value('Portable bundle fixture')
         with page.expect_download() as reopened:
             page.locator('#save-bundle').click()
@@ -2131,40 +2317,62 @@ def check_bridge_portable_bundle(browser, origin):
         for invalid, message in [(media, 'contains audio media'), (original[:-1], 'Invalid Bridge bundle')]:
             page.locator('#bundle-file').set_input_files({
                 'name':'unsupported.daewaeb-bridge', 'mimeType':'application/octet-stream', 'buffer':invalid})
-            expect(page.locator('#notice')).to_contain_text(message)
+            expect_notice(page, message)
             expect(page.locator('#project-name')).to_have_value('Portable bundle fixture')
         with page.expect_download() as preserved:
             page.locator('#save-bundle').click()
         assert preserved.value.path().read_bytes() == original
-        page.locator('#undo').click()
-        expect(page.locator('#project-name')).to_have_value('Later project edit')
+        # Undo is the rack bar's one affordance; the modal dialog keeps the rack inert, so close it first.
+        close_studio(page)
+        page.locator('#rack-undo').click()
+        open_studio(page)
+        expect(page.locator('#project-name')).to_have_value('Later project edit', timeout=SLOW)
         assert not errors, errors
         print('Bridge project-only bundle UI: exact portable roundtrip, media/corruption rejection, preserved undo: passed', flush=True)
         page.locator('#checkpoint').click()
-        expect(page.locator('#migrate-recovery')).to_be_enabled()
+        expect(page.locator('#migrate-recovery')).to_be_enabled(timeout=SLOW)
         page.once('dialog', lambda dialog: dialog.dismiss())
         page.locator('#migrate-recovery').click()
-        expect(page.locator('#migrate-recovery')).to_be_enabled()
+        expect(page.locator('#migrate-recovery')).to_be_enabled(timeout=SLOW)
         page.once('dialog', lambda dialog: dialog.accept())
         page.locator('#migrate-recovery').click()
-        expect(page.locator('#notice')).to_contain_text('Recovery migrated.')
-        expect(page.locator('#migrate-recovery')).to_be_hidden()
+        expect_notice(page, 'Recovery migrated.')
+        expect(page.locator('#migrate-recovery')).to_be_hidden(timeout=SLOW)
         expect(page.locator('#project-name')).to_have_value('Later project edit')
-        expect(page.locator('#latest-time')).to_contain_text('time unavailable')
+        expect(page.locator('#latest-time')).to_contain_text('time unavailable', timeout=SLOW)
         assert not errors, errors
         print('Bridge migration UI: cancel, confirm and combined authority indicator: passed', flush=True)
 
-        page.locator('#loop').click()
-        expect(page.locator('#attach-mix')).to_be_enabled()
+        # Loop is a toggle key on the Bridge faceplate (aria-pressed); a mix can only attach with loop off.
+        close_studio(page)
+        expect(bridge_key(page, 'loop')).to_have_attribute('aria-pressed', 'true')
+        bridge_key(page, 'loop').click()
+        expect(bridge_key(page, 'loop')).to_have_attribute('aria-pressed', 'false')
+        open_studio(page)
+        expect(page.locator('#attach-mix')).to_be_enabled(timeout=SLOW)
         mix = bytes(page.evaluate("""async () => {
             const {bridgeMediaFixture} = await import('/tests/bridge-media-fixture.js');
             return Array.from(new Uint8Array(await bridgeMediaFixture()));
         }"""))
         page.locator('#mix-file').set_input_files({
             'name':'Imported.daewaeb-mix', 'mimeType':'application/octet-stream','buffer':mix})
-        expect(page.locator('#notice')).to_contain_text('Mix attached.')
-        expect(page.locator('#save')).to_be_disabled()
-        expect(page.locator('#loop')).to_be_disabled()
+        expect_notice(page, 'Mix attached.')
+        expect(page.locator('#save')).to_be_disabled(timeout=SLOW)
+        close_studio(page)
+        # Old page: the Loop button was disabled while a mix is attached. The faceplate key must announce that the
+        # same way (Playwright's to_be_disabled honours aria-disabled), and pressing it anyway must not switch Loop
+        # on. The affordance failure is raised at the end of this check so the remaining assertions still run.
+        loop_key = bridge_key(page, 'loop')
+        affordance = []
+        try:
+            expect(loop_key).to_be_disabled(timeout=SLOW)
+        except AssertionError as error:
+            affordance.append('PRODUCT REGRESSION: the Bridge Loop key is not announced as disabled while a mix is '
+                              'attached (old #loop was disabled): ' + str(error).splitlines()[0])
+        loop_key.click(force=True)
+        expect(loop_key).to_have_attribute('aria-pressed', 'false')
+        assert page.evaluate('window.__dawRack.project.transport.loop') is False, 'Loop switched on while a mix is attached'
+        open_studio(page)
         peer = context.new_page()
         peer.goto(origin + '/mixer/?session=portable-bundle', wait_until='domcontentloaded')
         expect(peer.locator('#connection-state')).to_have_text('Standalone')
@@ -2201,23 +2409,25 @@ def check_bridge_portable_bundle(browser, origin):
                 return result;
             };
         }""")
-        page.locator('#play').click()
+        # Transport lives on the Bridge faceplate; the modal Studio dialog would keep the rack inert.
+        close_studio(page)
+        bridge_key(page, 'play').click()
         try:
-            expect(page.locator('#play')).to_have_attribute('aria-pressed','true')
+            expect(bridge_lamp(page, 'play')).to_have_attribute('data-on', '1', timeout=SLOW)
         except AssertionError:
             diagnostics = page.evaluate("""() => ({
                 visibility:document.visibilityState, focused:document.hasFocus(),
-                fields:Object.fromEntries(['notice','owner-label','transport-state','engine-state',
-                    'sample-rate','active-voices','scheduled-events','late-ticks'].map(id =>
-                        [id,document.getElementById(id)?.textContent])),
-                play:{pressed:document.getElementById('play').getAttribute('aria-pressed'),
-                    disabled:document.getElementById('play').disabled},
+                tray:window.__dawRack.tray, badge:document.getElementById('owner-badge')?.textContent,
+                audio:window.__dawRack.audio, rackStats:window.__dawRack.stats(),
+                lamps:Object.fromEntries(['play','pause','stop'].map(action => [action,
+                    document.querySelector('.dwb-unit[data-device="bridge"] .dwb-cell:has(> .dwb-btn[data-action="' + action + '"]) > .dwb-led')?.dataset.on])),
                 stats:window.bridgePlaybackEngine?.getStats(),
                 events:window.bridgePlaybackEvents ?? []
             })""")
             print('Bridge native playback failure diagnostics: ' + json.dumps(diagnostics), flush=True)
             raise
-        page.locator('#stop').click()
+        bridge_key(page, 'stop').click()
+        open_studio(page)
         with page.expect_download() as backup:
             page.locator('#save-bundle').click()
         attached = backup.value.path().read_bytes()
@@ -2230,9 +2440,12 @@ def check_bridge_portable_bundle(browser, origin):
         assert current_wav.value.path().read_bytes() == bundle_wav.value.path().read_bytes()
 
         page.reload(wait_until='domcontentloaded')
-        expect(page.locator('#owner-label')).to_have_text('Session owner')
-        expect(page.locator('#detach-mix')).to_be_enabled()
-        expect(page.locator('#play')).to_have_attribute('aria-pressed','false')
+        wait_for_rack_ready(page)
+        expect(page.locator('#owner-badge')).to_have_text('Session owner', timeout=SLOW)
+        open_studio(page)
+        expect(page.locator('#owner-label')).to_have_text('Session owner', timeout=SLOW)
+        expect(page.locator('#detach-mix')).to_be_enabled(timeout=SLOW)
+        expect(bridge_lamp(page, 'play')).to_have_attribute('data-on', '0')
         with page.expect_download() as recovered:
             page.locator('#save-bundle').click()
         assert recovered.value.path().read_bytes() == attached
@@ -2247,21 +2460,24 @@ def check_bridge_portable_bundle(browser, origin):
         peer.locator('#connect').click()
         expect(peer.locator('#connection-state')).to_have_text('Bridge connected')
         page.locator('#detach-mix').click()
-        expect(page.locator('#notice')).to_contain_text('Mix detached.')
+        expect_notice(page, 'Mix detached.')
         expect(peer.locator('#detach')).to_be_enabled()
-        page.locator('#undo').click()
+        close_studio(page)
+        page.locator('#rack-undo').click()
         expect(peer.locator('#detach')).to_be_disabled()
-        page.locator('#redo').click()
+        page.locator('#rack-redo').click()
         expect(peer.locator('#detach')).to_be_enabled()
         peer.locator('#detach').click()
         expect(peer.locator('#connection-state')).to_have_text('Standalone')
+        open_studio(page)
         page.locator('#bundle-file').set_input_files({
             'name':'Saved.daewaeb-bridge', 'mimeType':'application/octet-stream','buffer':attached})
-        expect(page.locator('#notice')).to_contain_text('Media bundle loaded.')
+        expect_notice(page, 'Media bundle loaded.')
         with page.expect_download() as reopened:
             page.locator('#save-bundle').click()
         assert reopened.value.path().read_bytes() == attached
         assert not errors, errors
+        assert not affordance, affordance
         print('Bridge media: attach, play, byte-exact portable and reload, WAV, peer guards, detach and undo/redo passed', flush=True)
     finally:
         context.close()
@@ -2555,9 +2771,12 @@ def check_bridge_recovery_rescue(browser, origin):
                 return {token,latest:Array.from(new Uint8Array(latest)),previous:Array.from(new Uint8Array(previous))};
             } finally { await store.close(); }
         }""")
-        page.goto(origin + '/bridge/?session=rescue-media', wait_until='domcontentloaded')
-        expect(page.locator('#notice')).to_contain_text('contains audio media', timeout=15000)
-        expect(page.locator('#owner-label')).to_have_text('Session unavailable')
+        # Recovery holds audio media, so this page cannot take ownership: it boots as a read-only viewer.
+        open_rack(page, origin, session='rescue-media', owner=False)
+        expect(page.locator('#owner-badge')).to_have_text('Viewer (read-only)', timeout=SLOW)
+        expect_notice(page, 'contains audio media')
+        open_studio(page)
+        expect(page.locator('#owner-label')).to_have_text('Session unavailable', timeout=SLOW)
         expect(page.locator('#save-bundle')).to_be_disabled()
         for which in ['latest','previous']:
             with page.expect_download() as downloaded:
@@ -2609,12 +2828,12 @@ def check_bridge_recovery_rescue(browser, origin):
             assert 0.060 < sample(second,0) < 0.065, sample(second,0)
             assert abs(sample(second,1)) < 0.001, sample(second,1)
         assert max(abs(sample(2.05 + n / 44100,1)) for n in range(4000)) > 0.01
-        expect(page.locator('#notice')).to_contain_text('Current project and recovery are unchanged')
+        expect_notice(page, 'Current project and recovery are unchanged')
         expect(page.locator('#owner-label')).to_have_text('Session unavailable')
         expect(page.locator('#save-bundle')).to_be_disabled()
         page.locator('#render-bundle-file').set_input_files({
             'name':'invalid.daewaeb-bridge','mimeType':'application/octet-stream','buffer':bundle[:-1]})
-        expect(page.locator('#notice')).to_contain_text('Invalid Bridge bundle')
+        expect_notice(page, 'Invalid Bridge bundle')
         print('Bridge bundle offline render: real mixed WAV, resampling, gains, pan, solo/mute, full duration, no adoption: passed', flush=True)
         assert page.evaluate("""async token => {
             const {BridgeCombinedStore} = await import('/src/core/bridge-combined-store.js');
@@ -2631,7 +2850,7 @@ def check_bridge_recovery_rescue(browser, origin):
         })""")
         try:
             page.locator('#claim').click()
-            expect(page.locator('#notice')).to_contain_text('Another Bridge controls')
+            expect_notice(page, 'Another Bridge controls')
             expect(page.locator('#rescue-latest')).to_be_hidden()
             expect(page.locator('#rescue-previous')).to_be_hidden()
         finally:
@@ -2642,7 +2861,427 @@ def check_bridge_recovery_rescue(browser, origin):
         context.close()
 
 
-def run(browser_name):
+def run_rack_journey(browser_name, browser, context, origin):
+    """The checks that share one page of the first context: rack owner, standalone pages, native IndexedDB, Bridge recovery."""
+    errors = []
+    page = context.new_page()
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    open_rack(page, origin)
+    open_studio(page)
+    expect(page.locator('#owner-label')).to_have_text('Session owner', timeout=SLOW)
+    close_studio(page)
+    # The piano roll module of the old page is the sequencer unit of the rack.
+    expect(page.locator('.dwb-unit[data-kind="sequencer"]')).to_be_visible()
+    print('Bridge owner and rack: passed', flush=True)
+    check_rack_home(browser, origin)
+    for route, selector in [('mixer', '#mixer-workspace'), ('piano-roll', '#piano-grid')]:
+        page.goto(origin + '/' + route + '/', wait_until='domcontentloaded')
+        expect(page.locator('#connection-state')).to_have_text('Standalone', timeout=15000)
+        expect(page.locator(selector)).to_be_visible()
+        print(f'{route} standalone smoke: passed', flush=True)
+    page.goto(origin + '/effects/', wait_until='domcontentloaded')
+    expect(page.locator('#device-rack .rack-device').first).to_be_visible()
+    page.locator('#connections-view').click()
+    expect(page.locator('#connection-panel')).to_be_visible()
+    print('Effects layout and connections: passed', flush=True)
+    page.goto(origin + '/tests/persistence-runner.html', wait_until='domcontentloaded')
+    expect(page.locator('html')).to_have_attribute('data-test-status', 'passed', timeout=30000)
+    expect(page.locator('#results li[data-result="pass"]')).to_have_count(15)
+    if errors:
+        raise AssertionError('Unexpected uncaught page errors: ' + '; '.join(errors))
+    print(f'{browser_name} {browser.version}: 15 native IndexedDB checks passed', flush=True)
+    assert page.evaluate("""async () => {
+        const {createProject} = await import('/src/core/project.js');
+        const {encodeBridgeBundle, readBridgeBundle} = await import('/src/core/bridge-bundle.js');
+        const {bridgeMediaFixture} = await import('/tests/bridge-media-fixture.js');
+        const project = createProject();
+        const media = await bridgeMediaFixture();
+        const encoded = encodeBridgeBundle(project, media);
+        const restored = await readBridgeBundle(new Blob([encoded]));
+        const expected = new Uint8Array(media);
+        const actual = new Uint8Array(restored.mediaBytes);
+        return JSON.stringify(restored.project) === JSON.stringify(project) &&
+            restored.mix.tracks.length === 2 && actual.length === expected.length &&
+            expected.every((byte, i) => byte === actual[i]);
+    }"""), 'Portable Bridge bundle must preserve project and exact media bytes'
+    print('Portable Bridge bundle native Blob roundtrip: passed', flush=True)
+    assert page.evaluate("""async () => {
+        const {BridgeController} = await import('/src/core/bridge-controller.js');
+        const {SessionClient} = await import('/src/core/session.js');
+        const {createProject} = await import('/src/core/project.js');
+        const session = 'claim-' + crypto.randomUUID();
+        const bridge = new BridgeController(session);
+        const client = new SessionClient('mixer', session);
+        let release, entered;
+        const boundary = new Promise(resolve => { entered = resolve; });
+        bridge.store.read = () => new Promise(resolve => { release = resolve; entered(); });
+        const recovered = {...createProject(), name:'Locked recovery fixture'};
+        try {
+            const claim = bridge.claim();
+            await boundary;
+            const competing = await navigator.locks.request('daewaeb:bridge:' + session,
+                {ifAvailable:true}, lock => Boolean(lock));
+            const gated = !competing && !bridge.writable && !bridge.host.active && !bridge.host.channel;
+            release({latest:{project:recovered,savedAt:new Date().toISOString()},previous:null});
+            const started = await claim;
+            const received = new Promise(resolve => client.addEventListener('snapshot',
+                e => resolve(e.detail.project), {once:true}));
+            await client.connect();
+            return gated && started && (await received).name === recovered.name &&
+                !bridge.getStats().playing;
+        } finally {
+            release?.({latest:null,previous:null});
+            client.close();
+            bridge.close();
+        }
+    }"""), 'Bridge must not advertise an owner before locked recovery completes'
+    print('Bridge locked recovery before peer handshake: passed', flush=True)
+    assert page.evaluate("""async () => {
+        const {BridgeController} = await import('/src/core/bridge-controller.js');
+        const {BridgeCombinedStore} = await import('/src/core/bridge-combined-store.js');
+        const {SnapshotStore} = await import('/src/core/persistence.js');
+        const {encodeBridgeBundle} = await import('/src/core/bridge-bundle.js');
+        const {createProject} = await import('/src/core/project.js');
+        const {bridgeMediaFixture} = await import('/tests/bridge-media-fixture.js');
+        const session = 'live-combined-' + crypto.randomUUID();
+        const combined = new BridgeCombinedStore(session);
+        const legacy = new SnapshotStore('bridge:' + session);
+        const owner = new BridgeController(session);
+        const successor = new BridgeController(session);
+        const a = {...createProject(),name:'Combined previous'};
+        const b = {...a,name:'Combined latest'};
+        const old = {...a,name:'Legacy must stay untouched'};
+        const blockedSession = 'live-media-' + crypto.randomUUID();
+        const mediaStore = new BridgeCombinedStore(blockedSession);
+        const blocked = new BridgeController(blockedSession);
+        try {
+            await legacy.save(old);
+            const oldPair = JSON.stringify(await legacy.read());
+            const token = await combined.initializePair(encodeBridgeBundle(b,null),encodeBridgeBundle(a,null));
+            if (!await owner.claim() || owner.project.name !== b.name || owner.snapshots.previous.project.name !== a.name ||
+                owner.snapshots.latest.mediaBytes !== null || owner.snapshots.previous.mediaBytes !== null) return false;
+            await owner.checkpoint();
+            if ((await combined.read()).token !== token || owner.snapshots.previous.project.name !== a.name) return false;
+            await owner.dispatch({type:'project.rename',name:'Combined edit'});
+            await owner.checkpoint();
+            if ((await combined.read()).bundle.project.name !== 'Combined edit' ||
+                owner.snapshots.latest.mediaBytes !== null || owner.snapshots.previous.mediaBytes !== null) return false;
+            await owner.restore('previous');
+            if (owner.project.name !== b.name || (await combined.read()).bundle.project.name !== b.name) return false;
+            owner.close();
+            await navigator.locks.request('daewaeb:bridge:' + session, () => {});
+            if (!await successor.claim() || successor.project.name !== b.name ||
+                successor.getStats().playing || JSON.stringify(await legacy.read()) !== oldPair) return false;
+            const bytes = encodeBridgeBundle(a,await bridgeMediaFixture());
+            const mediaToken = await mediaStore.initializePair(bytes);
+            const refused = !await blocked.claim() && !blocked.writable && !blocked.host.active &&
+                /contains audio media/.test(blocked.statusText);
+            const retained = await mediaStore.read();
+            return refused && retained.token === mediaToken &&
+                new Uint8Array(bytes).every((byte,i) => byte === new Uint8Array(retained.bytes)[i]);
+        } finally {
+            owner.close(); successor.close(); blocked.close();
+            await Promise.allSettled([legacy.close(),combined.close(),mediaStore.close()]);
+        }
+    }"""), 'Existing combined project-only authority must support checkpoints, restore and reload without legacy writes; media is not stripped'
+    print('Bridge combined project recovery and loop-enabled media rescue guard: passed', flush=True)
+    assert page.evaluate("""async () => {
+        const {BridgeController} = await import('/src/core/bridge-controller.js');
+        const {BridgeCombinedStore} = await import('/src/core/bridge-combined-store.js');
+        const {SnapshotStore} = await import('/src/core/persistence.js');
+        const {createProject} = await import('/src/core/project.js');
+        const session = 'migration-' + crypto.randomUUID();
+        const legacy = new SnapshotStore('bridge:' + session);
+        const combined = new BridgeCombinedStore(session);
+        const owner = new BridgeController(session);
+        const successor = new BridgeController(session);
+        try {
+            const a = {...createProject(), name:'Migration previous'};
+            const b = {...a, name:'Migration latest'};
+            await legacy.save(a);
+            await legacy.save(b);
+            const reviewed = await legacy.read();
+            if (!await owner.claim() || !owner.canMigrateRecovery()) return false;
+            const stale = structuredClone(reviewed);
+            stale.latest.project.name = 'Wrong review';
+            if (!await owner.migrateRecovery(stale).then(() => false, () => true) ||
+                (await combined.read()).token !== null) return false;
+            const operation = owner.migrateRecovery(reviewed);
+            const blocked = await owner.dispatch({type:'project.rename',name:'Must not edit during migration'})
+                .then(() => false, () => true);
+            await operation;
+            const migrated = await combined.readPair();
+            if (!blocked || owner.store !== owner.combinedStore || owner.canMigrateRecovery() ||
+                migrated.latest.bundle.project.name !== b.name || migrated.previous.bundle.project.name !== a.name ||
+                owner.snapshots.latest.mediaBytes !== null || owner.snapshots.previous.mediaBytes !== null ||
+                JSON.stringify(await legacy.read()) !== JSON.stringify(reviewed)) return false;
+            await owner.dispatch({type:'project.rename',name:'After migration'});
+            await owner.checkpoint();
+            owner.close();
+            await navigator.locks.request('daewaeb:bridge:' + session, () => {});
+            return await successor.claim() && successor.project.name === 'After migration' &&
+                successor.snapshots.previous.project.name === b.name &&
+                JSON.stringify(await legacy.read()) === JSON.stringify(reviewed);
+        } finally {
+            owner.close(); successor.close();
+            await Promise.allSettled([legacy.close(),combined.close()]);
+        }
+    }"""), 'Explicit reviewed migration preserves both legacy generations, blocks edits and switches live authority'
+    print('Bridge explicit reviewed migration and successor recovery: passed', flush=True)
+    assert page.evaluate("""async () => {
+        const {BridgeController} = await import('/src/core/bridge-controller.js');
+        const {BridgeRecoveryAuthority} = await import('/src/core/bridge-recovery-authority.js');
+        const {BridgeCombinedStore} = await import('/src/core/bridge-combined-store.js');
+        const {SnapshotStore} = await import('/src/core/persistence.js');
+        const {createProject} = await import('/src/core/project.js');
+        const {encodeBridgeBundle} = await import('/src/core/bridge-bundle.js');
+        const session = 'migration-close-' + crypto.randomUUID();
+        const lockName = 'daewaeb:bridge:' + session;
+        const legacy = new SnapshotStore('bridge:' + session);
+        const combined = new BridgeCombinedStore(session);
+        const owner = new BridgeController(session);
+        const successor = new BridgeController(session);
+        const original = BridgeRecoveryAuthority.prototype.migrate;
+        let release, entered;
+        const boundary = new Promise(resolve => { entered = resolve; });
+        let pending;
+        try {
+            const a = {...createProject(),name:'Pre-migration'};
+            await legacy.save(a);
+            const reviewed = await legacy.read();
+            if (!await owner.claim()) return false;
+            BridgeRecoveryAuthority.prototype.migrate = async function(...args) {
+                const result = await original.apply(this,args);
+                await new Promise(resolve => { release = resolve; entered(); });
+                return result;
+            };
+            pending = owner.migrateRecovery(reviewed).then(() => false, () => true);
+            await Promise.race([boundary, pending]);
+            if (!release) return false;
+            owner.close();
+            const held = !await navigator.locks.request(lockName,{ifAvailable:true},lock => Boolean(lock));
+            release();
+            if (!held || !await pending || owner.store !== owner.legacyStore) return false;
+            await navigator.locks.request(lockName, () => {});
+            if (!await successor.claim() || successor.store !== successor.combinedStore ||
+                successor.project.name !== a.name || JSON.stringify(await legacy.read()) !== JSON.stringify(reviewed)) return false;
+            successor.close();
+            await navigator.locks.request(lockName, () => {});
+            const conflictSession = 'migration-conflict-' + crypto.randomUUID();
+            const oldStore = new SnapshotStore('bridge:' + conflictSession);
+            const newStore = new BridgeCombinedStore(conflictSession);
+            const conflicted = new BridgeController(conflictSession);
+            const recovered = new BridgeController(conflictSession);
+            try {
+                await oldStore.save(a);
+                const old = await oldStore.read();
+                if (!await conflicted.claim()) return false;
+                const remote = {...a,name:'Competing combined authority'};
+                const token = await newStore.initializePair(encodeBridgeBundle(remote,null));
+                const rejected = await conflicted.migrateRecovery(old).then(() => false, () => true);
+                await navigator.locks.request('daewaeb:bridge:' + conflictSession, () => {});
+                return rejected && !conflicted.writable && await recovered.claim() &&
+                    recovered.project.name === remote.name && (await newStore.read()).token === token &&
+                    JSON.stringify(await oldStore.read()) === JSON.stringify(old);
+            } finally {
+                conflicted.close(); recovered.close();
+                await Promise.allSettled([oldStore.close(),newStore.close()]);
+            }
+        } finally {
+            release?.();
+            if (pending) await pending;
+            BridgeRecoveryAuthority.prototype.migrate = original;
+            owner.close(); successor.close();
+            await Promise.allSettled([legacy.close(),combined.close()]);
+        }
+    }"""), 'Committed migration must survive owner close without stale adoption; competing authority must block legacy writes'
+    print('Bridge migration close-drain and competing authority refusal: passed', flush=True)
+    assert page.evaluate("""async () => {
+        const {BridgeController} = await import('/src/core/bridge-controller.js');
+        const session = 'checkpoint-' + crypto.randomUUID();
+        const owner = new BridgeController(session);
+        const successor = new BridgeController(session);
+        const lockName = 'daewaeb:bridge:' + session;
+        let finish, entered;
+        const boundary = new Promise(resolve => { entered = resolve; });
+        const original = owner.store.saveIfCurrent.bind(owner.store);
+        let writes = 0;
+        owner.store.saveIfCurrent = async (...args) => {
+            writes++;
+            await new Promise(resolve => { finish = resolve; entered(); });
+            return original(...args);
+        };
+        try {
+            if (!await owner.claim()) return false;
+            await owner.dispatch({type:'project.rename',name:'Drained owner checkpoint'});
+            const active = owner.checkpoint();
+            await boundary;
+            const queued = owner.checkpoint().then(() => false, error => /viewer/.test(error.message));
+            owner.close();
+            owner.close();
+            const gated = !owner.host.active && !owner.writable &&
+                !await navigator.locks.request(lockName,{ifAvailable:true},lock => Boolean(lock));
+            finish();
+            await active;
+            const rejected = await queued;
+            // Wait for the actual lock release, not an arbitrary sleep.
+            await navigator.locks.request(lockName, () => {});
+            const claimed = await successor.claim();
+            return gated && rejected && writes === 1 && claimed &&
+                successor.project.name === 'Drained owner checkpoint' && !successor.getStats().playing;
+        } finally {
+            finish?.();
+            owner.close();
+            successor.close();
+        }
+    }"""), 'Bridge must drain an active checkpoint before a successor can recover'
+    print('Bridge checkpoint ownership drain and queued write rejection: passed', flush=True)
+    assert page.evaluate("""async () => {
+        const {BridgeController} = await import('/src/core/bridge-controller.js');
+        const {SessionClient} = await import('/src/core/session.js');
+        const bridge = new BridgeController('stale-read-' + crypto.randomUUID());
+        const client = new SessionClient('mixer', bridge.session);
+        let release, entered;
+        const delayed = new Promise(resolve => { release = resolve; });
+        const boundary = new Promise(resolve => { entered = resolve; });
+        try {
+            if (!await bridge.claim()) return false;
+            await client.connect();
+            const incoming = JSON.stringify({...bridge.project,name:'Portable input'});
+            const pending = bridge.load({
+                size:new TextEncoder().encode(incoming).byteLength,
+                text:() => { entered(); return delayed; }
+            }).then(() => false, error => /changed.*try again/i.test(error.message));
+            await boundary;
+            const beforePeer = JSON.stringify(bridge.project);
+            await client.request('command',{type:'project.rename',name:'New peer edit'});
+            const revision = bridge.revision;
+            const undoDepth = bridge.undoDepth, redoDepth = bridge.redoDepth;
+            release(incoming);
+            if (!await pending || bridge.project.name !== 'New peer edit' ||
+                bridge.revision !== revision || bridge.undoDepth !== undoDepth || bridge.redoDepth !== redoDepth) return false;
+            await bridge.undo();
+            if (JSON.stringify(bridge.project) !== beforePeer || bridge.redoDepth !== redoDepth + 1) return false;
+            await bridge.redo();
+            if (bridge.project.name !== 'New peer edit' || bridge.undoDepth !== undoDepth || bridge.redoDepth !== redoDepth) return false;
+            await bridge.checkpoint();
+            const stored = await bridge.store.read();
+            if (stored.latest?.project.name !== 'New peer edit') return false;
+            await bridge.load(new Blob([incoming]));
+            return bridge.project.name === 'Portable input' && !bridge.getStats().playing &&
+                (await bridge.store.read()).latest?.project.name === 'Portable input';
+        } finally {
+            release?.('');
+            client.close();
+            bridge.close();
+        }
+    }"""), 'Delayed file read must not replace a newer connected edit'
+    print('Bridge stale project read rejection and portable load: passed', flush=True)
+
+
+def check_storage_denial(browser, origin):
+    """Separate deliberate failure injection from genuine native IDB tests."""
+    denied = browser.new_context()
+    try:
+        denied.add_init_script("""Object.defineProperty(globalThis, 'indexedDB', {
+            configurable: true, get() { throw new DOMException('Test storage denial', 'SecurityError'); }
+        });""")
+        denied_page = denied.new_page()
+        denied_page.goto(origin + '/piano-roll/', wait_until='domcontentloaded')
+        expect(denied_page.locator('#feedback')).to_contain_text('recovery unavailable', timeout=15000)
+        project = denied_page.evaluate("""async () => {
+            const {createProject} = await import('/src/core/project.js');
+            return {...createProject(), name: 'Portable recovery fixture'};
+        }""")
+        denied_page.locator('#project-file').set_input_files({
+            'name': 'recovery.daewaeb.json', 'mimeType': 'application/json',
+            'buffer': json.dumps(project).encode(),
+        })
+        expect(denied_page.locator('#project-name')).to_have_value('Portable recovery fixture')
+        expect(denied_page.locator('#feedback')).to_contain_text('Browser recovery unavailable', timeout=SLOW)
+        print('Portable backup opening under injected storage denial: passed', flush=True)
+    finally:
+        denied.close()
+
+
+# --- Sharding --------------------------------------------------------------------------------------------------
+# Every check below opens its own browser contexts and shares nothing with the others, so the list can be split
+# across independent processes: `--shard K/N` runs the K-th of N slices, each with its own server and browser
+# profile. Slice 1 also runs the journey (one shared page) and the storage-denial check, so those run exactly once.
+# The split is a pure function of CHECKS and CHECK_SECONDS (longest check first onto the least loaded slice), and
+# run() asserts that the N slices together cover every check exactly once. Unsharded (the default) it is the old run.
+# CHECK_SECONDS are rough timings used only to balance the slices; a check missing from the table gets the default
+# weight, so a new check is always scheduled. Wrong weights make a slice slower, never skip a check.
+CHECKS = {
+    'check_bridge_portable_bundle': check_bridge_portable_bundle,
+    'check_bridge_recovery_rescue': check_bridge_recovery_rescue,
+    'check_standalone_export': check_standalone_export,
+    'check_standalone_instruments': check_standalone_instruments,
+    'check_standalone_effects': check_standalone_effects,
+    'check_workstation_files': check_workstation_files,
+    'check_live_media_engine': check_live_media_engine,
+    'check_attachment': check_attachment,
+    'check_piano_export': check_piano_export,
+    'check_tool_startup_gate': check_tool_startup_gate,
+    'check_piano_live_history': check_piano_live_history,
+    'check_standalone_recovery_conflict': check_standalone_recovery_conflict,
+    'check_standalone_navigation_guard': check_standalone_navigation_guard,
+    'check_media_mixer': check_media_mixer,
+    'check_media_preview_timeout': check_media_preview_timeout,
+    'check_media_recovery': check_media_recovery,
+    'check_media_keyboard_layout': check_media_keyboard_layout,
+    'check_audio_editor': check_audio_editor,
+    'check_editor_accessibility': check_editor_accessibility,
+    'check_editor_recovery': check_editor_recovery,
+    'check_editor_effects': check_editor_effects,
+    'check_recorder': check_recorder,
+    'check_recorder_preview_interruption': check_recorder_preview_interruption,
+    'check_arranger': check_arranger,
+    'check_arranger_preview_interruption': check_arranger_preview_interruption,
+}
+JOURNEY_SECONDS = 19  # run_rack_journey plus check_storage_denial, always in slice 1
+DEFAULT_CHECK_SECONDS = 12
+CHECK_SECONDS = {  # rough seconds, the mean of a local Chromium run and a local WebKit run (four cores)
+    'check_bridge_portable_bundle': 28, 'check_bridge_recovery_rescue': 4, 'check_standalone_export': 1,
+    'check_standalone_instruments': 2, 'check_standalone_effects': 2, 'check_workstation_files': 4,
+    'check_live_media_engine': 2, 'check_attachment': 5, 'check_piano_export': 2, 'check_tool_startup_gate': 1,
+    'check_piano_live_history': 4, 'check_standalone_recovery_conflict': 5, 'check_standalone_navigation_guard': 5,
+    'check_media_mixer': 5, 'check_media_preview_timeout': 8, 'check_media_recovery': 5,
+    'check_media_keyboard_layout': 1, 'check_audio_editor': 6, 'check_editor_accessibility': 2,
+    'check_editor_recovery': 7, 'check_editor_effects': 5, 'check_recorder': 32,
+    'check_recorder_preview_interruption': 1, 'check_arranger': 30, 'check_arranger_preview_interruption': 2,
+}
+
+
+def plan_shard(index, total):
+    """Names (in CHECKS order) of the checks slice `index` of `total` runs; slices are numbered from 1."""
+    assert 1 <= index <= total, f'invalid shard {index}/{total}'
+    loads = [JOURNEY_SECONDS] + [0] * (total - 1)
+    slices = [[] for _ in range(total)]
+    order = list(CHECKS)
+    for name in sorted(order, key=lambda n: (-CHECK_SECONDS.get(n, DEFAULT_CHECK_SECONDS), order.index(n))):
+        target = min(range(total), key=lambda k: (loads[k], k))
+        slices[target].append(name)
+        loads[target] += CHECK_SECONDS.get(name, DEFAULT_CHECK_SECONDS)
+    return [name for name in order if name in slices[index - 1]]
+
+
+def parse_shard(text):
+    match = re.fullmatch(r'(\d+)/(\d+)', text)
+    if not match or not 1 <= int(match.group(1)) <= int(match.group(2)) <= 8:
+        raise argparse.ArgumentTypeError(f'--shard must look like K/N with 1 <= K <= N <= 8, got {text!r}')
+    return int(match.group(1)), int(match.group(2))
+
+
+def run(browser_name, shard=(1, 1)):
+    index, total = shard
+    covered = [name for k in range(1, total + 1) for name in plan_shard(k, total)]
+    assert sorted(covered) == sorted(CHECKS), f'{total} shards must cover every check exactly once'
+    # A check function that is defined but not scheduled would never run: refuse it instead of skipping it silently.
+    unscheduled = {name for name, value in globals().items() if name.startswith('check_') and callable(value)} \
+        - set(CHECKS) - {'check_rack_home', 'check_storage_denial'}  # these two run in slice 1 itself
+    assert not unscheduled, f'checks defined but not scheduled in CHECKS: {sorted(unscheduled)}'
+    names = plan_shard(index, total)
     child, lines = serve()
     try:
         line = lines.get(timeout=15)
@@ -2650,367 +3289,26 @@ def run(browser_name):
         if not match:
             raise RuntimeError(f'Server did not announce its listening port: {line!r}')
         origin = f'http://127.0.0.1:{match.group(1)}'
+        started_all = time.monotonic()
         with sync_playwright() as playwright:
-            browser = getattr(playwright, browser_name).launch()
+            browser = launch_browser(playwright, browser_name)
             context = browser.new_context()
             try:
-                errors = []
-                page = context.new_page()
-                page.on('pageerror', lambda error: errors.append(str(error)))
-                page.goto(origin + '/bridge/', wait_until='domcontentloaded')
-                expect(page.locator('#owner-label')).to_have_text('Session owner', timeout=15000)
-                expect(page.locator('#module-piano-roll')).to_be_visible()
-                print('Bridge owner and rack: passed', flush=True)
-                for route, selector in [('mixer', '#mixer-workspace'), ('piano-roll', '#piano-grid')]:
-                    page.goto(origin + '/' + route + '/', wait_until='domcontentloaded')
-                    expect(page.locator('#connection-state')).to_have_text('Standalone', timeout=15000)
-                    expect(page.locator(selector)).to_be_visible()
-                    print(f'{route} standalone smoke: passed', flush=True)
-                page.goto(origin + '/effects/', wait_until='domcontentloaded')
-                expect(page.locator('#device-rack .rack-device').first).to_be_visible()
-                page.locator('#connections-view').click()
-                expect(page.locator('#connection-panel')).to_be_visible()
-                print('Effects layout and connections: passed', flush=True)
-                page.goto(origin + '/tests/persistence-runner.html', wait_until='domcontentloaded')
-                expect(page.locator('html')).to_have_attribute('data-test-status', 'passed', timeout=30000)
-                expect(page.locator('#results li[data-result="pass"]')).to_have_count(15)
-                if errors:
-                    raise AssertionError('Unexpected uncaught page errors: ' + '; '.join(errors))
-                print(f'{browser_name} {browser.version}: 15 native IndexedDB checks passed', flush=True)
-                assert page.evaluate("""async () => {
-                    const {createProject} = await import('/src/core/project.js');
-                    const {encodeBridgeBundle, readBridgeBundle} = await import('/src/core/bridge-bundle.js');
-                    const {bridgeMediaFixture} = await import('/tests/bridge-media-fixture.js');
-                    const project = createProject();
-                    const media = await bridgeMediaFixture();
-                    const encoded = encodeBridgeBundle(project, media);
-                    const restored = await readBridgeBundle(new Blob([encoded]));
-                    const expected = new Uint8Array(media);
-                    const actual = new Uint8Array(restored.mediaBytes);
-                    return JSON.stringify(restored.project) === JSON.stringify(project) &&
-                        restored.mix.tracks.length === 2 && actual.length === expected.length &&
-                        expected.every((byte, i) => byte === actual[i]);
-                }"""), 'Portable Bridge bundle must preserve project and exact media bytes'
-                print('Portable Bridge bundle native Blob roundtrip: passed', flush=True)
-                assert page.evaluate("""async () => {
-                    const {BridgeController} = await import('/src/core/bridge-controller.js');
-                    const {SessionClient} = await import('/src/core/session.js');
-                    const {createProject} = await import('/src/core/project.js');
-                    const session = 'claim-' + crypto.randomUUID();
-                    const bridge = new BridgeController(session);
-                    const client = new SessionClient('mixer', session);
-                    let release, entered;
-                    const boundary = new Promise(resolve => { entered = resolve; });
-                    bridge.store.read = () => new Promise(resolve => { release = resolve; entered(); });
-                    const recovered = {...createProject(), name:'Locked recovery fixture'};
-                    try {
-                        const claim = bridge.claim();
-                        await boundary;
-                        const competing = await navigator.locks.request('daewaeb:bridge:' + session,
-                            {ifAvailable:true}, lock => Boolean(lock));
-                        const gated = !competing && !bridge.writable && !bridge.host.active && !bridge.host.channel;
-                        release({latest:{project:recovered,savedAt:new Date().toISOString()},previous:null});
-                        const started = await claim;
-                        const received = new Promise(resolve => client.addEventListener('snapshot',
-                            e => resolve(e.detail.project), {once:true}));
-                        await client.connect();
-                        return gated && started && (await received).name === recovered.name &&
-                            !bridge.getStats().playing;
-                    } finally {
-                        release?.({latest:null,previous:null});
-                        client.close();
-                        bridge.close();
-                    }
-                }"""), 'Bridge must not advertise an owner before locked recovery completes'
-                print('Bridge locked recovery before peer handshake: passed', flush=True)
-                assert page.evaluate("""async () => {
-                    const {BridgeController} = await import('/src/core/bridge-controller.js');
-                    const {BridgeCombinedStore} = await import('/src/core/bridge-combined-store.js');
-                    const {SnapshotStore} = await import('/src/core/persistence.js');
-                    const {encodeBridgeBundle} = await import('/src/core/bridge-bundle.js');
-                    const {createProject} = await import('/src/core/project.js');
-                    const {bridgeMediaFixture} = await import('/tests/bridge-media-fixture.js');
-                    const session = 'live-combined-' + crypto.randomUUID();
-                    const combined = new BridgeCombinedStore(session);
-                    const legacy = new SnapshotStore('bridge:' + session);
-                    const owner = new BridgeController(session);
-                    const successor = new BridgeController(session);
-                    const a = {...createProject(),name:'Combined previous'};
-                    const b = {...a,name:'Combined latest'};
-                    const old = {...a,name:'Legacy must stay untouched'};
-                    const blockedSession = 'live-media-' + crypto.randomUUID();
-                    const mediaStore = new BridgeCombinedStore(blockedSession);
-                    const blocked = new BridgeController(blockedSession);
-                    try {
-                        await legacy.save(old);
-                        const oldPair = JSON.stringify(await legacy.read());
-                        const token = await combined.initializePair(encodeBridgeBundle(b,null),encodeBridgeBundle(a,null));
-                        if (!await owner.claim() || owner.project.name !== b.name || owner.snapshots.previous.project.name !== a.name ||
-                            owner.snapshots.latest.mediaBytes !== null || owner.snapshots.previous.mediaBytes !== null) return false;
-                        await owner.checkpoint();
-                        if ((await combined.read()).token !== token || owner.snapshots.previous.project.name !== a.name) return false;
-                        await owner.dispatch({type:'project.rename',name:'Combined edit'});
-                        await owner.checkpoint();
-                        if ((await combined.read()).bundle.project.name !== 'Combined edit' ||
-                            owner.snapshots.latest.mediaBytes !== null || owner.snapshots.previous.mediaBytes !== null) return false;
-                        await owner.restore('previous');
-                        if (owner.project.name !== b.name || (await combined.read()).bundle.project.name !== b.name) return false;
-                        owner.close();
-                        await navigator.locks.request('daewaeb:bridge:' + session, () => {});
-                        if (!await successor.claim() || successor.project.name !== b.name ||
-                            successor.getStats().playing || JSON.stringify(await legacy.read()) !== oldPair) return false;
-                        const bytes = encodeBridgeBundle(a,await bridgeMediaFixture());
-                        const mediaToken = await mediaStore.initializePair(bytes);
-                        const refused = !await blocked.claim() && !blocked.writable && !blocked.host.active &&
-                            /contains audio media/.test(blocked.statusText);
-                        const retained = await mediaStore.read();
-                        return refused && retained.token === mediaToken &&
-                            new Uint8Array(bytes).every((byte,i) => byte === new Uint8Array(retained.bytes)[i]);
-                    } finally {
-                        owner.close(); successor.close(); blocked.close();
-                        await Promise.allSettled([legacy.close(),combined.close(),mediaStore.close()]);
-                    }
-                }"""), 'Existing combined project-only authority must support checkpoints, restore and reload without legacy writes; media is not stripped'
-                print('Bridge combined project recovery and loop-enabled media rescue guard: passed', flush=True)
-                assert page.evaluate("""async () => {
-                    const {BridgeController} = await import('/src/core/bridge-controller.js');
-                    const {BridgeCombinedStore} = await import('/src/core/bridge-combined-store.js');
-                    const {SnapshotStore} = await import('/src/core/persistence.js');
-                    const {createProject} = await import('/src/core/project.js');
-                    const session = 'migration-' + crypto.randomUUID();
-                    const legacy = new SnapshotStore('bridge:' + session);
-                    const combined = new BridgeCombinedStore(session);
-                    const owner = new BridgeController(session);
-                    const successor = new BridgeController(session);
-                    try {
-                        const a = {...createProject(), name:'Migration previous'};
-                        const b = {...a, name:'Migration latest'};
-                        await legacy.save(a);
-                        await legacy.save(b);
-                        const reviewed = await legacy.read();
-                        if (!await owner.claim() || !owner.canMigrateRecovery()) return false;
-                        const stale = structuredClone(reviewed);
-                        stale.latest.project.name = 'Wrong review';
-                        if (!await owner.migrateRecovery(stale).then(() => false, () => true) ||
-                            (await combined.read()).token !== null) return false;
-                        const operation = owner.migrateRecovery(reviewed);
-                        const blocked = await owner.dispatch({type:'project.rename',name:'Must not edit during migration'})
-                            .then(() => false, () => true);
-                        await operation;
-                        const migrated = await combined.readPair();
-                        if (!blocked || owner.store !== owner.combinedStore || owner.canMigrateRecovery() ||
-                            migrated.latest.bundle.project.name !== b.name || migrated.previous.bundle.project.name !== a.name ||
-                            owner.snapshots.latest.mediaBytes !== null || owner.snapshots.previous.mediaBytes !== null ||
-                            JSON.stringify(await legacy.read()) !== JSON.stringify(reviewed)) return false;
-                        await owner.dispatch({type:'project.rename',name:'After migration'});
-                        await owner.checkpoint();
-                        owner.close();
-                        await navigator.locks.request('daewaeb:bridge:' + session, () => {});
-                        return await successor.claim() && successor.project.name === 'After migration' &&
-                            successor.snapshots.previous.project.name === b.name &&
-                            JSON.stringify(await legacy.read()) === JSON.stringify(reviewed);
-                    } finally {
-                        owner.close(); successor.close();
-                        await Promise.allSettled([legacy.close(),combined.close()]);
-                    }
-                }"""), 'Explicit reviewed migration preserves both legacy generations, blocks edits and switches live authority'
-                print('Bridge explicit reviewed migration and successor recovery: passed', flush=True)
-                assert page.evaluate("""async () => {
-                    const {BridgeController} = await import('/src/core/bridge-controller.js');
-                    const {BridgeRecoveryAuthority} = await import('/src/core/bridge-recovery-authority.js');
-                    const {BridgeCombinedStore} = await import('/src/core/bridge-combined-store.js');
-                    const {SnapshotStore} = await import('/src/core/persistence.js');
-                    const {createProject} = await import('/src/core/project.js');
-                    const {encodeBridgeBundle} = await import('/src/core/bridge-bundle.js');
-                    const session = 'migration-close-' + crypto.randomUUID();
-                    const lockName = 'daewaeb:bridge:' + session;
-                    const legacy = new SnapshotStore('bridge:' + session);
-                    const combined = new BridgeCombinedStore(session);
-                    const owner = new BridgeController(session);
-                    const successor = new BridgeController(session);
-                    const original = BridgeRecoveryAuthority.prototype.migrate;
-                    let release, entered;
-                    const boundary = new Promise(resolve => { entered = resolve; });
-                    let pending;
-                    try {
-                        const a = {...createProject(),name:'Pre-migration'};
-                        await legacy.save(a);
-                        const reviewed = await legacy.read();
-                        if (!await owner.claim()) return false;
-                        BridgeRecoveryAuthority.prototype.migrate = async function(...args) {
-                            const result = await original.apply(this,args);
-                            await new Promise(resolve => { release = resolve; entered(); });
-                            return result;
-                        };
-                        pending = owner.migrateRecovery(reviewed).then(() => false, () => true);
-                        await Promise.race([boundary, pending]);
-                        if (!release) return false;
-                        owner.close();
-                        const held = !await navigator.locks.request(lockName,{ifAvailable:true},lock => Boolean(lock));
-                        release();
-                        if (!held || !await pending || owner.store !== owner.legacyStore) return false;
-                        await navigator.locks.request(lockName, () => {});
-                        if (!await successor.claim() || successor.store !== successor.combinedStore ||
-                            successor.project.name !== a.name || JSON.stringify(await legacy.read()) !== JSON.stringify(reviewed)) return false;
-                        successor.close();
-                        await navigator.locks.request(lockName, () => {});
-                        const conflictSession = 'migration-conflict-' + crypto.randomUUID();
-                        const oldStore = new SnapshotStore('bridge:' + conflictSession);
-                        const newStore = new BridgeCombinedStore(conflictSession);
-                        const conflicted = new BridgeController(conflictSession);
-                        const recovered = new BridgeController(conflictSession);
-                        try {
-                            await oldStore.save(a);
-                            const old = await oldStore.read();
-                            if (!await conflicted.claim()) return false;
-                            const remote = {...a,name:'Competing combined authority'};
-                            const token = await newStore.initializePair(encodeBridgeBundle(remote,null));
-                            const rejected = await conflicted.migrateRecovery(old).then(() => false, () => true);
-                            await navigator.locks.request('daewaeb:bridge:' + conflictSession, () => {});
-                            return rejected && !conflicted.writable && await recovered.claim() &&
-                                recovered.project.name === remote.name && (await newStore.read()).token === token &&
-                                JSON.stringify(await oldStore.read()) === JSON.stringify(old);
-                        } finally {
-                            conflicted.close(); recovered.close();
-                            await Promise.allSettled([oldStore.close(),newStore.close()]);
-                        }
-                    } finally {
-                        release?.();
-                        if (pending) await pending;
-                        BridgeRecoveryAuthority.prototype.migrate = original;
-                        owner.close(); successor.close();
-                        await Promise.allSettled([legacy.close(),combined.close()]);
-                    }
-                }"""), 'Committed migration must survive owner close without stale adoption; competing authority must block legacy writes'
-                print('Bridge migration close-drain and competing authority refusal: passed', flush=True)
-                assert page.evaluate("""async () => {
-                    const {BridgeController} = await import('/src/core/bridge-controller.js');
-                    const session = 'checkpoint-' + crypto.randomUUID();
-                    const owner = new BridgeController(session);
-                    const successor = new BridgeController(session);
-                    const lockName = 'daewaeb:bridge:' + session;
-                    let finish, entered;
-                    const boundary = new Promise(resolve => { entered = resolve; });
-                    const original = owner.store.saveIfCurrent.bind(owner.store);
-                    let writes = 0;
-                    owner.store.saveIfCurrent = async (...args) => {
-                        writes++;
-                        await new Promise(resolve => { finish = resolve; entered(); });
-                        return original(...args);
-                    };
-                    try {
-                        if (!await owner.claim()) return false;
-                        await owner.dispatch({type:'project.rename',name:'Drained owner checkpoint'});
-                        const active = owner.checkpoint();
-                        await boundary;
-                        const queued = owner.checkpoint().then(() => false, error => /viewer/.test(error.message));
-                        owner.close();
-                        owner.close();
-                        const gated = !owner.host.active && !owner.writable &&
-                            !await navigator.locks.request(lockName,{ifAvailable:true},lock => Boolean(lock));
-                        finish();
-                        await active;
-                        const rejected = await queued;
-                        // Wait for the actual lock release, not an arbitrary sleep.
-                        await navigator.locks.request(lockName, () => {});
-                        const claimed = await successor.claim();
-                        return gated && rejected && writes === 1 && claimed &&
-                            successor.project.name === 'Drained owner checkpoint' && !successor.getStats().playing;
-                    } finally {
-                        finish?.();
-                        owner.close();
-                        successor.close();
-                    }
-                }"""), 'Bridge must drain an active checkpoint before a successor can recover'
-                print('Bridge checkpoint ownership drain and queued write rejection: passed', flush=True)
-                assert page.evaluate("""async () => {
-                    const {BridgeController} = await import('/src/core/bridge-controller.js');
-                    const {SessionClient} = await import('/src/core/session.js');
-                    const bridge = new BridgeController('stale-read-' + crypto.randomUUID());
-                    const client = new SessionClient('mixer', bridge.session);
-                    let release, entered;
-                    const delayed = new Promise(resolve => { release = resolve; });
-                    const boundary = new Promise(resolve => { entered = resolve; });
-                    try {
-                        if (!await bridge.claim()) return false;
-                        await client.connect();
-                        const incoming = JSON.stringify({...bridge.project,name:'Portable input'});
-                        const pending = bridge.load({
-                            size:new TextEncoder().encode(incoming).byteLength,
-                            text:() => { entered(); return delayed; }
-                        }).then(() => false, error => /changed.*try again/i.test(error.message));
-                        await boundary;
-                        const beforePeer = JSON.stringify(bridge.project);
-                        await client.request('command',{type:'project.rename',name:'New peer edit'});
-                        const revision = bridge.revision;
-                        const undoDepth = bridge.undoDepth, redoDepth = bridge.redoDepth;
-                        release(incoming);
-                        if (!await pending || bridge.project.name !== 'New peer edit' ||
-                            bridge.revision !== revision || bridge.undoDepth !== undoDepth || bridge.redoDepth !== redoDepth) return false;
-                        await bridge.undo();
-                        if (JSON.stringify(bridge.project) !== beforePeer || bridge.redoDepth !== redoDepth + 1) return false;
-                        await bridge.redo();
-                        if (bridge.project.name !== 'New peer edit' || bridge.undoDepth !== undoDepth || bridge.redoDepth !== redoDepth) return false;
-                        await bridge.checkpoint();
-                        const stored = await bridge.store.read();
-                        if (stored.latest?.project.name !== 'New peer edit') return false;
-                        await bridge.load(new Blob([incoming]));
-                        return bridge.project.name === 'Portable input' && !bridge.getStats().playing &&
-                            (await bridge.store.read()).latest?.project.name === 'Portable input';
-                    } finally {
-                        release?.('');
-                        client.close();
-                        bridge.close();
-                    }
-                }"""), 'Delayed file read must not replace a newer connected edit'
-                print('Bridge stale project read rejection and portable load: passed', flush=True)
-                check_bridge_portable_bundle(browser, origin)
-                check_bridge_recovery_rescue(browser, origin)
-                check_standalone_export(browser, origin)
-                check_standalone_instruments(browser, origin)
-                check_standalone_effects(browser, origin)
-                check_workstation_files(browser, origin)
-                check_live_media_engine(browser, origin)
-                check_attachment(browser, origin)
-                check_piano_export(browser, origin)
-                check_tool_startup_gate(browser, origin)
-                check_piano_live_history(browser, origin)
-                check_standalone_recovery_conflict(browser, origin)
-                check_standalone_navigation_guard(browser, origin)
-                check_media_mixer(browser, origin)
-                check_media_preview_timeout(browser, origin)
-                check_media_recovery(browser, origin)
-                check_media_keyboard_layout(browser, origin)
-                check_audio_editor(browser, origin)
-                check_editor_accessibility(browser, origin)
-                check_editor_recovery(browser, origin)
-                check_editor_effects(browser, origin)
-                check_recorder(browser, origin)
-                check_recorder_preview_interruption(browser, origin)
-                check_arranger(browser, origin)
-                check_arranger_preview_interruption(browser, origin)
-                # Separate deliberate failure injection from genuine native IDB tests.
-                denied = browser.new_context()
-                try:
-                    denied.add_init_script("""Object.defineProperty(globalThis, 'indexedDB', {
-                        configurable: true, get() { throw new DOMException('Test storage denial', 'SecurityError'); }
-                    });""")
-                    denied_page = denied.new_page()
-                    denied_page.goto(origin + '/piano-roll/', wait_until='domcontentloaded')
-                    expect(denied_page.locator('#feedback')).to_contain_text('recovery unavailable', timeout=15000)
-                    project = denied_page.evaluate("""async () => {
-                        const {createProject} = await import('/src/core/project.js');
-                        return {...createProject(), name: 'Portable recovery fixture'};
-                    }""")
-                    denied_page.locator('#project-file').set_input_files({
-                        'name': 'recovery.daewaeb.json', 'mimeType': 'application/json',
-                        'buffer': json.dumps(project).encode(),
-                    })
-                    expect(denied_page.locator('#project-name')).to_have_value('Portable recovery fixture')
-                    expect(denied_page.locator('#feedback')).to_contain_text('Browser recovery unavailable')
-                    print('Portable backup opening under injected storage denial: passed', flush=True)
-                finally:
-                    denied.close()
+                if index == 1:
+                    started = time.monotonic()
+                    run_rack_journey(browser_name, browser, context, origin)
+                    print(f'timing: journey {time.monotonic() - started:.1f} s', flush=True)
+                for name in names:
+                    started = time.monotonic()
+                    CHECKS[name](browser, origin)
+                    print(f'timing: {name} {time.monotonic() - started:.1f} s', flush=True)
+                if index == 1:
+                    started = time.monotonic()
+                    check_storage_denial(browser, origin)
+                    print(f'timing: check_storage_denial {time.monotonic() - started:.1f} s', flush=True)
+                print(f'{browser_name} shard {index}/{total}: {len(names)} of {len(CHECKS)} named checks'
+                      f'{" plus the journey and the storage-denial check" if index == 1 else ""} passed in '
+                      f'{time.monotonic() - started_all:.1f} s', flush=True)
             finally:
                 context.close()
                 browser.close()
@@ -3028,4 +3326,7 @@ def run(browser_name):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('browser', choices=['chromium', 'firefox', 'webkit'])
-    run(parser.parse_args().browser)
+    parser.add_argument('--shard', type=parse_shard, default=(1, 1), metavar='K/N',
+                        help='run only slice K of N of the independent checks (default 1/1: everything); every slice must run')
+    arguments = parser.parse_args()
+    run(arguments.browser, arguments.shard)

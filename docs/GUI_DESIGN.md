@@ -1,6 +1,6 @@
 # dæwæb GUI direction
 
-Status: GUI-first design exploration. The user approved the realistic rack concept and requested FL Studio functionality with Reason-style physical appearance and visible routing. Settle screens and interactions before extending the audio engine. The code now begins applying this direction to Bridge, Piano Roll, Mixer and the Effects layout preview; browser qualification and the broader DAW engines remain incomplete.
+Status: design direction, largely built. The user approved the realistic rack concept and requested FL Studio functionality with Reason-style physical appearance and visible routing. The rack page now implements it ([RACK_ARCHITECTURE.md](RACK_ARCHITECTURE.md) is the binding contract and supersedes this file's earlier "prototype" wording; the unit-by-unit description is in [BRIDGE_RACK_GUI.md](BRIDGE_RACK_GUI.md)), and every tool page uses the shared rack styling. Sections below that describe things which do not exist yet say so. Browser checks are automated in Chromium; physical-device and screen-reader acceptance is open (ROADMAP DW-052). "Feature parity with FL Studio or Reason" remains a documented target, not a claim.
 
 ## Approved reference direction
 
@@ -27,7 +27,7 @@ Every major tool has its own directly accessible page and useful standalone work
 | Recorder | Capture performances | Inputs, levels, monitoring, takes |
 | Export | Create finished files | Range, mix/stems, format and output checks |
 
-**Next detailed GUI: Arranger / Song view.** The sequencer creates phrases; the arranger places their instances in song time.
+**Built:** every row above exists as a page and as a rack unit (the Sequencer is the Piano Roll, "Instruments / effects" are the Instruments and Effects pages plus the plugin host units). **Not built:** the song-level Arranger described below (sections, MIDI clips, automation under clips, inspector, A/B alternatives) and the Sequencer's linked variations; the shipped Arranger is an eight-clip audio timeline. The sequencer creates phrases; the arranger places their instances in song time.
 
 ## Shared visual language
 
@@ -51,7 +51,7 @@ Show tool name, project name and Standalone / Connected state on every page. Des
 
 Native plugin hosting and hardware-specific I/O need a separately qualified backend or companion. Designing these controls does not mean a browser can host an arbitrary desktop plugin binary.
 
-The current prototype has synthesized Keys and Drums tracks with actual rendered waveforms. Imported audio, inserts, buses and sends remain future work.
+The standalone Mixer has synthesized Keys and Drums tracks with actual rendered waveforms, and an imported-audio mode (`/mixer/?media=1`, up to eight PCM16 tracks). The rack's Mixer unit adds a patchable stereo mix with two aux send/return pairs that exist as cabling only (no per-channel send levels, no pre/post, no group buses) and the effect units as inserts on the master chain by cabling. Buses, per-channel sends and automation are DW-051, In progress.
 
 ## Sequencer: Phrase Canvas
 
@@ -59,7 +59,7 @@ Use familiar left-to-right time and a note/drum grid. Default actions: add, move
 
 The signature idea is **linked variations with locked musical anchors**. Repeat a two-bar bass phrase four times, lock its opening note and rhythmic accents, and add a fill to the fourth repeat. Later shared edits can propagate while retaining the fill. Changed notes carry difference markers. Always identify whether an edit affects This variation or All linked repeats. Show conflicts instead of silently overwriting.
 
-Variation tools preview concrete resulting notes before Apply. Save random seeds and make rendered results predictable. Performance mode can queue a phrase for the next beat/bar with a visible countdown controlled by the Bridge. These are design proposals, not implemented features.
+Variation tools preview concrete resulting notes before Apply. Save random seeds and make rendered results predictable. Performance mode can queue a phrase for the next beat/bar with a visible countdown controlled by the Bridge. These are design proposals, not implemented features (the shipped Piano Roll has an eight-beat grid with note length and velocity, undo and no linked variations).
 
 ## Arranger / Song view
 
@@ -86,4 +86,4 @@ A distinctive later candidate is section A/B alternatives: audition a shorter in
 5. Design Recorder and Export.
 6. Walk through making a song, connecting tools, reopening projects and recovering a closed page using GUI prototypes.
 
-Acceptance now is visual and interaction clarity. Audio, crash recovery and plugin guarantees require later browser/device qualification.
+Acceptance for the design is visual and interaction clarity, checked in the real pages. Audio, crash recovery and plugin behaviour are covered by the automated suites listed in [VALIDATION.md](VALIDATION.md); physical devices are not.

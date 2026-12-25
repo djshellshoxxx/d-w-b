@@ -1,6 +1,6 @@
 # Plugin strategy
 
-The Effects rack includes CRT display housings for WebCLAP and WAM 2. Loading third-party processors and editors remains planned for both adapters. The qualification gates below define what a supported plugin build must pass.
+Both adapters are implemented. The rack's two plugin host units (HX-C for WebCLAP, HX-W for WAM 2) load the bundled catalogue in `src/plugins/registry.json`, and the host code lives in `src/plugins/` (contract: `src/plugins/host-contract.md`). The standalone Effects page still only shows empty CRT housings for the two formats; it does not host plugins. The qualification gates below define what a supported plugin build must pass, and the status section at the end says which ones the named builds have actually passed.
 
 ## Two adapters, one rack
 
@@ -37,25 +37,27 @@ Design requirements for either adapter:
 
 ## Standalone and connected tools
 
-The standalone Plugins page must audition instruments with test notes/MIDI and effects with imported audio. Its local engine owns the instances. The Effects page gives every effect its own rack slot, state, editor and ports; it must be useful for a standalone chain as well as a connected project.
+A standalone Plugins page that auditions instruments with test notes/MIDI and effects with imported audio was specified and is not built; the rack's HX-C and HX-W units do that job today (Audition key or a MIDI cable for instruments, an audio cable for effects), and the page that owns the audio session owns the instances. The Effects page gives every effect its own rack slot, state, editor and ports; it must be useful for a standalone chain as well as a connected project.
 
 In a connected studio, exactly one engine owns each shared processor. Other tool pages control that instance. Opening a close-up, moving the device or closing its editor must not instantiate another processor or reset the preset.
 
 Separate browser pages introduce an editor boundary that still needs qualification. An arbitrary WAM editor may depend on its original module and audioNode objects; a visual shell alone does not provide remote access to them. Initially keep an unqualified custom editor in its owning document and offer host parameter controls or an explicit route to that editor. The plugin's own editor on another page requires a tested adapter-specific bridge. WebCLAP's message-oriented webview is a candidate for that separation, but its lifecycle and resource handling must also be verified. Do not clone the DSP to make a second editor appear functional.
 
-## Qualification gates — all pending
+## Qualification gates and what the named builds have passed
 
-Start with one instrument and one effect for **each** adapter, using explicit versions and suitable distribution terms. This establishes narrow compatibility, not support for every plugin in either format.
+The catalogue is the set of named builds: 12 loadable WebCLAP builds (dæwæb Gain and Synth; Clack Gain and Polysynth; six Signalsmith Basics effects; the Signalsmith example effect and synth) and 2 WAM 2 builds (Burns Simple Delay and Synth-101). Two more Signalsmith note-only entries are registered `unsupported` because they have no audio port. This establishes compatibility for those builds, not for every plugin in either format. Sources, versions, hashes and licences are in [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md).
 
-- [ ] Record source, version, build target, dependencies, assets and license.
-- [ ] Prove load, audio/event routing, parameter gestures and complete disposal.
-- [ ] Prove state and assets restore after project reopen; retain missing-plugin state.
-- [ ] Prove editor open/close/reopen without processor reset or lost automation.
-- [ ] Check resize, fixed-size layouts, pointer capture, touch, keyboard and accessibility.
-- [ ] Qualify a connected editor across pages without duplicate audio ownership.
-- [ ] Check browser/device performance, suspension/recovery, and owner-page closure.
-- [ ] Verify clock mapping, reported delay, compensation, tails and render parity.
-- [ ] Check asset serving, CORS, offline behavior, and any shared-memory/isolation requirements of the selected build and host.
-- [ ] Verify plugin network behavior is consistent with the promised local-audio workflow.
+Evidence: `scripts/plugin-qa.py --mode all` (every build through the real rack runtime in Chromium, served plain, under `/d-w-b/` and cross-origin isolated), `scripts/rack-integration-qa.py` (the hosts inside the live rack: real pointer cabling, measured audio, reload, undo, corrupted assets, user plugins, 20 load/unload cycles per host), `scripts/rack-export-qa.py` (a plugin inside the offline rack render) and `tests/plugin-*.test.js`. Numbers and dates are in [VALIDATION.md](VALIDATION.md) and [PLUGIN_HOST_RESEARCH.md](PLUGIN_HOST_RESEARCH.md) section 13.
 
-No integration, browser qualification or audio testing is claimed by this document.
+- [x] Record source, version, build target, dependencies, assets and license. Done per build; five embedded-code items are flagged UNVERIFIED in the notices (the licence texts of wasi-libc, libc++, the Rust standard library and two minified helper scripts are not published with the prebuilt files).
+- [x] Prove load, audio/event routing, parameter gestures and complete disposal. Measured in Chromium (gain to the dB, instruments sounding only while their MIDI cable is patched, 20 load/unload cycles with no retained nodes). Firefox 144 ran plugin-qa with 8 checks skipped (no audio sink); WebKit was not run for plugins.
+- [x] Prove state and assets restore after project reopen; retain missing-plugin state. A reload restores plugin, cabling and state; a tampered asset, a stale hash or a missing build becomes a labelled placeholder that keeps the saved state. Plugins the user brought by URL or file are not restorable from a saved rack (only a hash of the address or bytes is kept).
+- [x] Prove editor open/close/reopen without processor reset or lost automation. Measured for four builds (WebView, WAM and parameter-panel editors): the same processor node keeps rendering through close and reopen.
+- [ ] Check resize, fixed-size layouts, pointer capture, touch, keyboard and accessibility of plugin editors. The automatic parameter panel and the host faceplates are covered by the rack's keyboard and axe checks; a plugin's own editor (third-party code) is not, and no physical touch device was used.
+- [ ] Qualify a connected editor across pages without duplicate audio ownership. Not built: a plugin's editor lives in the page that owns the audio, and no second page shows it.
+- [ ] Check browser/device performance, suspension/recovery and owner-page closure for plugins. Owner hand-over and reload are tested for the rack; plugin behaviour across a device-level suspension and sustained performance on real hardware are not.
+- [x] Verify clock mapping, reported delay, tails and render parity (compensation excluded). Timestamped automation lands on the stamped sample at 128 to 4096 frame blocks; reported latency is read and shown on the faceplate but **not compensated** by the rack; the rack export agrees with a live capture within the tolerances printed by `rack-export-qa.py`, and a build that cannot render offline (Burns Synth-101) is reported by the export instead of being dropped silently.
+- [x] Check asset serving, CORS and isolation. Served plain, under the Pages prefix and cross-origin isolated with the same result; cross-origin isolation is not needed and Pages cannot set it. There is no service worker, so the app does not run offline.
+- [x] Verify plugin network behavior is consistent with the promised local-audio workflow. Bundled builds and WCLAP files run without network imports (the module is scanned and its WASI imports are no-I/O stubs); a WCLAP editor is a sandboxed iframe with no network. A WAM the user supplies runs arbitrary JavaScript with full page privileges and is loaded only after an explicit confirmation.
+
+Known limits of hosting are listed in `src/plugins/host-contract.md` ("Known limits") and summarised in the README.
