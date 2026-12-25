@@ -750,10 +750,10 @@ export class RackStore extends EventTarget {
    * overlapping. The promise settles when a commit containing this or a newer state finished (resolves) or the
    * attempt failed (rejects; the state stays pending in memory, see {@link RackStore#pending}).
    * @param {object} rack rack state (validated; never mutated)
-   * @param {{immediate?:boolean, backup?:'pre-import', replaced?:{kept:boolean}[]}} [options] immediate skips the
+   * @param {{immediate?:boolean, backup?:'pre-import', replaced?:{rack?:object, kept:boolean}[]}} [options] immediate skips the
    *   debounce; backup keeps the rack being replaced in a labelled backup slot. A caller whose replacements can be undone
    *   gives with each save, instead of backup, those that the rack contains (`replaced`): the first commit with one that
-   *   is not yet `kept` makes the backup and sets that
+   *   is not yet `kept` makes the backup, of the `rack` that it replaced, and sets that
    * @returns {Promise<{token:string, revision:number, savedAt:string, unchanged:boolean, backups:object[], evicted:object[]}>}
    * @throws {RackError} invalid rack; {RackStoreError} 'not-loaded' | 'read-only' | 'conflict' | 'closed'
    */
@@ -848,12 +848,14 @@ export class RackStore extends EventTarget {
     const outcome = await this.#backend.run('readwrite', async kv => {
       const observed = inspectRecord(await kv.get(this.#key));
       if (!sameBase(baseOf(observed), base)) throw new RackStoreError('Another page changed the saved rack. Reload before saving.', 'conflict');
-      if (observed.state === 'ok' && observed.latest.json === job.text && !observed.bad.length) {
+      const stored = observed.latest ?? observed.previous;
+      const replaced = new Set(stored ? job.replaced.filter(item => !item.kept).map(item => (item.rack ? JSON.stringify(item.rack) : stored.json)) : []);
+      replaced.delete(job.text);
+      if (observed.state === 'ok' && observed.latest.json === job.text && !observed.bad.length && !replaced.size) {
         return { token: observed.token, revision: observed.revision, savedAt: observed.latest.savedAt, unchanged: true, created: [], evicted: [], skipped: [] };
       }
       const wanted = observed.bad.map(item => ({ reason: item.reason, source: item.source, value: item.value }));
-      const replaces = job.replaced.some(item => !item.kept);
-      if (replaces && observed.latest && observed.latest.json !== job.text) wanted.push({ reason: 'pre-import', source: 'latest', value: observed.latest.json });
+      for (const value of replaced) wanted.push({ reason: 'pre-import', source: observed.latest ? 'latest' : 'previous', value });
       const placed = wanted.length ? await this.#placeBackups(kv, wanted, savedAt) : { created: [], evicted: [], skipped: [] };
       const older = [observed.latest, observed.previous].find(item => item && item.json !== job.text);
       const record = {

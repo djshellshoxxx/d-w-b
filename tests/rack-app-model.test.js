@@ -741,6 +741,38 @@ for (const [name, replace] of [
       await page.close();
     }
 
+    // Redone together with the edit before it: the backup holds the rack that was replaced, not the one that was stored.
+    for (const first of [[], [{ type: 'bypass', id: 'delay', value: true }]]) {
+      ({ backend, page, backups } = await setup());
+      page.undo();
+      for (const command of first) page.apply(command);
+      page.apply({ type: 'bypass', id: 'comp', value: true });
+      kept = [['pre-import', serializeRack(page.state)]];
+      await page.flush();
+      heal = fail(backend, ['readwrite']);
+      await replace(page);
+      heal();
+      if (first.length) {
+        page.undo(); await page.flush(); page.undo(); await page.flush();
+        page.redo(); page.redo();
+      }
+      await page.flush();
+      assert.deepEqual(await backups(), kept);
+      await page.close();
+    }
+
+    // Another page without Web Locks stored the same rack first: this page has nothing to replace any more.
+    ({ backend, page, backups } = await setup());
+    const other = makeStore(backend, { locks: null });
+    await other.acquireWriter(); await other.load();
+    await other.save(createDefaultRack(), { immediate: true });
+    await replace(page);
+    await assert.rejects(page.release(), { code: 'conflict' });
+    await page.takeOver();
+    page.apply({ type: 'bypass', id: 'comp', value: true }); await page.flush();
+    assert.deepEqual([page.dirty, await backups()], [false, []]);
+    await page.close(); await other.close();
+
     // With a full undo history, while the stored rack cannot be read.
     ({ backend, page, backups, kept } = await setup(120));
     await page.release();
@@ -771,6 +803,18 @@ for (const [name, replace] of [
     backend.run = run;
     await page.takeOver(); await page.flush();
     assert.deepEqual([serializeRack(page.state), page.dirty, lost.length], [stored, false, 1]);
+
+    // When the stored rack turns out to be the one on screen, nothing was replaced.
+    page.apply({ type: 'bypass', id: 'comp', value: true }); page.undo(); await page.resetToDefault(); await page.flush();
+    const made = (await page.store.listBackups()).length;
+    await page.release();
+    backend.run = async () => { throw new DOMException('disk', 'UnknownError'); };
+    await page.takeOver();
+    await replace(page);
+    backend.run = run;
+    await page.takeOver();
+    page.apply({ type: 'bypass', id: 'comp', value: true }); await page.flush();
+    assert.deepEqual([page.dirty, (await page.store.listBackups()).length], [false, made]);
     await page.close();
   });
 

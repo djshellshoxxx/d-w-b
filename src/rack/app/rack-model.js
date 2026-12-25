@@ -80,8 +80,10 @@ export class RackModel extends EventTarget {
   // `takeOver` has read it.
   #unread = false;
   // Every replacement of the whole rack since the undo history began: `stands` until it is undone, `kept` once the store
-  // has the backup of the rack that it replaced.
+  // has the backup of the `rack` that it replaced.
   #replacements = [];
+  // A replacement changed nothing on screen, but may still replace a stored rack that this page has not read.
+  #blind = false;
 
   /**
    * @param {{store: import('../store.js').RackStore}} options
@@ -131,7 +133,7 @@ export class RackModel extends EventTarget {
   /** Save the rack on screen. Resolves with the store's commit, or null when it was not saved. */
   async #persist(options = {}) {
     if (this.#starting || this.#unread) {
-      this.#unsaved = this.#replaced.some(item => !item.kept) || contentOf(this.#history.state) !== contentOf(this.#loaded.rack);
+      this.#unsaved = this.#blind || this.#replaced.some(item => !item.kept) || contentOf(this.#history.state) !== contentOf(this.#loaded.rack);
       return null;
     }
     if (!this.writable || !this.#history) return null;
@@ -251,10 +253,11 @@ export class RackModel extends EventTarget {
   #adopt(result, keep = false) {
     const edited = keep && this.#unsaved;
     this.#loaded = result;
-    this.#starting = this.#unsaved = false;
+    this.#starting = this.#unsaved = this.#blind = false;
     this.#unread = !result.persistence.available;
     this.#current = this.#store.writer && !this.#unread;
     if (!keep) { this.#history = new RackHistory(result.rack); this.#replacements = []; }
+    else if (!edited) for (const item of this.#replaced) item.kept = true; // the stored rack is the one on screen
     if (result.needsSave || edited) this.#persist({ immediate: true });
     this.#emit('load');
     return result;
@@ -335,10 +338,10 @@ export class RackModel extends EventTarget {
       throw Object.assign(new Error(`The rack was not replaced, because its last changes could not be saved first. ${error.message}`, { cause: error }), { code: error.code });
     }
     this.#assertWritable();
-    const before = this.#history.state, mark = { stands: true, kept: false };
+    const mark = { rack: this.#history.state, stands: true, kept: false };
     this.#history.apply({ type: 'restore', state }, { label: name, mark });
-    // One that changes nothing on screen may still replace a stored rack that this page has not read.
-    if (this.#history.state !== before || this.#unread) this.#replacements.push(mark);
+    if (contentOf(this.#history.state) !== contentOf(mark.rack)) this.#replacements.push(mark);
+    else this.#blind = this.#unread;
     const saving = this.#persist({ immediate: true });
     this.#emit('replace');
     const commit = await saving;

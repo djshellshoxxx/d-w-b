@@ -415,6 +415,18 @@ test('a replacement that failed and was dropped leaves no backup to a later save
   assert.deepEqual(backups, []);
 });
 
+test('a replacement while only the previous generation can be read keeps that one as the replaced rack', async () => {
+  const { store, backend } = await ready();
+  const rack = createDefaultRack();
+  for (const n of [1, 2]) await store.save(variant(rack, n), { immediate: true });
+  backend.plant('rack:main', { ...primary(backend), latest: { json: '{', savedAt: 'x' } });
+  await store.load({ discardPending: true });
+  const { backups } = await store.save(rack, { immediate: true, backup: 'pre-import' });
+  const kept = backups.find(item => item.reason === 'pre-import');
+  assert.equal(backups.length, 2);
+  assert.equal((await store.readBackup(kept.slot)).text, JSON.stringify(variant(rack, 1)));
+});
+
 test('a replacement by the rack that is stored already keeps the generation before it', async () => {
   const { store, backend } = await ready();
   const rack = createDefaultRack();

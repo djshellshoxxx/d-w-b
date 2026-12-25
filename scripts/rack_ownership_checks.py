@@ -233,6 +233,12 @@ def check_unit_that_goes(page):
     assert page.evaluate('() => window.__dawRack.state.cabinets') == order, 'the press on another unit moved it'
     page.evaluate("() => window.__dawRack.dispatch({type: 'removeDevice', id: 'comp'})")
     expect(page.locator('.dwb-menu')).to_have_count(0)
+    # The same for a move by keyboard.
+    page.locator(handle.format('delay')).first.click()
+    page.locator('.dwb-menu [data-key="move"]').click()
+    expect(page.locator('.dwb-insert')).to_have_count(1)
+    page.evaluate("() => window.__dawRack.dispatch({type: 'removeDevice', id: 'delay'})")
+    expect(page.locator('.dwb-insert')).to_have_count(0)
 
 
 def check_two_tabs(context, origin, problems):

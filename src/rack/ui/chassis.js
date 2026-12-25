@@ -142,8 +142,9 @@ export class RackView {
     const diff = prev ? keyedDiff(prev.devices, state.devices) : { added: state.devices.map(d => d.id), removed: [], changed: [], order: false };
     for (const id of diff.removed) {
       if (this.#menu?.id === id) this.closeMenu(false);
-      if ([this.#press, this.#drag, this.#kmove].some(move => move?.id === id)) this.#cancelDrag();
+      if (this.#press?.id === id || this.#drag?.id === id) this.#cancelDrag();
       this.#destroyUnit(id);
+      if (this.#kmove?.id === id) this.#clearKeyboardMove(true);
     }
     for (const device of state.devices) {
       let rec = this.#units.get(device.id);
