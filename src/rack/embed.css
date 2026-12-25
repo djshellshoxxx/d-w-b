@@ -23,7 +23,9 @@ html.dwb-embed .skip-link {
 }
 
 /* ---- page headings: visually hidden, still announced ---- */
-html.dwb-embed .tool-heading > :not(.tool-connection),
+/* Hide the heading's children only when the heading itself stays (it carries the Bridge connection controls);
+   otherwise the heading is the one visually-hidden box, so nesting a second 1px box would collapse the h1 to 0x0. */
+html.dwb-embed .tool-heading:has(> .tool-connection) > :not(.tool-connection),
 html.dwb-embed .tool-heading:not(:has(> .tool-connection)),
 html.dwb-embed .effects-title > :not(.preview-disclosure) {
   position: absolute !important;

@@ -363,7 +363,7 @@ html.dwb-embed .tool-shell::before {
 }
 html.dwb-embed .tool-rack { padding-top: var(--dwb-tool-gap); gap: var(--dwb-tool-gap); }
 html.dwb-embed .tool-heading { padding: 8px calc(var(--dwb-tool-pad-x) + 4px); min-height: 0; }
-html.dwb-embed .tool-heading:not(:has(> .tool-connection)) { display: none !important; }
+/* A heading without Bridge controls is visually hidden by embed.css (kept for assistive tech): never display:none it, or the page loses its h1. */
 
 /* ------------------------------------------------------------------ user and device modes */
 @media (prefers-reduced-motion: no-preference) {
