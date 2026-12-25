@@ -1,6 +1,6 @@
 # Installation and setup
 
-**In a browser.** Open the [hosted studio](https://djshellshoxxx.github.io/d-w-b/) and choose a tool from Bridge. Each workspace can also be bookmarked directly. Press a play or audition control to enable audio. Recorder asks for microphone access when you explicitly start a take.
+**In a browser.** Open the [hosted studio](https://djshellshoxxx.github.io/d-w-b/). The home page is the rack, a studio of units with a front and a rear; a unit's Open key shows its tool as a close-up. Each workspace can also be bookmarked directly. Press a play or audition control to enable audio. Recorder asks for microphone access when you explicitly start a take.
 
 **On your computer.** Install Git and Node.js 20 or newer. The app has no production npm dependencies and can run from a local checkout.
 

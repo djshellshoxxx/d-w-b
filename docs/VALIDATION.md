@@ -53,9 +53,9 @@ What a push or pull request runs, all jobs side by side on their own runners. Ev
 | --- | --- | --- |
 | `node` | `npm test` | 1 |
 | `browser` | `scripts/browser-smoke.py <browser> --shard K/N` | Chromium 1, Firefox 2 slices, WebKit 3 slices |
-| `rack-qa` | The Chromium suites of the rack, below | 5 legs |
+| `rack-qa` | The Chromium suites of the rack, below | 9 legs |
 | `pages-package` | Stages the Pages package and runs `scripts/pages-smoke.py` against it | 1 |
-| `pages-deploy` | Publication, only for a manual run on `main` with `publish_pages` enabled; needs all four jobs above | 1 |
+| `pages-deploy` | Publication, only for a manual run on `main` with `publish_pages` enabled; needs `node`, `browser`, `rack-qa` and `pages-package` (every leg and slice of them) | 1 |
 
 The `rack-qa` legs and what each runs (a failing exit status, an unknown suite name, or any `SKIP` row in a suite's output fails the leg; every suite of a leg still runs):
 
@@ -66,10 +66,14 @@ The `rack-qa` legs and what each runs (a failing exit status, an unknown suite n
 | devices c2 and audio | `scripts/rack-devices-c2-qa.py` (the nine WS-C2 fronts), `scripts/rack-audio-qa.py` (offline renders and the live engine) |
 | app and sync | `scripts/rack-app-qa.py` (the rack page), `scripts/rack-sync-qa.py` (sync client and the Effects close-up) |
 | plugins | `scripts/plugin-qa.py --mode all` (every bundled plugin served plain at `/`, under `/d-w-b/` through `scripts/serve-prefix.mjs`, and cross-origin isolated) |
+| fuzz and recorder | `scripts/rack-fuzz-qa.py` (seeded random rack commands, hostile sync traffic, hostile stored records, tab races), `scripts/rack-recorder-qa.py` (real Rec / Stop keys with Chrome's fake media device, plain and under `/d-w-b/`) |
+| export | `scripts/rack-export-qa.py` (rack export against a live capture; needs numpy, which only this leg installs, pinned) |
+| integration plain | `scripts/rack-integration-qa.py --modes plain` (every bundled plugin inside the live rack, real pointer cabling, measured audio, reload, undo, corrupted assets, user plugins, load/unload cycles; served by `scripts/serve.mjs`) |
+| integration prefix | `scripts/rack-integration-qa.py --modes prefix` (the same journeys under `/d-w-b/` through `scripts/serve-prefix.mjs`) |
 
 The `rack-qa` job checks out the full history (`fetch-depth: 0`). `scripts/rack-audio-qa.py` compares the offline effects render with the version from before `effects-render.js` shared `effects-nodes.js`, which it reads with `git show`; in the depth-1 clone that `actions/checkout` makes by default it finds none, reports `SKIP` for scenario S7, and a `SKIP` fails the leg.
 
-`scripts/rack-integration-qa.py` (the real-plugin journeys inside the live rack) is not in the matrix yet: it took 317 s on the measuring machine and was still failing (the WebCLAP catalogue load and the plugin-editor checks) while it was being written. When it passes, add it as a sixth leg with `suites: 'integration'` and a `case` line in the `rack-qa` step (`scripts/rack-integration-qa.py --shots "$shots/integration"`); the step already rejects an unknown suite name instead of ignoring it. The accessibility scans need axe-core, so the job installs the exact version the suites were written against (`axe-core@4.14.1`, `--ignore-scripts`) and sets `AXE_CORE`; without it each suite would report SKIP and fail the leg.
+Four legs were added last, sized from the local durations in the next section: `integration` is the longest suite (about 7 minutes for both serving modes), so it is two legs, `integration plain` (`--modes plain`) and `integration prefix` (`--modes prefix`, the `/d-w-b/` copy that ships the same files as the Pages archive), each about half of that; `export` is the only leg that installs a Python package besides Playwright (`numpy==2.2.6`, through a `matrix.numpy` flag); `fuzz and recorder` pair the two shortest suites so a runner is not spent on each. Splitting the browser job by browser slices and these suites by leg is the same rule: nothing is dropped, and a suite appears in exactly one leg (the two integration legs together cover both modes). A new suite needs a `matrix` entry and a `case` line in the `rack-qa` step; the step rejects an unknown suite name instead of ignoring it. The accessibility scans need axe-core, so the job installs the exact version the suites were written against (`axe-core@4.14.1`, `--ignore-scripts`) and sets `AXE_CORE`; without it each suite would report SKIP and fail the leg.
 
 Run a suite on a workstation the way a leg does (install axe-core once, outside the checkout, then point the suites at it):
 
@@ -79,6 +83,10 @@ export AXE_CORE="$TMPDIR/axe/node_modules/axe-core/axe.min.js"
 python scripts/rack-ui-qa.py --shots "$TMPDIR/shots"      # also rack-devices-qa, rack-devices-c2-qa, rack-app-qa, rack-sync-qa
 python scripts/rack-audio-qa.py
 python scripts/plugin-qa.py --mode all
+python scripts/rack-fuzz-qa.py
+python scripts/rack-recorder-qa.py --shots "$TMPDIR/shots/recorder"      # Chrome's fake media device, plain and /d-w-b/
+python -m pip install numpy==2.2.6 && python scripts/rack-export-qa.py --shots "$TMPDIR/shots/export"
+python scripts/rack-integration-qa.py --shots "$TMPDIR/shots/integration"      # both modes; --modes plain or --modes prefix for one
 python scripts/browser-smoke.py webkit --shard 2/3          # one slice; run 1/3, 2/3 and 3/3 for the whole suite
 ```
 
@@ -117,8 +125,14 @@ Measured locally on four cores shared with other work (load average 2 to 8), Chr
 | `rack-ui-qa.py` / `rack-devices-qa.py` / `rack-devices-c2-qa.py` | 82 / 102 / 91 s |
 | `rack-app-qa.py` / `rack-sync-qa.py` / `rack-audio-qa.py` | 64 / 43 / 17 s |
 | `plugin-qa.py` plain, prefix, coi | 20, 21, 21 s as three runs; 65 s as `--mode all` (1002 checks, none skipped) |
+| `rack-fuzz-qa.py` | 157 s |
+| `rack-recorder-qa.py` (both serving modes, 118 checks) | 57 to 60 s on the CI-like setup below; 78 s when it ran next to other jobs |
+| `rack-export-qa.py` (both modes, 112 checks and 12 INFO rows) | 179 to 188 s |
+| `rack-integration-qa.py --modes plain` / `--modes prefix` (123 checks each) | 209 s / 206 s as two runs one after the other; 408 s for both modes in one run (246 checks) |
 
-Estimate, not measured on CI: each runner spends about 45 to 70 s on checkout, Node, Python, Playwright and the browser install before its suites start. Splitting the browser matrix should put the slowest job at roughly 3 to 4 minutes (WebKit slice about 100 s plus setup, against about 15 min before), the slowest rack QA leg at about 3 minutes (about 110 s of suites plus setup), and the package job beside them. That is about 4 minutes, with the rack QA suites added and the Pages package no longer waiting for the other jobs. The next hosted run replaces these estimates; record it here.
+The four newest suites were run on 2026-12-25 on that same machine and tree, one after the other with nothing else running unless stated. The recorder and export runs used what a CI leg has: Playwright 1.57.0 with Chromium's headless shell (`chromium_headless_shell` from the Playwright cache, the browser `chromium.launch()` picks) and `numpy==2.2.6` (the newest numpy that has a Python 3.12 wheel for the runner; the local default numpy 2.5.3 gave the same export result, 112 passed). The recorder suite failed once in its first timing run (`plain/record: the unit reports a non-zero level while recording, and the real analyser agrees`, 117 of 118 passed) while the machine was also installing packages. Cause, found by repeating that scenario: Chrome's default fake microphone only beeps for a few milliseconds twice a second, and the rack's meter is an instantaneous analyser read every 100 ms, so about one run in three never read a beep. The suite now feeds Chrome a steady 440 Hz tone (`--use-file-for-fake-audio-capture`); six repeats of that scenario, two full recorder runs and the later timing run all passed (118 of 118). The assertion itself is unchanged. This was measured on one machine; it is not a promise about CI timing or about every future Chromium.
+
+Estimate, not measured on CI: each runner spends about 45 to 70 s on checkout, Node, Python, Playwright and the browser install before its suites start. Splitting the browser matrix should put the slowest job at roughly 3 to 4 minutes (WebKit slice about 100 s plus setup, against about 15 min before), the slowest rack QA leg at about 4 to 5 minutes (the integration legs: about 210 s of suites plus setup; the export leg is about 190 s plus setup and the numpy install), and the package job beside them. That is about 4 to 5 minutes with the rack QA suites added and the Pages package no longer waiting for the other jobs, if the runners are as fast as this machine (a shared 4-core box); a hosted runner may be slower. Running all four of the newest suites as one leg would take about 12 minutes of suites (157 + 60 + 190 + 410 s), which is why they are split. The next hosted run replaces these estimates; record it here.
 
 ## December 2 browser DAW
 

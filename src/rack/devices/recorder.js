@@ -3,6 +3,8 @@
 // reported state, INPUT and MONITOR knobs, a horizontal stereo ladder from the real input peaks, a 48 V key that is
 // honestly disabled unless the host reports it can switch phantom power (browsers cannot), and the front MIC (XLR),
 // LINE IN and PHONES jacks. The screen opens the Recorder close-up (action `open`).
+// Keys in the rack page: REC arms the input, a second REC records (plain capture, no latency alignment), STOP commits the take
+// (src/rack/app/recorder-host.js); PLAY and the screen open the close-up.
 // Telemetry: see live-contract `recorder` (state, elapsedSec, peak, peakL, peakR, inputs, channels, phantomSupported). MIT licence.
 import {
   panel, wireLifecycle, makeAction, ensureDeviceStyles, h, segment, ladder, chip, linkStatus, tintPanel, sectionItems, stateKey, decorateKnob,

@@ -1,15 +1,13 @@
-import { RecorderTake } from './core/recorder-take.js';
 import { resumePreviewContext } from './core/media-preview.js';
 import { RecorderRecoveryStore } from './core/recorder-recovery.js';
-import { RecorderDraftStore, draftCheckpointDue } from './core/recorder-draft.js';
+import { RecorderDraftStore } from './core/recorder-draft.js';
+import { RecorderCapture, RecorderKeeper } from './recorder-core.js';
+// The capture state machine and the take keeper (recovery record, active-take draft) live in recorder-core.js, which
+// the rack's Recorder unit shares. This file is the page: DOM, texts, the input list, audition and download.
 const $=id=>document.getElementById('rec-'+id);
 const AudioContextClass=globalThis.AudioContext||globalThis.webkitAudioContext;
-let active=null,last=null,dirty=false,preview=null,previewSource=null,previewGeneration=0,deviceGeneration=0;
-const recovery=new RecorderRecoveryStore();
-const drafts=new RecorderDraftStore();
-let draftAvailable=false,draftToken=null,draftTake=null;
+let last=null,dirty=false,preview=null,previewSource=null,previewGeneration=0,deviceGeneration=0;
 const draftStatus=(text,t)=>{$('draft-status').textContent=text;$('draft-status').dataset.tone=t||'';};
-let restoring=true,saving=false,knownBaseline=false,recoveryToken=null;
 const tone=(el,t)=>{el.dataset.tone=t||'';};
 const recoveryStatus=(text,t)=>{$('recovery').textContent=text;tone($('recovery'),t);};
 // Panel-lamp phase for the stylesheet only (REC lamp / key latch); the status text stays the source of truth.
@@ -33,18 +31,19 @@ function clock(seconds,fill){
   $('clock').parentElement.style.setProperty('--t',Math.max(0,Math.min(1,fill)));
 }
 function controls(){
-  $('start').disabled=restoring||saving||!!active||!!draftTake; $('stop').disabled=!active;
-  $('draft-download').disabled=!draftTake;
-  $('draft-discard').disabled=restoring||saving||!!active||!draftTake||!draftAvailable;
-  $('input').disabled=restoring||!!active; $('devices').disabled=restoring||!!active;
-  $('play').disabled=!!active||!last; $('pause').disabled=!preview; $('save').disabled=!last;
+  const active=capture.active;
+  $('start').disabled=keeper.restoring||keeper.saving||active||!!keeper.draftTake; $('stop').disabled=!active;
+  $('draft-download').disabled=!keeper.draftTake;
+  $('draft-discard').disabled=!keeper.canDiscard||active;
+  $('input').disabled=keeper.restoring||active; $('devices').disabled=keeper.restoring||active;
+  $('play').disabled=active||!last; $('pause').disabled=!preview; $('save').disabled=!last;
 }
 async function devices(){
-  if(active)return;
+  if(capture.active)return;
   const token=++deviceGeneration;
   try{
     const list=await navigator.mediaDevices.enumerateDevices();
-    if(active||token!==deviceGeneration)return;
+    if(capture.active||token!==deviceGeneration)return;
     const previous=$('input').value;
     $('input').replaceChildren(new Option('System default',''));
     for(const d of list.filter(d=>d.kind==='audioinput'&&d.deviceId&&d.deviceId!=='default'))
@@ -52,202 +51,90 @@ async function devices(){
     if([...$('input').options].some(o=>o.value===previous))$('input').value=previous;
   }catch(e){feedback('Input list unavailable: '+e.message,'error');}
 }
-function release(s){
-  clearTimeout(s.timer);
-  clearInterval(s.contextWatch);
-  if(s.node){s.node.port.onmessage=null;s.node.port.close();s.node.onprocessorerror=null;s.node.disconnect();}
-  s.source?.disconnect();
-  for(const t of s.stream?.getTracks()||[])t.stop();
-  if(s.context){s.context.onstatechange=null;s.context.close().catch(()=>{});}
-}
 function showTake(take){
   last=take;dirty=true;$('take').dataset.has='1';clock(take.frames/take.sampleRate,take.frames/(60*take.sampleRate));
   $('take').textContent=take.frames+' frames · '+take.sampleRate+' Hz · '+take.channels.length+' channel(s)';
 }
-async function checkpoint(take){
-  if(!knownBaseline){recoveryStatus('Local recovery unavailable. Download this take; stored audio has not been overwritten.','warn');return false;}
-  recoveryStatus('Saving local recovery…');
-  try{
-    recoveryToken=await recovery.save(await take.wav.arrayBuffer(),recoveryToken);
-    return true;
-  }catch(error){
-    knownBaseline=false;
-    recoveryStatus('Recovery not saved: '+error.message+' Download WAV to preserve this take.','warn');
-    return false;
-  }
-}
-function checkpointDraft(s){
-  if(!draftAvailable||s.pendingDraft||!draftCheckpointDue(s.take.frames,s.take.sampleRate,s.draftFrames||0))return;
-  s.pendingDraft=(async()=>{
-    try{
-      const take=s.take.checkpoint();
-      const bytes=await take.wav.arrayBuffer();
-      draftToken=await drafts.save(bytes,draftToken);
-      s.savedDraft=take;s.draftFrames=take.frames;
-      draftStatus('Active recovery saved: '+take.frames+' frames. Newer samples may not survive a crash.');
-    }catch(error){
-      draftAvailable=false;
-      draftStatus('Active recovery not updated: '+error.message+' Recording continues; download the finalized WAV.','warn');
-    }
-  })().finally(()=>{s.pendingDraft=null;});
-}
-function showDraft(take){
-  draftTake=take;
-  draftStatus('Recovered active recording: '+take.frames+' frames. '+(draftAvailable
+function showDraft(take,discardable){
+  draftStatus('Recovered active recording: '+take.frames+' frames. '+(discardable
     ? 'Download or explicitly discard before recording again.'
     : 'Download this partial recording before reloading. Discard is unavailable in this page.')+' The finalized take is unchanged.');
 }
-async function persistFinished(s,take){
-  saving=true;controls();
-  try{
-    const committed=await checkpoint(take);
-    await s.pendingDraft;
-    if(s.savedDraft){
-      if(committed&&draftAvailable){
-        try{
-          draftToken=await drafts.discard(draftToken);
-          draftStatus('No active recovery pending.');
-        }catch(error){
-          draftAvailable=false;showDraft(s.savedDraft);
-          draftStatus('Active recovery could not be cleared: '+error.message+' Download if needed, then reload.','warn');
-        }
-      }else showDraft(s.savedDraft);
+// Texts for the keeper's events (the core reports facts, this page words them).
+const keeper=new RecorderKeeper({
+  recovery:new RecorderRecoveryStore(),drafts:new RecorderDraftStore(),
+  hooks:{
+    onChange:()=>controls(),
+    onRecovery(e){
+      switch(e.kind){
+        case 'restored':
+          showTake(e.take);
+          recoveryStatus(e.recoveredPrevious?'Recovered previous valid take; latest snapshot was invalid. Download a backup.':'Recovered last locally saved take. Download a backup.');break;
+        case 'empty':recoveryStatus('No local take saved yet.');break;
+        case 'read-failed':recoveryStatus('Local recovery unavailable: '+e.error.message+' Record and download manually.','warn');break;
+        case 'no-baseline':recoveryStatus('Local recovery unavailable. Download this take; stored audio has not been overwritten.','warn');break;
+        case 'saving':recoveryStatus('Saving local recovery…');break;
+        case 'save-failed':recoveryStatus('Recovery not saved: '+e.error.message+' Download WAV to preserve this take.','warn');break;
+        case 'saved':recoveryStatus('Local recovery saved. Download a separate WAV backup.');break;
+      }
+    },
+    onDraft(e){
+      switch(e.kind){
+        case 'none':case 'cleared':case 'discarded':draftStatus('No active recovery pending.');break;
+        case 'recovered':showDraft(e.take,e.discardable);break;
+        case 'read-failed':draftStatus('Active recovery unavailable: '+e.error.message+' Recording and WAV download remain available.','warn');break;
+        case 'saved':draftStatus('Active recovery saved: '+e.take.frames+' frames. Newer samples may not survive a crash.');break;
+        case 'save-failed':draftStatus('Active recovery not updated: '+e.error.message+' Recording continues; download the finalized WAV.','warn');break;
+        case 'clear-failed':draftStatus('Active recovery could not be cleared: '+e.error.message+' Download if needed, then reload.','warn');break;
+        case 'discard-failed':draftStatus('Active recovery not discarded: '+e.error.message+' Download if needed, then reload.','warn');break;
+        case 'unacknowledged':draftStatus('No active recovery was acknowledged for the failed take.');break;
+      }
     }
-    // Do not advertise a completed checkpoint while its partial-take cleanup is pending.
-    // Reloading at that point can recover the just-finalized draft and block a new take.
-    if(committed)recoveryStatus('Local recovery saved. Download a separate WAV backup.');
-  }finally{saving=false;controls();}
-}
+  }
+});
 async function discardDraft(){
-  if(restoring||saving||active||!draftTake||!draftAvailable)return;
+  if(keeper.restoring||keeper.saving||capture.active||!keeper.draftTake||!keeper.draftAvailable)return;
   if(!confirm('Discard the local partial recording? Download it first if needed.'))return;
-  saving=true;controls();
-  try{
-    draftToken=await drafts.discard(draftToken);
-    draftTake=null;draftStatus('No active recovery pending.');
-  }catch(error){
-    draftAvailable=false;
-    draftStatus('Active recovery not discarded: '+error.message+' Download if needed, then reload.','warn');
-  }finally{saving=false;controls();}
+  await keeper.discardDraft();
 }
 async function restore(){
   controls();state('Loading local recovery…');
-  try{
-    const result=await recovery.read();
-    recoveryToken=result.token;knownBaseline=true;
-    if(result.take){
-      showTake(result.take);
-      recoveryStatus(result.recoveredPrevious?'Recovered previous valid take; latest snapshot was invalid. Download a backup.':'Recovered last locally saved take. Download a backup.');
-    }else recoveryStatus('No local take saved yet.');
-  }catch(error){recoveryStatus('Local recovery unavailable: '+error.message+' Record and download manually.','warn');}
-  try{
-    const result=await drafts.read();
-    draftToken=result.token;draftAvailable=true;
-    if(result.take)showDraft(result.take);
-    else draftStatus('No active recovery pending.');
-  }catch(error){draftStatus('Active recovery unavailable: '+error.message+' Recording and WAV download remain available.','warn');}
-  finally{restoring=false;state('Ready. Microphone permission is requested only when starting.');controls();devices();}
+  await keeper.restore();
+  state('Ready. Microphone permission is requested only when starting.');controls();devices();
 }
-// Finalization can fail after a partial checkpoint has been queued. Keep the
-// start gate closed until that write settles, then expose the acknowledged draft
-// rather than allowing the next recording to replace it without review.
-async function retainFailedDraft(s){
-  saving=true;controls();
-  try{
-    await s.pendingDraft;
-    if(s.savedDraft)showDraft(s.savedDraft);
-    else draftStatus('No active recovery was acknowledged for the failed take.');
-  }finally{saving=false;controls();}
-}
-function finish(s,reason,keep=true){
-  if(active!==s)return;
-  active=null;release(s);
-  $('level').value=0;meter(0,true);
-  if(keep&&s.take?.frames){
-    try{
-      const take=s.take.finish(); showTake(take);
+const capture=new RecorderCapture({hooks:{
+  onPhase(phase){
+    if(phase==='requesting'){
+      ++deviceGeneration;controls();feedback('');
+      $('progress').textContent='0 frames';clock(0,0);meter(0,true);state('Requesting microphone access…');
+    }else if(phase==='recording')state('Recording');
+    else if(phase==='finalizing')state('Finalizing recording…');
+  },
+  onChunk({session:s}){
+    $('level').value=s.take.peak;meter(s.take.peak);clock(s.take.frames/s.take.sampleRate,s.take.frames/s.take.limit);
+    $('progress').textContent=s.take.frames+' frames · '+(s.take.frames/s.take.sampleRate).toFixed(2)+' s';
+    keeper.checkpointDraft(s);
+  },
+  onEnd({session:s,reason,outcome,take,error}){
+    $('level').value=0;meter(0,true);
+    if(outcome==='take'){
+      showTake(take);
       state(reason==='limit'?'Recording reached the 60 second limit.':reason==='stopped'?'Recording stopped.':'Recording interrupted; captured portion retained.');
       feedback((reason==='stopped'||reason==='limit'?'':reason+'. ')+'Download WAV to keep this take.',reason==='stopped'||reason==='limit'?'':'warn');
-      void persistFinished(s,take);
-    }catch(e){state('Recording could not be finalized.');feedback(e.message,'error');void retainFailedDraft(s);}
-  }else{
-    state(reason==='stopped'?'Recording canceled.':'Recording unavailable or interrupted.');
-    feedback(reason==='stopped'?'Previous take preserved.':reason+' Previous take preserved.',reason==='stopped'?'':'error');
+      void keeper.commit(s,take);
+    }else if(outcome==='finalize-failed'){state('Recording could not be finalized.');feedback(error.message,'error');void keeper.retainFailed(s);}
+    else{
+      state(reason==='stopped'?'Recording canceled.':'Recording unavailable or interrupted.');
+      feedback(reason==='stopped'?'Previous take preserved.':reason+' Previous take preserved.',reason==='stopped'?'':'error');
+    }
+    controls();devices();
   }
-  controls();devices();
-}
-function stopCapture(reason='stopped'){
-  const s=active;if(!s)return;
-  if(!s.node){finish(s,reason,false);return;}
-  // A suspended/closed context cannot be relied on to flush its worklet.
-  // Release the input immediately and keep all complete PCM chunks already received.
-  if(s.context.state!=='running'){finish(s,reason,true);return;}
-  if(s.stopping)return;
-  s.stopping=true;s.reason=reason;
-  state('Finalizing recording…');
-  try{s.node.port.postMessage('stop');}
-  catch{finish(s,'Capture finalization unavailable',true);return;}
-  s.timer=setTimeout(()=>finish(s,'Capture finalization timed out',true),3000);
-}
+}});
 async function start(){
-  if(active||restoring||saving||draftTake)return;
+  if(capture.active||!keeper.canStart)return;
   if(dirty&&!confirm('Replace the unsaved take if this recording succeeds?'))return;
   stopPreview();
-  const s={};active=s;++deviceGeneration;controls();feedback('');
-  $('progress').textContent='0 frames';clock(0,0);meter(0,true);state('Requesting microphone access…');
-  try{
-    if(!AudioContextClass||!globalThis.AudioWorkletNode||!navigator.mediaDevices?.getUserMedia)
-      throw new Error('Recording requires a secure origin and AudioWorklet support.');
-    s.context=new AudioContextClass();
-    s.take=new RecorderTake(s.context.sampleRate);
-    await resumePreviewContext(s.context);
-    if(active!==s)return;
-    const id=$('input').value;
-    const stream=await navigator.mediaDevices.getUserMedia({audio:{
-      ...(id?{deviceId:{exact:id}}:{}),channelCount:{ideal:2},
-      echoCancellation:{ideal:false},noiseSuppression:{ideal:false},autoGainControl:{ideal:false}
-    },video:false});
-    if(active!==s){stream.getTracks().forEach(t=>t.stop());return;}
-    s.stream=stream;
-    for(const t of stream.getAudioTracks())t.addEventListener('ended',()=>{
-      if(active===s)finish(s,'Input disconnected',true);
-    },{once:true});
-    if(!stream.getAudioTracks().some(t=>t.readyState==='live'))throw new Error('No live input track.');
-    await s.context.audioWorklet.addModule(new URL('./recorder-worklet.js',import.meta.url));
-    if(active!==s)return;
-    if(s.context.state!=='running'||!stream.getAudioTracks().some(t=>t.readyState==='live'))
-      throw new Error('Audio input or context interrupted during setup.');
-    s.source=s.context.createMediaStreamSource(stream);
-    s.node=new AudioWorkletNode(s.context,'local-recorder',{numberOfInputs:1,numberOfOutputs:1,
-      outputChannelCount:[1],channelCountMode:'max',processorOptions:{maxFrames:s.take.limit}});
-    s.node.port.onmessage=e=>{
-      if(active!==s)return;
-      try{
-        if(e.data.type==='pcm'){
-          s.take.append(e.data.channels);
-          $('level').value=s.take.peak;meter(s.take.peak);clock(s.take.frames/s.take.sampleRate,s.take.frames/s.take.limit);
-          $('progress').textContent=s.take.frames+' frames · '+(s.take.frames/s.take.sampleRate).toFixed(2)+' s';
-          checkpointDraft(s);
-        }else if(e.data.type==='end')finish(s,s.reason||e.data.reason,true);
-      }catch(error){finish(s,error.message,true);}
-    };
-    s.node.onprocessorerror=()=>finish(s,'Audio processor interrupted',true);
-    const checkCaptureContext=()=>{
-      if(active!==s)return;
-      if(!s.stream.getAudioTracks().every(t=>t.readyState==='live')){
-        finish(s,'Input disconnected',true);return;
-      }
-      if(s.context.state!=='running')stopCapture('Audio device interrupted');
-    };
-    s.context.onstatechange=checkCaptureContext;
-    // A stopped track may not dispatch ended (including explicit stop()).
-    // Do not depend on a disconnected input worklet flushing its final block.
-    // Check only during capture; release() clears the timer on every exit path.
-    s.contextWatch=setInterval(checkCaptureContext,100);
-    // The worklet emits only zeros. Connecting it keeps capture running; no microphone monitoring.
-    s.source.connect(s.node);s.node.connect(s.context.destination);
-    state('Recording');
-  }catch(e){if(active===s)finish(s,e.message,false);}
+  await capture.start({deviceId:$('input').value});
 }
 function stopPreview(){
   previewGeneration++; const c=preview,source=previewSource;preview=null;previewSource=null;
@@ -255,7 +142,7 @@ function stopPreview(){
   if(c){c.onstatechange=null;c.close().catch(()=>{});}controls();
 }
 async function play(){
-  if(active||!last)return;stopPreview();
+  if(capture.active||!last)return;stopPreview();
   const token=previewGeneration,take=last;
   try{
     const c=preview=new AudioContextClass();controls();await resumePreviewContext(c);
@@ -273,7 +160,7 @@ async function play(){
     checkPreviewContext();
   }catch(e){if(token===previewGeneration){stopPreview();feedback(e.message,'error');}}
 }
-$('devices').onclick=devices;$('start').onclick=start;$('stop').onclick=()=>stopCapture();
+$('devices').onclick=devices;$('start').onclick=start;$('stop').onclick=()=>capture.stop();
 $('play').onclick=play;$('pause').onclick=stopPreview;
 function downloadWav(take,name){
   const url=URL.createObjectURL(take.wav),a=document.createElement('a');
@@ -284,13 +171,12 @@ $('save').onclick=()=>{
   if(!last)return;downloadWav(last,'daewaeb-take.wav');
   feedback('WAV download requested. Verify the file before closing.');
 };
-$('draft-download').onclick=()=>{if(draftTake)downloadWav(draftTake,'daewaeb-partial-take.wav');};
+$('draft-download').onclick=()=>{if(keeper.draftTake)downloadWav(keeper.draftTake,'daewaeb-partial-take.wav');};
 $('draft-discard').onclick=discardDraft;
-window.addEventListener('beforeunload',e=>{if(active||dirty){e.preventDefault();e.returnValue='';}});
+window.addEventListener('beforeunload',e=>{if(capture.active||dirty){e.preventDefault();e.returnValue='';}});
 window.addEventListener('pagehide',event=>{
-  const s=active;
-  if(s&&event.persisted)finish(s,'Page suspended',true);
-  else if(s){active=null;release(s);}
+  if(event.persisted)capture.interrupt('Page suspended');
+  else capture.abandon();
   stopPreview();
 });
 window.addEventListener('pageshow',event=>{if(event.persisted){controls();devices();}});

@@ -44,6 +44,15 @@ export function createMicCapture(context, { mediaDevices, destinationNode, onSta
         stream = media;
         source = context.createMediaStreamSource(media);
         source.connect(destinationNode);
+        // A device that goes away (unplugged, revoked) ends its tracks: say so instead of staying "live" on silence.
+        for (const track of media.getAudioTracks?.() ?? []) {
+          track.addEventListener?.('ended', () => {
+            if (mine !== epoch || stream !== media) return;
+            epoch++;
+            stopStream();
+            set('error', 'The input device was disconnected.');
+          }, { once: true });
+        }
         set('live');
       } catch (error) {
         if (mine !== epoch) return status;

@@ -21,6 +21,9 @@ import { StudioDialog } from './app/panels.js';
 import { createActions, toolOfKind, collectActionNames } from './app/actions.js';
 import { RackSyncHost } from './app/rack-sync.js';
 import { createPluginPersistence, PERSIST_INTERVAL_MS } from './app/persist.js';
+import { createExportHost } from './app/export-host.js';
+import { downloadBlob } from '../core/project-controller.js';
+import { RecorderHost } from './app/recorder-host.js';
 import { createOverlayCache, routeCommand, isTransientCommand, freshState } from './app/mappings.js';
 import { buildLive } from './app/live.js';
 import { getKind } from './core/device-kinds.js';
@@ -108,7 +111,7 @@ export async function bootRack(options = {}) {
   const rackEl = h('main', { id: 'rack', tabindex: '-1' });
   const shell = h('div', { class: 'dwb-shell' }, bar, trayHost, rackEl);
   mount.append(shell);
-  const trayView = new StatusTray(trayHost, tray, { onAction: id => { if (id === 'claim') claim(); } });
+  const trayView = new StatusTray(trayHost, tray, { onAction: id => { if (id === 'claim') claim(); else recorder.action(id); } });
 
   // ------------------------------------------------------------------ helpers
   const owner = () => session.owner;
@@ -123,9 +126,17 @@ export async function bootRack(options = {}) {
   };
   const announce = text => view?.announce(text);
 
+  /** What the Export unit shows: the Studio's project export while it runs, else the rack export host's job (app/export-host.js). */
+  function exportTelemetry() {
+    if (exportInfo.state === 'rendering' || exportInfo.shown === 'studio') return { state: exportInfo.state };
+    const job = exportHost.info;
+    return job.state === 'idle' ? { state: exportInfo.state } : { state: job.state, detail: job };
+  }
+
   function collectLive(state) {
     const c = session.controller;
     const running = owner();
+    const shownExport = exportTelemetry();
     const context = audio.context ? { state: audio.context.state, sampleRate: audio.context.sampleRate, baseLatency: audio.context.baseLatency } : null;
     return buildLive({
       state,
@@ -139,7 +150,9 @@ export async function bootRack(options = {}) {
       },
       ui: { nightMode: uiState.nightMode, powerSequence: uiState.sequenceStep, sequencer: uiState.sequencer },
       mic: audio.micStatus(),
-      exportState: exportInfo.state,
+      recorders: recorder.snapshots(),
+      exportState: shownExport.state,
+      exportDetail: shownExport.detail,
       pluginStatus: plugins?.getAllStatus?.() ?? undefined
     });
   }
@@ -156,6 +169,7 @@ export async function bootRack(options = {}) {
       audio.apply(state);
       plugins?.sync?.(state);
       sync?.publish(state);
+      recorder.sync(state);
     }
     chrome();
   }
@@ -279,6 +293,15 @@ export async function bootRack(options = {}) {
   });
   audio.addEventListener('error', event => post(`Audio could not start: ${event.detail?.message ?? 'unknown error'}`, 'error', 'audio-failed'));
 
+  // The Recorder unit's real recording path (Rec arms, Rec records, Stop commits the take; see app/recorder-host.js).
+  const recorder = new RecorderHost({
+    audio, session, getState: () => current ?? shown(),
+    notify: (message, severity, options) => (options?.sticky
+      ? tray.post({ code: 'recorder', severity, message, action: options.action })
+      : post(message, severity)),
+    onProjectEdit: () => { lastDomain = 'project'; }
+  });
+
   // Plugin blobs are asynchronous in the plugin and synchronous in the rack state: refresh them before the rack is exported,
   // flushed, replaced or the page goes hidden (persist), and store the cached ones when waiting is impossible (persistSync).
   const persistence = createPluginPersistence({
@@ -288,6 +311,25 @@ export async function bootRack(options = {}) {
     dispatch: (command, meta) => dispatch(command, meta),
     canWrite: () => !destroyed && owner() && rackWritable(),
     notify: ({ message }) => post(message, 'warning', 'plugin-state-large')
+  });
+
+  // The Export unit renders the RACK (the project played through the cables, effect units and plug-in hosts) to a WAV, offline.
+  const exportHost = createExportHost({
+    getState: () => shown(),
+    getSource: () => {
+      const c = session.controller;
+      if (c.hasAttachedMix) return { ...c.captureCheckpoint(c.combinedStore), name: c.project.name };
+      const project = c.captureExportProject();
+      return { project, mediaBytes: null, name: project.name };
+    },
+    blocked: () => (owner() ? null : 'Another page owns this session. Export from that page.'),
+    persist: () => persistence.persist(),
+    notice: (message, severity, code) => post(message, severity, code ?? 'notice'),
+    clearNotices: code => tray.clear(code),
+    changed: () => { exportInfo.shown = 'rack'; schedulePaint({ poll: true }); },
+    download: downloadBlob,
+    sampleRate: () => audio.context?.sampleRate,
+    getKind
   });
 
   /** Forward an adapter's parameter change to the project, ignoring echoes of values the project already has. */
@@ -354,7 +396,7 @@ export async function bootRack(options = {}) {
   const actions = createActions({
     session, audio, ui, notice: (message, severity) => post(message, severity), plugins: () => plugins,
     openTool, openStudio: section => studio.open(section), pickFile: kind => studio.pickFile(kind), undoRedo, triggerDrum,
-    popOutRequested: () => popOutKey
+    popOutRequested: () => popOutKey, recorder, exportHost
   });
 
   const rackTools = {
@@ -481,9 +523,9 @@ export async function bootRack(options = {}) {
   session.addEventListener('busy', () => schedulePaint());
   session.addEventListener('notice', event => post(event.detail.message, event.detail.severity));
   session.addEventListener('settled', event => {
-    if (event.detail.name === 'exportWav') exportInfo.state = event.detail.ok ? 'done' : 'error';
+    if (event.detail.name === 'exportWav') { exportInfo.state = event.detail.ok ? 'done' : 'error'; exportInfo.shown = 'studio'; }
   });
-  session.addEventListener('busy', () => { if (session.isPending('exportWav')) exportInfo.state = 'rendering'; });
+  session.addEventListener('busy', () => { if (session.isPending('exportWav')) { exportInfo.state = 'rendering'; exportInfo.shown = 'studio'; } });
 
   undoButton.addEventListener('click', () => { undoRedo('undo'); });
   redoButton.addEventListener('click', () => { undoRedo('redo'); });
@@ -524,8 +566,10 @@ export async function bootRack(options = {}) {
     // Cannot wait for the plugins here: store the cached blobs (decided after the prompt, so it never causes one).
     if (persistence.persistSync()) model.flush().catch(() => {});
   });
-  win.addEventListener('pagehide', () => {
+  win.addEventListener('pagehide', event => {
     persistence.persistSync(); // before the audio runtime (and with it the plugin adapters) is disposed
+    recorder.dispose({ persisted: event.persisted }); // a take in progress is kept (suspended page) or released (closing page)
+    exportHost.dispose(); // an offline render in progress is abandoned
     destroyed = true;
     win.clearInterval(timer);
     win.clearInterval(sequenceTimer);
@@ -553,6 +597,13 @@ export async function bootRack(options = {}) {
     get tray() { return tray.entries.map(({ code, severity, message }) => ({ code, severity, message })); },
     get sync() { return rackTools.syncStats(); },
     get undoDepth() { return { rack: model.undoDepth, project: session.controller.undoDepth }; },
+    get recorder() { return recorder.report(); },
+    export: Object.freeze({
+      get info() { return exportHost.info; },
+      scope: () => exportHost.scope(),
+      render: () => exportHost.render(),
+      cancel: () => exportHost.cancel()
+    }),
     get closeup() { return { open: Boolean(closeup?.isOpen), src: closeup?.iframe?.getAttribute('src') ?? null }; },
     get studioOpen() { return Boolean(studio?.isOpen); },
     stats: () => session.stats(),

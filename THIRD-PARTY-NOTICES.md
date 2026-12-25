@@ -3,7 +3,9 @@
 daewaeb's own code is MIT (see `LICENSE`). The plugin host (`src/plugins/`) ships a small catalogue of third-party plugins and the libraries
 they need, unmodified. This file lists every one of them: where it came from, which exact version, its SPDX licence, where the files are, and
 how good the licence evidence is. Nothing here is modified; every binary or bundle is pinned by sha256 in `src/plugins/registry.json` and the
-host refuses to run a file whose hash differs. Per-folder `SOURCE.md` files give byte sizes, hashes and download provenance.
+host refuses to run a file whose hash differs. Apart from the items catalogued below, no third-party code is vendored in the repository (checked with `git ls-files` on 2026-12-25): the app itself (the rack, the tools, the Recorder and Export units, the capture
+and offline-render code) is dæwæb's own MIT code, and the test and QA tooling (Playwright, axe-core, numpy, Pillow) is installed by the
+developer or by CI and is not shipped. Per-folder `SOURCE.md` files give byte sizes, hashes and download provenance.
 
 **Evidence levels.** `FILE` = the licence text (with copyright holder) is in the upstream repository or in the vendored folder.
 `METADATA-ONLY` = the only licence statement is the `license` field of the package that the bytes were taken from; there is no licence text and
@@ -16,7 +18,29 @@ no copyright line anywhere upstream. `UNVERIFIED` = nothing was found; the entry
 | Burns Audio WAMs (`com.sequencerParty.simpleDelay`, `com.sequencerParty.synth101`) | `boourns/burns-audio-wam` has **no LICENSE file** (also none in `boourns/wam-community`). The only statement is `"license": "MIT"` (author "Tom Burns") in the npm package the files came from, plus a README that invites copying and self-hosting. No copyright line or year exists. | Shipped, `status: "ok"`, `licenseEvidence: "package-metadata"` in `registry.json`. | Set `"status": "dev-only"` and a `"reason"` on the two entries in `src/plugins/registry.json`. They are then absent from `listPlugins()` and refuse to load unless `loadPlugin(..., {allowDevOnly: true})`. Delete `src/plugins/assets/wam/burns-*` to remove the bytes. Ask the author (https://github.com/boourns/burns-audio-wam/issues) for a LICENSE file before relying on them in a public release. |
 | WAM SDK `@webaudiomodules/sdk@0.0.12` | Repo `webaudiomodules/sdk` has **no LICENSE file**; the package declares `MIT`. The sibling repo `webaudiomodules/api` does carry an MIT LICENSE ("Copyright (c) 2015 Web Audio Modules (WAMs)"). The RingBuffer part is MPL-2.0 with its own licence file. | Shipped. Needed by both Burns plugins and by any user WAM. | Same switch: without the SDK no WAM loads. Delete `src/plugins/assets/wam/sdk` and `runtime.wamSdk` to remove WAM support entirely. |
 | wasm runtime libraries inside the Signalsmith binaries | The WASI-SDK builds statically contain wasi-libc and LLVM libc++ code. Their notices are not in the upstream folders we copied from. | Shipped. wasi-libc is MIT/Apache-2.0-with-LLVM-exception/CC0 (musl-derived parts MIT, dlmalloc public domain); libc++ is Apache-2.0 WITH LLVM-exception. Those licences do not require a notice for binary redistribution of LLVM-exception code, but this is **UNVERIFIED** for the exact binaries. | Remove the two Signalsmith registry entries and `src/plugins/assets/wclap/signalsmith-*`. |
+| Rust standard library and crates inside the Clack wasm files | The prebuilt `clack_plugin_*.wasm` files contain the Rust standard library and the Clack/CLAP crates. Each is `MIT OR Apache-2.0`, but the per-crate notice list is not published with the prebuilt files (**UNVERIFIED**). | Shipped; the `MIT OR Apache-2.0` licence texts of the Clack examples directory are included. | Remove the two Clack registry entries and `src/plugins/assets/wclap/clack/`. |
 | `cbor.min.js`, `matsui-bundle.min.js` in the Signalsmith basics UI | Minified third-party helper libraries with no embedded notice (assumed to be the cbor-js and matsui-bundle libraries; **UNVERIFIED**). They are only served inside the plugin's sandboxed editor iframe. | Shipped inside `basics.wclap.tar.gz`. | Same as above. |
+
+## Flagged at a glance
+
+| flag | items |
+|---|---|
+| No LICENSE file upstream (MIT only in package metadata) | `boourns/burns-audio-wam` (both Burns plugins), `webaudiomodules/sdk` (the WAM SDK 0.0.12) |
+| Copyleft | the SDK's `RingBuffer` is MPL-2.0 (file-level; unmodified here; licence text vendored as `RingBuffer_LICENSE.txt`) |
+| Embedded code with unverified notices | wasi-libc and LLVM libc++ inside the Signalsmith wasm builds, the Rust standard library and crates inside the Clack wasm builds, `cbor.min.js` and `matsui-bundle.min.js` inside the Signalsmith editor bundle |
+| Licence file present and verified | CLAP headers (MIT), Clack examples (MIT OR Apache-2.0), Signalsmith Basics (MIT), signalsmith-clap-cpp examples (BSL-1.0), the `RingBuffer` (MPL-2.0) |
+
+"UNVERIFIED" means exactly that: nothing here was found to be wrong, and nothing here is a legal opinion. If you redistribute this project, check these items yourself.
+
+## Withdrawing a plugin (`status: "dev-only"`)
+
+To stop offering a plugin without deleting its bytes, edit its entry in `src/plugins/registry.json`:
+
+```json
+{ "id": "com.sequencerParty.synth101", "status": "dev-only", "reason": "redistribution rights not established" }
+```
+
+(keep the other fields). A `dev-only` entry is absent from `listPlugins()` and from the rack's plugin pickers, and `loadPlugin()` refuses it with the code `unsupported` and that reason unless the caller passes `allowDevOnly: true`. A saved rack that already holds the plugin shows a labelled placeholder (the saved state is kept) instead of loading it. WAM hosting needs the SDK, which is not a registry entry: to remove it, delete `src/plugins/assets/wam/sdk` and `runtime.wamSdk` as the table above says. To remove the bytes of a plugin as well, delete the asset folder named in the table above and its registry entry. Two tests pin the catalogue size (`tests/plugin-registry.test.js` expects 16 entries, 14 of them `ok`); update them in the same change so the suite stays honest. `scripts/plugin-qa.py` and `scripts/rack-integration-qa.py` iterate the catalogue and need no change. The Pages workflow ships this file, so a notice change is published with the site.
 
 ## Catalogue
 

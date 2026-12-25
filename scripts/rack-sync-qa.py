@@ -27,6 +27,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 import time
 
 from playwright.sync_api import sync_playwright
@@ -47,7 +48,7 @@ def load(name, filename):
 qa = load('rack_app_qa', 'rack-app-qa.py')
 serve, Report, Watch, open_rack, api, wait, poke, sample_peak, guarded, RUN = (
     qa.serve, qa.Report, qa.Watch, qa.open_rack, qa.api, qa.wait, qa.poke, qa.sample_peak, qa.guarded, qa.RUN)
-DEFAULT_SHOTS = '/tmp/claude-0/s/754520404339/scratchpad/shots/sync'
+DEFAULT_SHOTS = str(Path(tempfile.gettempdir()) / 'dwb-qa-shots' / 'sync')
 SCENARIOS = ['standalone', 'closeup', 'viewer', 'lost']
 COUNT_CHANNELS = """(() => {
   if (window.__channelNames) return; window.__channelNames = [];

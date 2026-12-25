@@ -55,6 +55,8 @@ const pressed = payload => payload?.value === undefined || payload.value >= 0.5;
  * @param {(message:string, severity?:string)=>void} deps.notice
  * @param {()=>boolean} [deps.popOutRequested] true when the modifier key of the click that fired the action is down
  * @param {(voice:string, velocity:number)=>boolean} deps.triggerDrum play one drum voice on the drums bus
+ * @param {{rec:Function, stop:Function}} [deps.recorder] the page's RecorderHost; its Rec/Stop keys record and commit takes
+ * @param {{render:()=>Promise<{ok:boolean}>, cancel:()=>boolean}} [deps.exportHost] the page's export host (app/export-host.js); the Export unit and the Bridge EXPORT key render the rack through it
  * @returns {{run:(device:object, name:string, payload?:object)=>Promise<boolean>, names:()=>string[], has:(name:string, kind?:string)=>boolean}}
  */
 export function createActions(deps) {
@@ -88,7 +90,8 @@ export function createActions(deps) {
     redo: () => deps.undoRedo('redo'),
     checkpoints: () => deps.openStudio('checkpoints'),
     'attach-mix': () => deps.pickFile('mix'),
-    export: () => session.perform(() => controller().exportWav(), { name: 'exportWav' })
+    // With the page's export host the front-panel key renders the rack (app/export-host.js); the Studio dialog keeps the project-only WAV.
+    export: () => (deps.exportHost ? deps.exportHost.render().then(result => result.ok) : session.perform(() => controller().exportWav(), { name: 'exportWav' }))
   };
 
   const sequencer = {
@@ -133,7 +136,10 @@ export function createActions(deps) {
       }
     },
     recorder: {
+      // With the page's recorder host (`deps.recorder`, see recorder-host.js) Rec arms, then records, and Stop commits the
+      // take; without one the keys keep the older behaviour below (arm the microphone and open the close-up).
       rec: async device => {
+        if (deps.recorder) return deps.recorder.rec(device);
         if (!session.writable) { notice('This page is a viewer; it cannot use the microphone.', 'warning'); return false; }
         const status = await audio.armInput(device.id);
         if (status === 'denied') notice('Microphone access was denied. Allow it in the browser to record.', 'warning');
@@ -141,7 +147,11 @@ export function createActions(deps) {
         else open(device);
         return true;
       },
-      stop: device => { audio.releaseInput(device.id); return true; },
+      stop: device => {
+        if (deps.recorder) return deps.recorder.stop(device);
+        audio.releaseInput(device.id);
+        return true;
+      },
       play: open
     },
     power: {
@@ -149,8 +159,14 @@ export function createActions(deps) {
       sequence: (device, payload) => ui.powerSequence(isNum(payload?.value) ? payload.value >= 0.5 : true)
     },
     export: {
-      render: () => session.perform(() => controller().exportWav(), { name: 'exportWav' }),
-      cancel: () => { notice('A render cannot be cancelled once it has started; it finishes within a few seconds.', 'info'); return false; }
+      // RENDER plays the project through the rack (effect units, patchbay, plug-in hosts) into a WAV; CANCEL stops that render.
+      // Without an export host (older embedders) RENDER is the project-only WAV and a started render cannot be cancelled.
+      render: () => (deps.exportHost ? deps.exportHost.render().then(result => result.ok) : session.perform(() => controller().exportWav(), { name: 'exportWav' })),
+      cancel: () => {
+        if (deps.exportHost) return deps.exportHost.cancel();
+        notice('A render cannot be cancelled once it has started; it finishes within a few seconds.', 'info');
+        return false;
+      }
     }
   };
 

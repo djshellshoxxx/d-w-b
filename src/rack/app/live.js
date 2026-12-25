@@ -327,6 +327,8 @@ export function deviceTelemetry(device, input) {
       t.phantomSupported = false;
       t.link = link();
       if (stats) t.engine = engine;
+      // The recorder host's real readings (recording state, sample-counted elapsed time, chunk peaks, input count) win.
+      if (input.recorders?.[device.id]) Object.assign(t, input.recorders[device.id]);
       break;
     case 'contour-eq':
       put(t, 'peak', meter);
@@ -342,9 +344,18 @@ export function deviceTelemetry(device, input) {
       put(t, 'timeMs', num(device.params.time, 0, 20000));
       put(t, 'peakOut', meter);
       break;
-    case 'export':
+    case 'export': {
       if (['idle', 'rendering', 'done', 'error', 'cancelled'].includes(exportState)) t.state = exportState;
+      // The export host's job (audio/offline.js render of the rack): progress, the file it made, its size and format.
+      const job = input.exportDetail;
+      if (job && typeof job === 'object') {
+        put(t, 'progress', num(job.progress, 0, 1));
+        put(t, 'filename', text(job.filename, 80) || undefined);
+        put(t, 'bytes', num(job.bytes, 0, 4e9));
+        put(t, 'format', text(job.format, 24) || undefined);
+      }
       break;
+    }
     case 'patchbay':
       t.patched = Math.min(48, patchedPoints(state, device.id));
       break;
@@ -365,7 +376,9 @@ export function deviceTelemetry(device, input) {
  * @param {object} input.session `{ownerOnline, entries, save:{text,dirty}, canUndo, canRedo, attachedMix, midiPerSec}`
  * @param {object} [input.ui] app-side unit settings `{nightMode, powerSequence, sequencer:{tool,snap,velocity}}`
  * @param {Record<string,string>} [input.mic] microphone status by recorder device id
+ * @param {Record<string,object>} [input.recorders] RecorderHost.snapshots(): recorder telemetry by device id
  * @param {string} [input.exportState] state of the WAV export the app started
+ * @param {{progress?:number, filename?:string, bytes?:number, format?:string}} [input.exportDetail] the export host's job (rack render)
  * @param {Record<string,object>} [input.pluginStatus] PluginController.getAllStatus()
  * @returns {{meters:object, status:object, telemetry:object}}
  */

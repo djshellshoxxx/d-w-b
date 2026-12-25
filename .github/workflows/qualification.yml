@@ -120,7 +120,8 @@ jobs:
     name: rack QA (${{ matrix.name }})
     # The real-browser suites of the rack (Chromium). Each leg is its own runner, so the extra wall-clock is the
     # slowest leg, not the sum. A failing check, an unknown suite or any SKIP row fails the leg; every suite of a
-    # leg still runs so one failure does not hide another.
+    # leg still runs so one failure does not hide another. The long suites (integration, split by serving mode, and export) have legs of their own;
+    # the legs and their measured durations are listed in docs/VALIDATION.md.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
@@ -132,6 +133,10 @@ jobs:
           - {name: 'devices c2 and audio', suites: 'devices-c2 audio'}
           - {name: 'app and sync', suites: 'app sync'}
           - {name: plugins, suites: 'plugins'}
+          - {name: 'fuzz and recorder', suites: 'fuzz recorder'}
+          - {name: export, suites: 'export', numpy: true}
+          - {name: 'integration plain', suites: 'integration-plain'}
+          - {name: 'integration prefix', suites: 'integration-prefix'}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -146,6 +151,11 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install playwright==1.57.0
+      # scripts/rack-export-qa.py compares the exported file with a live capture (FFT, correlation) using numpy; the
+      # other suites need no Python package besides Playwright.
+      - name: Install numpy for the export suite
+        if: matrix.numpy
+        run: python -m pip install numpy==2.2.6
       - name: Install chromium and its system libraries
         shell: bash
         run: |
@@ -204,6 +214,16 @@ jobs:
               sync) qa sync python scripts/rack-sync-qa.py --shots "$shots/sync" ;;
               # plain (/), prefix (/d-w-b/ via scripts/serve-prefix.mjs, as GitHub Pages) and cross-origin isolated.
               plugins) qa plugins python scripts/plugin-qa.py --mode all ;;
+              # Seeded fuzz and hostile input against the real page (no screenshots).
+              fuzz) qa fuzz python scripts/rack-fuzz-qa.py ;;
+              # Recording through the Rec / Stop keys with Chrome's fake media device, plain and under /d-w-b/.
+              recorder) qa recorder python scripts/rack-recorder-qa.py --shots "$shots/recorder" ;;
+              # Export parity against a live capture, plain and under /d-w-b/ (needs numpy).
+              export) qa export python scripts/rack-export-qa.py --shots "$shots/export" ;;
+              # Real plug-ins inside the live rack (the longest suite, so each serving mode has its own leg): plain at /,
+              # and under /d-w-b/ through scripts/serve-prefix.mjs, which ships the same files as the Pages archive.
+              integration-plain) qa integration-plain python scripts/rack-integration-qa.py --modes plain --shots "$shots/integration-plain" ;;
+              integration-prefix) qa integration-prefix python scripts/rack-integration-qa.py --modes prefix --shots "$shots/integration-prefix" ;;
               *) echo "::error::Unknown suite $suite"; status=1 ;;
             esac
           done

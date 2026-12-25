@@ -16,7 +16,7 @@ init script mirrors everything the rack connects to the destination), so "passes
                        Signalsmith WebView knob) change the plugin's own parameters and the measured audio
             persist    a reload restores units, cables, plugin, its state and the sound; no explicit save involved
             undo       undo / redo across plugin load, replacement and unload
-            export     the Export unit renders a non-silent WAV; what the project export does and does not contain is recorded;
+            export     the Export unit renders a non-silent WAV; whether the file follows the plug-in setting is recorded (INFO);
                        the offline path of the plugin host itself is checked in-page (gain, delay, polysynth; synth-101 is
                        documented as silent offline)
   corrupt   a plugin asset served with a wrong hash becomes a labelled placeholder (reason, code, retry) with audio passing
@@ -64,7 +64,7 @@ def load_module(name, filename):
 
 qa = load_module('rack_app_qa', 'rack-app-qa.py')
 api, wait, poke, unit, RUN = qa.api, qa.wait, qa.poke, qa.unit, qa.RUN
-DEFAULT_SHOTS = '/tmp/claude-0/s/754520404339/scratchpad/shots/integration'
+DEFAULT_SHOTS = str(Path(tempfile.gettempdir()) / 'dwb-qa-shots' / 'integration')
 PREFIX = '/d-w-b'
 SCENARIOS = ['journey', 'persist', 'corrupt', 'user', 'cycles', 'closeups']
 REGISTRY = json.loads((ROOT / 'src/plugins/registry.json').read_text())
@@ -664,8 +664,9 @@ def scenario_journey_all(browser, mode, rows, shots):
 
 
 # ---------------------------------------------------------------- offline rendering of the plugin host (in page)
-# The Export unit renders the PROJECT (renderWav); it runs no rack plugin. The plugin host's own offline path (OfflineAudioContext,
-# the suspend(0) recipe of docs/host-contract) is therefore checked in page, with the same RackRuntime the live rack uses.
+# The Export unit renders the whole RACK offline (src/rack/audio/offline.js), plug-in hosts included; scripts/rack-export-qa.py measures
+# that file against a live capture. The plugin host's own offline path (OfflineAudioContext, the suspend(0) recipe of
+# src/plugins/host-contract.md) is additionally checked in page here, with the same RackRuntime the live rack uses.
 OFFLINE_JS = r"""async () => {
   const P = await import('../src/plugins/index.js');
   const audio = await import('../src/rack/audio/index.js');
@@ -895,7 +896,7 @@ def scenario_persist(browser, mode, rows, shots):
         settle(page, 600)
         name2, stats2, _ = export_wav(page, shots, f'{mode.name}-export-gain-off')
         same = bool(stats and stats2) and abs(stats['rms'] - stats2['rms']) <= 0.02 * max(stats['rms'], 1e-9)
-        rows.info(G, 'Export unit vs rack plug-ins', ('the Export unit renders the PROJECT (renderWav: keys + drums tracks); rack plug-in hosts and rack effect units are NOT in that render: ' if same else 'the export changed with the plug-in setting: ') + f"rms with gain -6 dB {stats['rms']:.5f}, with gain -60 dB {stats2['rms']:.5f}")
+        rows.info(G, 'Export unit vs rack plug-ins', ('UNEXPECTED, the rack export did not change with the plug-in setting (the plug-in host should be in the file, see rack-export-qa.py): ' if same else 'the rack export changed with the plug-in setting, so the plug-in host is in the file: ') + f"rms with gain -6 dB {stats['rms']:.5f}, with gain -60 dB {stats2['rms']:.5f}")
     except Exception as error:  # noqa: BLE001
         rows.fail(G, 'the Export unit did not produce a WAV', f'{type(error).__name__}: {str(error)[:240]}')
     offline_checks(page, rows)
