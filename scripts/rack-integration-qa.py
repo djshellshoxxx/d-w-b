@@ -290,13 +290,19 @@ def load_plugin(page, device, plugin_id, timeout=25000, expect='ready'):
     host = unit(page, device)
     host.locator('select.c2-select').select_option(plugin_id)
     host.get_by_role('button', name='Load', exact=True).click()
-    page.wait_for_function("""([device, id, expect]) => { const r = window.__dawRack; const d = r.state.devices.find(x => x.id === device); const s = r.live.status[device];
-      return Boolean(d && d.plugin && d.plugin.pluginId === id && s && s.state === expect && !s.busy && (expect !== 'ready' || s.name)); }""", arg=[device, plugin_id, expect], timeout=timeout)
+    if expect == 'ready':
+        page.wait_for_function("""([device, id]) => { const r = window.__dawRack; const d = r.state.devices.find(x => x.id === device); const s = r.live.status[device];
+          return Boolean(d && d.plugin && d.plugin.pluginId === id && s && s.state === 'ready' && !s.busy && s.name); }""", arg=[device, plugin_id], timeout=timeout)
+    else:  # a refused load leaves the rack state alone and the front says why
+        page.wait_for_function("""([device, expect]) => { const s = window.__dawRack.live.status[device]; return Boolean(s && s.state === expect && !s.busy); }""", arg=[device, expect], timeout=timeout)
     return status(page, device)
 
 
 def unload_plugin(page, device, timeout=8000):
-    unit(page, device).get_by_role('button', name='Unload', exact=True).click()
+    host = unit(page, device)
+    if host.get_by_role('button', name='Unload', exact=True).count() == 0 or not host.get_by_role('button', name='Unload', exact=True).is_enabled():
+        return  # nothing stored: a refused entry leaves the unit empty
+    host.get_by_role('button', name='Unload', exact=True).click()
     page.wait_for_function("([d]) => { const s = window.__dawRack.live.status[d]; const dev = window.__dawRack.state.devices.find(x => x.id === d); return !dev.plugin && (!s || s.state === 'empty'); }", arg=[device], timeout=timeout)
 
 
@@ -354,6 +360,30 @@ def shot(page, shots, name):
             page.screenshot(path=str(Path(shots) / f'{name}.png'))
         except Exception:  # noqa: BLE001
             pass
+
+
+def quiet_rig(page):
+    """Only the synth sounds, through the mixer straight to the monitor: drums cable cut, rack effect units bypassed."""
+    if cable(page, 'sequencer', 'midi-out-drums', 'drums', 'midi-in'):
+        api(page, "r.dispatch({type: 'disconnect', id: r.state.cables.find(c => c.from.device === 'sequencer' && c.from.port === 'midi-out-drums').id})")
+    for effect in ('eq', 'comp', 'delay'):
+        if not devices(page)[effect].get('bypassed'):
+            api(page, "r.dispatch({type: 'bypass', id: arg})", effect)
+    settle(page, 400)
+
+
+def connect(page, fdev, fport, tdev, tport):
+    """Setup helper (the journey covers real drags): a rack command, replacing whatever occupies the input."""
+    return api(page, "r.dispatch({type: 'connect', from: {device: arg[0], port: arg[1]}, to: {device: arg[2], port: arg[3]}, replace: true})", [fdev, fport, tdev, tport])
+
+
+def reopen(page, mode, session):
+    """Reload the page as a user would and bring the audio engine up again (first gesture)."""
+    page.reload()
+    page.wait_for_function('window.__dawRack !== undefined', timeout=20000)
+    page.evaluate('window.__dawRack.ready')
+    wait(page, 'r.owner === true && r.writable === true', 20000)
+    start_audio(page)
 
 
 # ---------------------------------------------------------------- scenario: journey
@@ -558,7 +588,7 @@ def journey_part2(browser, mode, rows, shots, context, page, watch, hxc, hxw, p0
     frame_el = unit(page, hxc).locator('.c2-editor iframe').first
     rows.check(G, 'Signalsmith Reverb opens its own WebView editor in a sandboxed iframe', frame_el.count() == 1 and (frame_el.get_attribute('sandbox') or '') == 'allow-scripts', frame_el.get_attribute('sandbox') or 'no iframe')
     try:
-        frame = frame_el.content_frame
+        frame = frame_el.element_handle().content_frame()
         frame.wait_for_selector('body', timeout=8000)
         page.wait_for_timeout(1200)
         before_values = {p['id']: p['value'] for p in status(page, hxc)['params']}
@@ -599,6 +629,7 @@ def journey_instruments(page, rows, shots, hxc, hxw):
         (hxw, 'com.sequencerParty.synth101', 'Burns Synth-101', 'ch7'),
     ]
     for host, plugin_id, label, channel in plan:
+        set_view(page, 'front')
         st = load_plugin(page, host, plugin_id)
         set_view(page, 'rear')
         if not cable(page, 'sequencer', 'midi-out', host, 'midi-in'):

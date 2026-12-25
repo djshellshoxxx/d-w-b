@@ -170,6 +170,9 @@
   .horizontal .channel-meter { height: 40px; }
   .mixer-channels { min-height: 0; }
 }
+@media (max-width: 360px) { /* 320 px: keep the play glyph and label on one line */
+  .transport-buttons .button { padding-inline: 6px; letter-spacing: .03em; white-space: nowrap; }
+}
 
 /* touch: 44px matrix cells; the screen scrolls inside its bezel */
 @media (pointer: coarse) {

@@ -110,7 +110,7 @@ export async function createWamInstance({ context, entry, registry, source, conf
 
 export class WamInstance extends BaseInstance {
   #wam; #node; #context; #byId = new Map(); #values = new Map(); #state = new Uint8Array(0); #latency = 0; #gui = null; #guiGen = 0; #guiQueue = new SerialQueue();
-  #notes = new NoteTracker(); #ignoredDelay = false; #refreshTimer = null; #refreshing = null; #future = []; #choices = new Map();
+  #notes = new NoteTracker(); #ignoredDelay = false; #refreshTimer = null; #restoreTimer = null; #refreshing = null; #future = []; #choices = new Map();
 
   constructor({ wam, context, entry, kind, sha256 }) {
     const node = wam.audioNode;
@@ -269,6 +269,10 @@ export class WamInstance extends BaseInstance {
     this.#state = bytes.slice();
     await this.refreshParams().catch(() => {});
     await this.refreshState();
+    // The processor applies a restored state a few render quanta after setState resolves, so the values read above can still be the old
+    // ones (a faceplate would show the default while the plugin runs the saved value): read them once more when it has caught up.
+    clearTimeout(this.#restoreTimer);
+    this.#restoreTimer = setTimeout(() => { this.#restoreTimer = null; if (!this.disposed) this.refreshParams().catch(() => {}); }, 300);
     return true;
   }
 
@@ -317,6 +321,7 @@ export class WamInstance extends BaseInstance {
 
   async release() {
     clearTimeout(this.#refreshTimer); this.#refreshTimer = null;
+    clearTimeout(this.#restoreTimer); this.#restoreTimer = null;
     this.#guiGen++; this.#destroyGuiNow();
     const node = this.#node;
     try { node.destroy?.(); } catch { /* ignore */ }

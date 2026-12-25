@@ -541,3 +541,27 @@ test('a runtime that arrives after the first sync (the page builds audio on the 
   assert.equal(runtime.getAdapter('wclap').instance, rig.loader.instances[0]);
   rig.controller.dispose();
 });
+
+test('the faceplate follows what the plugin does on its own: the state event and, while an editor is open, a poll of the parameters', async () => {
+  const rig = rig0();
+  rig.controller.attach('wclap', fakeView());
+  assert.equal(await rig.controller.load('wclap', { pluginId: 'fake-clap-reverb' }), true);
+  const inst = rig.loader.instances[0];
+  inst.refreshParams = async () => { inst.log.push('refreshParams'); inst.emit('params', null); return []; };
+  // a parameter set through the editor panel reaches the instance, which announces the refreshed state, not a 'params' event
+  inst.values.set('gain', 0.25);
+  inst.emit('state', 3);
+  assert.equal(rig.controller.getStatus('wclap').params[0].value, 0.25);
+  // a plugin GUI (WAM) moves parameters without any event: while the editor is open they are pulled a few times a second
+  assert.equal(await rig.controller.openEditor('wclap'), true);
+  inst.values.set('gain', 0.9);
+  await tick(600);
+  assert.equal(rig.controller.getStatus('wclap').params[0].value, 0.9, 'the status followed the editor');
+  assert.ok(inst.log.includes('refreshParams'));
+  // closing the editor ends the polling at once
+  await rig.controller.closeEditor('wclap');
+  const polled = inst.log.filter(l => l === 'refreshParams').length;
+  await tick(900);
+  assert.equal(inst.log.filter(l => l === 'refreshParams').length, polled, 'no polling once the editor is closed');
+  rig.controller.dispose();
+});

@@ -2,7 +2,26 @@ name: DAW qualification
 on:
   push:
     branches: [main]
+    # A change that touches only docs/ skips the run, except the files tests/documentation.test.js depends on (the Wiki
+    # pages, the screenshots and the two docs README.md links to), which are listed again below. README.md and
+    # everything outside docs/ always run. A manual run (workflow_dispatch, so every publication) is never filtered.
+    paths:
+      - '**'
+      - '!docs/**'
+      - 'docs/wiki/**'
+      - 'docs/assets/**'
+      - 'docs/PAGES_DEPLOYMENT.md'
+      - 'docs/ROADMAP.md'
+      - '.github/workflows/qualification.yml'
   pull_request:
+    paths:
+      - '**'
+      - '!docs/**'
+      - 'docs/wiki/**'
+      - 'docs/assets/**'
+      - 'docs/PAGES_DEPLOYMENT.md'
+      - 'docs/ROADMAP.md'
+      - '.github/workflows/qualification.yml'
   workflow_dispatch:
     inputs:
       publish_pages:
@@ -12,26 +31,45 @@ on:
         default: false
 permissions:
   contents: read
+# A newer push to a pull request or to main supersedes the older run. A manual run (the only way to publish) gets a
+# group of its own and is never cancelled, and neither is the deployment (its own queue below).
+concurrency:
+  group: qualification-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 jobs:
   node:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
       - run: npm test
   browser:
+    name: browser (${{ matrix.browser }} ${{ matrix.shard }}/${{ matrix.shards }})
     # Playwright 1.57 supports 24.04; ubuntu-latest migrated to 26.04.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
+      # scripts/browser-smoke.py --shard K/N runs one independent slice of the checks in its own process. Every K of
+      # 1..N must be listed for a browser: the slices together are the whole suite, and the script refuses a split
+      # that does not cover each check exactly once.
       matrix:
-        browser: [chromium, firefox, webkit]
+        include:
+          - {browser: chromium, shard: 1, shards: 1}
+          - {browser: firefox, shard: 1, shards: 2}
+          - {browser: firefox, shard: 2, shards: 2}
+          - {browser: webkit, shard: 1, shards: 3}
+          - {browser: webkit, shard: 2, shards: 3}
+          - {browser: webkit, shard: 3, shards: 3}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -39,7 +77,28 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install playwright==1.57.0
-      - run: python -m playwright install --with-deps ${{ matrix.browser }}
+      # `--with-deps` runs apt-get update, which fails as a whole when any configured source fails. The runner image
+      # carries sources the browsers do not need (packages.microsoft.com answered 403 once); drop them, let apt retry
+      # transient fetches, and retry the install itself.
+      - name: Install ${{ matrix.browser }} and its system libraries
+        shell: bash
+        env:
+          BROWSER: ${{ matrix.browser }}
+        run: |
+          for list in /etc/apt/sources.list.d/*; do
+            if [ -f "$list" ] && grep -qi 'packages\.microsoft\.com' "$list"; then
+              echo "Dropping the unrelated apt source $list"
+              sudo rm -f -- "$list"
+            fi
+          done
+          echo 'Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/80-retries > /dev/null
+          for attempt in 1 2 3; do
+            if python -m playwright install --with-deps "$BROWSER"; then exit 0; fi
+            echo "::warning::playwright install failed (attempt $attempt of 3)"
+            sleep $((attempt * 15))
+          done
+          echo "::error::Could not install $BROWSER"
+          exit 1
       # Firefox needs a working audio output on the headless Linux runner.
       # A virtual sink exercises the native Web Audio graph, not physical speakers.
       - name: Prepare Firefox virtual audio output
@@ -56,14 +115,113 @@ jobs:
           pactl set-default-sink daewaeb_ci
           pactl list short sinks
           echo 'PULSE_SINK=daewaeb_ci' >> "$GITHUB_ENV"
-      - run: python scripts/browser-smoke.py ${{ matrix.browser }}
+      - run: python scripts/browser-smoke.py ${{ matrix.browser }} --shard ${{ matrix.shard }}/${{ matrix.shards }}
+  rack-qa:
+    name: rack QA (${{ matrix.name }})
+    # The real-browser suites of the rack (Chromium). Each leg is its own runner, so the extra wall-clock is the
+    # slowest leg, not the sum. A failing check, an unknown suite or any SKIP row fails the leg; every suite of a
+    # leg still runs so one failure does not hide another.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: ui, suites: 'ui'}
+          - {name: devices, suites: 'devices'}
+          - {name: 'devices c2 and audio', suites: 'devices-c2 audio'}
+          - {name: 'app and sync', suites: 'app sync'}
+          - {name: plugins, suites: 'plugins'}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install playwright==1.57.0
+      - name: Install chromium and its system libraries
+        shell: bash
+        run: |
+          for list in /etc/apt/sources.list.d/*; do
+            if [ -f "$list" ] && grep -qi 'packages\.microsoft\.com' "$list"; then
+              echo "Dropping the unrelated apt source $list"
+              sudo rm -f -- "$list"
+            fi
+          done
+          echo 'Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/80-retries > /dev/null
+          for attempt in 1 2 3; do
+            if python -m playwright install --with-deps chromium; then exit 0; fi
+            echo "::warning::playwright install failed (attempt $attempt of 3)"
+            sleep $((attempt * 15))
+          done
+          echo "::error::Could not install chromium"
+          exit 1
+      # The suites run axe-core when they find it and report a SKIP row when they do not. Install the exact version
+      # the suites were written against so the accessibility checks run here instead of being skipped.
+      - name: Install axe-core for the accessibility scans
+        shell: bash
+        run: |
+          npm install --prefix "$RUNNER_TEMP/axe" --no-save --no-audit --no-fund --ignore-scripts axe-core@4.14.1
+          test -s "$RUNNER_TEMP/axe/node_modules/axe-core/axe.min.js"
+          echo "AXE_CORE=$RUNNER_TEMP/axe/node_modules/axe-core/axe.min.js" >> "$GITHUB_ENV"
+      - name: Run ${{ matrix.name }}
+        shell: bash
+        env:
+          SUITES: ${{ matrix.suites }}
+        run: |
+          set +e -u -o pipefail
+          shots="$RUNNER_TEMP/qa-shots"
+          status=0
+          # qa NAME COMMAND...: the suite's exit status, and any SKIP row in its output, fail the leg.
+          qa() {
+            local name=$1; shift
+            local log="$RUNNER_TEMP/qa-$name.log"
+            echo "::group::$name"
+            if ! "$@" 2>&1 | tee "$log"; then
+              echo "::error title=$name::the suite reported a failure"
+              status=1
+            fi
+            if grep -Eq '^[[:space:]]*(\[SKIP\]|SKIP[[:space:]])' "$log"; then
+              echo "::error title=$name::the suite skipped a check; a skipped check is not a pass"
+              status=1
+            fi
+            echo "::endgroup::"
+          }
+          for suite in $SUITES; do
+            case "$suite" in
+              ui) qa ui python scripts/rack-ui-qa.py --shots "$shots/ui" ;;
+              devices) qa devices python scripts/rack-devices-qa.py --shots "$shots/devices" ;;
+              devices-c2) qa devices-c2 python scripts/rack-devices-c2-qa.py --shots "$shots/devices-c2" ;;
+              audio) qa audio python scripts/rack-audio-qa.py ;;
+              app) qa app python scripts/rack-app-qa.py --shots "$shots/app" ;;
+              sync) qa sync python scripts/rack-sync-qa.py --shots "$shots/sync" ;;
+              # plain (/), prefix (/d-w-b/ via scripts/serve-prefix.mjs, as GitHub Pages) and cross-origin isolated.
+              plugins) qa plugins python scripts/plugin-qa.py --mode all ;;
+              *) echo "::error::Unknown suite $suite"; status=1 ;;
+            esac
+          done
+          exit "$status"
+      - name: Keep the screenshots of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rack-qa-screenshots-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/qa-shots
+          retention-days: 7
+          if-no-files-found: ignore
   pages-package:
     name: Pages package and project-path smoke
-    needs: [node, browser]
+    # Independent of the test jobs so it runs beside them; pages-deploy below still needs every job.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -73,25 +231,51 @@ jobs:
           site="$RUNNER_TEMP/daw-pages/d-w-b"
           mkdir -p "$site"
           routes=(bridge studio piano-roll mixer audio-editor effects arranger export instruments recorder)
+          # LICENSE and THIRD-PARTY-NOTICES.md ship so the licence notices travel with the bundled plugins.
+          files=(.nojekyll LICENSE THIRD-PARTY-NOTICES.md index.html)
           # Fail rather than silently omit any new top-level tool route.
           while IFS= read -r dir; do
             if git cat-file -e "HEAD:$dir/index.html" 2>/dev/null; then
-              case "$dir" in
-                bridge|studio|piano-roll|mixer|audio-editor|effects|recorder|arranger|export|instruments) ;;
+              case " ${routes[*]} " in
+                *" $dir "*) ;;
                 *) echo "Unreviewed tool route: $dir"; exit 1 ;;
               esac
             fi
           done < <(git ls-tree -d --name-only HEAD)
-          git archive --format=tar HEAD -- .nojekyll LICENSE index.html src "${routes[@]}" | tar -xf - -C "$site"
-          test -f "$site/.nojekyll"
-          test -f "$site/LICENSE"
-          test -f "$site/index.html"
+          git archive --format=tar HEAD -- "${files[@]}" src "${routes[@]}" | tar -xf - -C "$site"
+          for file in "${files[@]}"; do test -f "$site/$file"; done
+          test -s "$site/LICENSE"
+          test -s "$site/THIRD-PARTY-NOTICES.md"
           for route in "${routes[@]}"; do test -f "$site/$route/index.html"; done
+          test -f "$site/src/plugins/registry.json"
           test -z "$(find "$site" -type l -print -quit)"
           test -z "$(find "$site" -type f -links +1 -print -quit)"
           for excluded in .git .github docs scripts tests package.json; do test ! -e "$site/$excluded"; done
+          # A package is a few megabytes of static files. Far more means something was staged by accident.
+          kilobytes=$(du -sk "$site" | cut -f1)
+          echo "Pages package: $(find "$site" -type f | wc -l) files, ${kilobytes} KiB" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$kilobytes" -ge 40960 ]; then
+            echo "::error::The Pages package is ${kilobytes} KiB; expected a few MiB. Check what was staged."
+            exit 1
+          fi
       - run: python -m pip install playwright==1.57.0
-      - run: python -m playwright install --with-deps chromium
+      - name: Install chromium and its system libraries
+        shell: bash
+        run: |
+          for list in /etc/apt/sources.list.d/*; do
+            if [ -f "$list" ] && grep -qi 'packages\.microsoft\.com' "$list"; then
+              echo "Dropping the unrelated apt source $list"
+              sudo rm -f -- "$list"
+            fi
+          done
+          echo 'Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/80-retries > /dev/null
+          for attempt in 1 2 3; do
+            if python -m playwright install --with-deps chromium; then exit 0; fi
+            echo "::warning::playwright install failed (attempt $attempt of 3)"
+            sleep $((attempt * 15))
+          done
+          echo "::error::Could not install chromium"
+          exit 1
       - name: Smoke test packaged site under its real project path
         run: python scripts/pages-smoke.py "$RUNNER_TEMP/daw-pages"
       - name: Upload the tested Pages artifact
@@ -102,7 +286,8 @@ jobs:
           include-hidden-files: true
   pages-deploy:
     name: Publish qualified main to Pages
-    needs: pages-package
+    # Every gate must pass: the unit tests, all browser slices, the rack QA legs and the tested package.
+    needs: [node, browser, rack-qa, pages-package]
     if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish_pages == true
     runs-on: ubuntu-24.04
     timeout-minutes: 15

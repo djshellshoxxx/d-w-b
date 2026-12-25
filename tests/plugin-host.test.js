@@ -272,6 +272,21 @@ test('WAM state: saveState is the UTF-8 JSON of getState(); loadState parses and
   await inst.dispose();
 });
 
+test('WAM loadState: the parameter values are read again once the processor has applied the restored state (a faceplate must not show the default)', async () => {
+  const { inst, fake } = await makeWam({ state: { gain: 0.5 } });
+  const events = [];
+  inst.on('params', () => events.push(inst.getParam('gain')));
+  fake.node.liveGain = 0.5;
+  const pending = inst.loadState(new TextEncoder().encode('{"gain":0.9}'));
+  setTimeout(() => { fake.node.liveGain = 0.9; }, 20); // the audio thread catches up a little after setState resolved
+  await pending;
+  assert.equal(inst.getParam('gain'), 0.5, 'immediately after loadState the processor still reports the old value');
+  await new Promise(res => setTimeout(res, 450));
+  assert.equal(inst.getParam('gain'), 0.9, 'the later read picked up the restored value');
+  assert.ok(events.includes(0.9), 'and announced it with a params event');
+  await inst.dispose();
+});
+
 test('WAM compensation delay is only a hint: seconds up to 1 s are converted, implausible values are ignored with a warning', async () => {
   const sane = await makeWam({ delay: 0.01 }); assert.equal(sane.inst.latencySamples, 480); await sane.inst.dispose();
   const huge = await makeWam({ delay: 128 }); assert.equal(huge.inst.latencySamples, 0); assert.ok(huge.inst.status.warnings.some(w => /implausible/.test(w))); await huge.inst.dispose();

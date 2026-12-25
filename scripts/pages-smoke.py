@@ -136,6 +136,8 @@ def check_package_files(site):
     """The staged tree holds the root files, and every registry asset exists with its registered size and digest."""
     assert (site / 'index.html').is_file(), 'Missing packaged root'
     assert (site / '.nojekyll').is_file(), 'Missing .nojekyll'
+    for notice in ('LICENSE', 'THIRD-PARTY-NOTICES.md'):  # the licence notices travel with the bundled plugins
+        assert (site / notice).is_file() and (site / notice).stat().st_size > 0, f'Missing or empty packaged {notice}'
     for route in ('bridge', 'studio', 'piano-roll', 'mixer', 'audio-editor', 'effects', 'arranger', 'export', 'instruments', 'recorder'):
         assert (site / route / 'index.html').is_file(), f'Missing packaged route {route}/'
     plugins = site / 'src' / 'plugins'
@@ -150,7 +152,7 @@ def check_package_files(site):
         assert sha256_of(path) == digest, f'{label}: {relative} does not match its registered SHA-256'
         count += 1
     assert count >= 3, f'Registry lists only {count} assets'
-    print(f'Pages package: root files, 10 routes and {count} hash-pinned plugin assets present with registered size and SHA-256', flush=True)
+    print(f'Pages package: root files and licence notices, 10 routes and {count} hash-pinned plugin assets present with registered size and SHA-256', flush=True)
     return registry, count
 
 

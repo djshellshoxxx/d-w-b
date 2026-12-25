@@ -444,7 +444,7 @@ export class PluginController {
       e = {
         id, epoch: 0, queue: Promise.resolve(), view: null, status: emptyStatus(FORMAT_LABEL[this.#adapterOf(id)] ?? ''), signature: '',
         instance: null, ownsInstance: false, offInstance: [], abort: null, prepared: new Map(), editor: 'closed', handle: null, container: null,
-        guiToken: 0, wantOpen: false, watching: false, released: new WeakSet()
+        guiToken: 0, wantOpen: false, watching: false, released: new WeakSet(), poll: null
       };
       this.#entries.set(id, e);
     }
@@ -511,7 +511,7 @@ export class PluginController {
     e.instance = instance;
     e.ownsInstance = own === true;
     if (typeof instance?.on === 'function') {
-      for (const type of ['status', 'params', 'latency']) {
+      for (const type of ['status', 'params', 'latency', 'state']) {
         const off = instance.on(type, () => { if (e.instance === instance) this.#refresh(e); });
         if (typeof off === 'function') e.offInstance.push(off);
       }
@@ -768,6 +768,7 @@ export class PluginController {
       }
       e.handle = handle;
       this.#patch(e, { editor: inst.hasNativeGui === false ? 'params' : 'open', editorNote: '' });
+      this.#pollEditor(e);
       return true;
     } catch (error) {
       this.#release(e, container, view);
@@ -779,6 +780,7 @@ export class PluginController {
   /** Close the editor right now (never waits for an open in flight: its token is invalidated). The processor is untouched. */
   #closeNow(e, { keepIntent }) {
     if (!keepIntent) e.wantOpen = false;
+    this.#stopPoll(e);
     const had = e.editor !== 'closed' || e.container || e.handle;
     e.guiToken++;
     if (had) {
@@ -792,6 +794,19 @@ export class PluginController {
     if (e.editor !== 'closed' || e.status.editorNote) this.#patch(e, { editor: 'closed', editorNote: '' });
     if (had && !keepIntent) this.#persist(e);
   }
+
+  /** While an editor is open the plugin's own GUI can move parameters the host never hears about (a WAM GUI talks to its node
+   *  directly): pull the values a few times a second so the faceplate encoders and status follow what the editor does. */
+  #pollEditor(e) {
+    this.#stopPoll(e);
+    e.poll = setInterval(() => {
+      if (this.#gone(e) || (e.editor !== 'open' && e.editor !== 'params')) { this.#stopPoll(e); return; }
+      try { Promise.resolve(this.#instanceOf(e)?.refreshParams?.()).catch(() => {}); } catch { /* a plugin that cannot report is left alone */ }
+    }, 400);
+    e.poll?.unref?.(); // node (tests): a forgotten editor must not keep the process alive; browsers return a number
+  }
+
+  #stopPoll(e) { if (e.poll !== null) { clearInterval(e.poll); e.poll = null; } }
 
   /** Ask the plugin for its current state first (a plugin editor can change state on its own), then store it. */
   async #persistFresh(e) {
@@ -825,6 +840,7 @@ export class PluginController {
     if (!e) return;
     e.epoch++;
     e.wantOpen = false;
+    this.#stopPoll(e);
     this.#abortInflight(e);
     const adapter = this.#adapter(id);
     try { if (e.editor !== 'closed' || e.container) { if (adapter?.destroyGui) adapter.destroyGui(); else this.#instanceOf(e)?.destroyGui?.(); } } catch { /* ignore */ }
