@@ -62,7 +62,7 @@ export function parseEmbedMessage(event, { origin, source }) {
 }
 
 // How long WebKit lets a timer that was made in a click open a window.
-const GESTURE_LIMIT_MS = 1000;
+const CLICK_LASTS_MS = 1000;
 const FOCUSABLE = 'button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
 
 /**
@@ -70,7 +70,7 @@ const FOCUSABLE = 'button:not([disabled]), [href], input, select, textarea, [tab
  */
 export class CloseupManager {
   #opts; #overlay = null; #iframe = null; #state = null; #titleEl = null; #opener = null; #timer = 0;
-  #current = null; #listener; #keyListener; #previousInert = null; #leaving = null; #destroyed = false;
+  #current = null; #listener; #keyListener; #previousInert = null; #leaving = null; #saved = false; #destroyed = false;
 
   /**
    * @param {object} [o]
@@ -170,23 +170,28 @@ export class CloseupManager {
     const start = performance.now();
     const left = this.close();
     if (left === true) { this.#opts.windowOpen(target, name, 'noopener'); return; }
-    // The end of the save comes from the frame that is gone by then, and WebKit opens no window from there. With its
-    // pop-up blocker on it opens one only from a timer that was made in the click, for up to a second.
     let closed = false, waiting = true;
     const timers = [];
     const show = () => {
       if (!closed) return;
       closed = false;
       timers.forEach(clearTimeout);
-      if (performance.now() - start <= GESTURE_LIMIT_MS) { this.#opts.windowOpen(target, name, 'noopener'); return; }
-      // The click may be too long ago for the browser. Only without noopener does the answer tell.
-      const view = this.#opts.windowOpen(target, name);
+      if (performance.now() - start < CLICK_LASTS_MS - 25) { this.#opts.windowOpen(target, name, 'noopener'); return; }
+      // The click may be too long ago for the browser. Only without noopener does the answer tell, and then the name would
+      // find the window of an earlier Pop out and load it again.
+      const view = this.#opts.windowOpen(target, '_blank');
       if (view) view.opener = null;
       else this.#opts.onBlocked(title);
     };
-    for (let ms = 50; ms < GESTURE_LIMIT_MS; ms += 50) timers.push(setTimeout(show, ms));
-    timers.push(setTimeout(() => { waiting = false; show(); }, GESTURE_LIMIT_MS));
-    left.then(result => { closed = result; if (!waiting) setTimeout(show); });
+    // The end of a save comes from the frame that is gone by then, and WebKit opens no window from there. With its pop-up
+    // blocker on it then opens one only from a timer that was made in the click.
+    for (let ms = 50; ms < CLICK_LASTS_MS; ms += 50) timers.push(setTimeout(show, ms));
+    timers.push(setTimeout(() => { waiting = false; show(); }, CLICK_LASTS_MS));
+    left.then(result => {
+      closed = result;
+      if (!this.#saved) show(); // only a question was asked, and that inside the click
+      else if (!waiting) setTimeout(show);
+    });
   }
 
   /** Remove listeners and any open overlay, without a question: the rack page itself is going away. */
@@ -212,8 +217,10 @@ export class CloseupManager {
   async #leave(restoreFocus) {
     const frame = this.#iframe;
     const saves = [];
+    this.#saved = false;
     try { frame.contentWindow.dispatchEvent(new CustomEvent(FLUSH_EVENT, { detail: { waitUntil: promise => { saves.push(promise); } } })); } catch { /* the question below still stands */ }
     if (saves.length) {
+      this.#saved = true; // the rest runs outside the click that asked to leave
       this.#setState('saving');
       let timer;
       await Promise.race([Promise.allSettled(saves), new Promise(resolve => { timer = setTimeout(resolve, this.#opts.flushMs); })]);

@@ -137,17 +137,29 @@ test('Pop out opens its window only after the close-up has saved and gone', asyn
   assert.deepEqual([h.log.windows.length, h.log.blocked], [2, []]);
 });
 
-test('Pop out after a long save or question says when the browser blocks the window', async t => {
-  for (const view of [null, { opener: 'the rack' }]) await t.test(view ? 'opened' : 'blocked', async t => {
-    const h = setup(t, { view }), page = toolPage({ pending: true, onFlush: (self, detail) => detail.waitUntil(settle(1050).then(() => { self.pending = false; })) });
-    h.open(page, 'piano-roll');
-    h.press('Pop out');
-    while (h.manager.isOpen) await settle();
-    await settle(20);
-    assert.deepEqual([h.log.windows.length, h.log.features], [1, [undefined]], 'only an answer without noopener tells');
-    assert.deepEqual(h.log.blocked, view ? [] : ['piano-roll']);
-    if (view) assert.equal(view.opener, null);
-  });
+test('Pop out long after the click opens a window of its own, or says that the browser blocked it', async t => {
+  const save = ms => (self, detail) => detail.waitUntil(settle(ms).then(() => { self.pending = false; }));
+  // Up to the last timer made in the click; after it; and nothing to save, so that the question is all there is to wait for.
+  for (const [name, onFlush, spent] of [['a save of almost a second', save(5), 980], ['a longer save', save(1050), 1100], ['a question', undefined, 3000]]) {
+    for (const view of [null, { opener: 'the rack' }]) await t.test(`${name}, ${view ? 'opened' : 'blocked'}`, async t => {
+      const h = setup(t, { view, answer: true }), page = toolPage({ pending: true, onFlush });
+      let now = 0;
+      t.mock.method(performance, 'now', () => now);
+      h.open(page, 'recorder');
+      h.press('Pop out');
+      now = spent;
+      if (onFlush) while (h.manager.isOpen) await settle();
+      else for (let n = 0; n < 20; n++) await null; // still inside the click: WebKit lets no later moment open a window
+      if (onFlush) await settle(80);
+      assert.equal(h.log.windows.length, 1);
+      assert.equal(h.log.windows[0].name, '_blank', 'a name would find the window of an earlier Pop out and reload it');
+      assert.deepEqual(h.log.features, [undefined], 'only an answer without noopener tells');
+      assert.deepEqual(h.log.blocked, view ? [] : ['recorder']);
+      if (view) assert.equal(view.opener, null);
+      await settle(1000);
+      assert.equal(h.log.windows.length, 1);
+    });
+  }
 });
 
 test('a failed or stuck save falls back to the prompt within the time limit', async t => {

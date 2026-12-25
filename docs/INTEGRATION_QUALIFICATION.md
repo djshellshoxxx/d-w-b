@@ -99,12 +99,12 @@ head is on [#82](https://github.com/djshellshoxxx/d-w-b/pull/82/checks).
 
 | Check | Observed result | Scope |
 | --- | --- | --- |
-| Full Node suite | 1,381 passed, zero failures | Node 22 |
+| Full Node suite | 1,385 passed, zero failures | Node 22 |
 | Browser smoke | 51 of 51 passed | Local Chromium 159, not the CI-pinned build |
 | Pages package at `/d-w-b/` | Passed | Local Chromium 159 |
 | [Hosted run 51604592205](https://github.com/djshellshoxxx/d-w-b/actions/runs/51604592205) on `4fe073e` | Node, Chromium 49 of 49, Firefox 49 of 49, WebKit 47 of 49 | CI-pinned builds; predates the two attached-mix checks |
 | [Hosted run 51688121586](https://github.com/djshellshoxxx/d-w-b/actions/runs/51688121586) on `b09714f` | Node, Chromium 51 of 51, Firefox 51 of 51, WebKit 50 of 51 | CI-pinned builds |
-| [Hosted run 51697943474](https://github.com/djshellshoxxx/d-w-b/actions/runs/51697943474) on `0882fc7` | WebKit 50 of 51; the other jobs were cancelled by the next push | CI-pinned build |
+| [Hosted run 51697943474](https://github.com/djshellshoxxx/d-w-b/actions/runs/51697943474) on `0882fc7` | Node, Chromium 51 of 51, Firefox 51 of 51, WebKit 50 of 51 | CI-pinned builds |
 | Files of a stored mix removed or cut on disk | Projects offered without the mix, the other generation intact, nothing written over | Chromium 159 |
 
 The two WebKit failures of the first run have one cause outside this code. WebKit 26.0 on Linux
@@ -125,8 +125,9 @@ edit saved the edit, closed the close-up and opened no window, because the call
 came from the end of a save in a frame that was gone by then. With its pop-up
 blocker on, WebKit also opens none that long after the click. The window now
 opens from a timer made in the click. Local WebKitGTK opened it in 12 of 12
-tries, with the blocker on and off, and in none of 14 before. When leaving takes
-more than a second and the browser blocks the window, the Bridge says so.
+tries after an ordinary short save, with the blocker on and off, and in none of
+14 before. When a save takes about a second or more and the browser blocks the
+window, the Bridge says so.
 
 Limits: a mix that the browser loses while a page is open is noticed at the next
 read, not by each save. The project of a closed session that lost its mix can be
