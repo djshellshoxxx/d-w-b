@@ -18,8 +18,10 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import wave
 
+import greenlet  # Playwright's own dependency
 from playwright.sync_api import expect, sync_playwright
 
 from smoke_launch import launch_browser
@@ -3340,6 +3342,31 @@ CHECKS = SLOW_CHECKS + (
 CHECK_TIMEOUT = 480
 
 
+def own_processes():
+    """This process and all it started, one `ps` line each: whether they run, wait (and in which kernel call) or are gone."""
+    listed = subprocess.run(['ps', '-eo', 'pid,ppid,stat,time,wchan:24,args'], capture_output=True, text=True).stdout.splitlines()[1:]
+    lines = {int(line.split()[0]): line for line in listed}
+    parents = {pid: int(line.split()[1]) for pid, line in lines.items()}
+    family = {os.getpid()}
+    while more := {pid for pid, parent in parents.items() if parent in family} - family:
+        family |= more
+    return [re.sub(r'\S*/', '', lines[pid], count=1)[:150] for pid in sorted(family & lines.keys())]
+
+
+def report_stall(seconds):
+    """Say where a check stands when it is still not done after `seconds`: a page that never answers leaves no error."""
+    check = greenlet.getcurrent()  # While it waits, Playwright's event loop runs in another greenlet and hides these frames.
+
+    def report():
+        print(f'No result after {seconds} s. The check stands at:', flush=True)
+        traceback.print_stack(check.gr_frame, file=sys.stdout)
+        print('Its processes (pid, parent, state, CPU time, waiting in, command):', *own_processes(), sep='\n', flush=True)
+
+    timer = threading.Timer(seconds, report)
+    timer.daemon = True
+    timer.start()
+
+
 def run(browser_name, checks):
     child, lines = serve()
     try:
@@ -3407,6 +3434,7 @@ if __name__ == '__main__':
     parser.add_argument('--jobs', type=int, default=2, help='checks to run at the same time (default 2)')
     options = parser.parse_args()
     if options.only:
+        report_stall(CHECK_TIMEOUT - 20)
         run(options.browser, [check for check in CHECKS if check.__name__ == options.only])
     else:
         run_all(options.browser, max(1, options.jobs))

@@ -106,6 +106,7 @@ head is on [#82](https://github.com/djshellshoxxx/d-w-b/pull/82/checks).
 | [Hosted run 51688121586](https://github.com/djshellshoxxx/d-w-b/actions/runs/51688121586) on `b09714f` | Node, Chromium 51 of 51, Firefox 51 of 51, WebKit 50 of 51 | CI-pinned builds |
 | [Hosted run 51697943474](https://github.com/djshellshoxxx/d-w-b/actions/runs/51697943474) on `0882fc7` | Node, Chromium 51 of 51, Firefox 51 of 51, WebKit 50 of 51 | CI-pinned builds |
 | [Hosted run 51702973414](https://github.com/djshellshoxxx/d-w-b/actions/runs/51702973414) on `86ea41a` | Node, Chromium 51 of 51, Firefox 51 of 51, WebKit 50 of 51 | CI-pinned builds |
+| [Hosted run 51709484386](https://github.com/djshellshoxxx/d-w-b/actions/runs/51709484386) on `b7213ef` | Node, Chromium 51 of 51, Firefox 51 of 51, WebKit 49 of 51 | CI-pinned builds; a slow WebKit runner, 629 s |
 | Files of a stored mix removed or cut on disk | Projects offered without the mix, the other generation intact, nothing written over | Chromium 159 |
 
 The two WebKit failures of the first run have one cause outside this code. WebKit 26.0 on Linux
@@ -137,6 +138,19 @@ Studio again and undid nothing. Local WebKitGTK under load lost 1 of 13 undos
 that way, and none of 21 since only the browser gives the focus back. With the
 event delivered at that moment, Chromium failed at the same line. The rack's own
 dialogs had the same fault.
+
+The fifth run had two WebKit failures. In the first, a rack file chosen while the
+one before it was still being saved was dropped without a word. Files chosen in
+the Bridge now wait for their turn. With every storage write reported 150 ms
+late, Chromium failed at the same line, and passes since; the other 50 checks
+pass with that delay too.
+
+The second one is not explained. The close-up check with a running take gave no
+result for 480 s and left no error, which means that the page stopped answering.
+It passed in the runs before, on faster runners; it does not hang in
+nine rounds of local WebKitGTK under load, nor in Chromium with the delay of
+WebKit bug 302391 copied in. A check that gives no result now reports the line
+where it stands and the state of its browser processes.
 
 Limits: a mix that the browser loses while a page is open is noticed at the next
 read, not by each save. The project of a closed session that lost its mix can be

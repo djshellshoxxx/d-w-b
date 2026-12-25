@@ -140,12 +140,15 @@ export class StudioDialog {
   #hiddenInput(kind, handler) {
     const spec = FILE_KINDS[kind];
     const input = h('input', { type: 'file', id: spec.id, accept: spec.accept, hidden: '', tabindex: '-1', 'aria-hidden': 'true' });
+    // `perform` drops an action while one of the same name runs. That is right for a button pressed twice, but a file
+    // chosen while the one before it is still being saved waits for its turn.
+    let turn = Promise.resolve();
     input.addEventListener('change', () => {
       const file = input.files?.[0];
       input.value = '';
       if (!file) return;
       this.#opts.onFile?.(kind, file);
-      handler(file);
+      turn = turn.then(() => handler(file)).catch(() => {});
     });
     this.#inputs.set(kind, input);
     return input;

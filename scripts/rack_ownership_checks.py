@@ -457,6 +457,20 @@ def check_backup_round_trip(context, origin, folder, problems):
     bare.write_text(json.dumps(json.loads(saved.read_text())['rack']))
     assert '.txt' in page.locator('#rack-file').get_attribute('accept')
     restore(bare)
+    # Two files at once: the second waits for the first, which is still being saved, and both can be undone.
+    depth = page.evaluate('window.__dawRack.undoDepth.rack')
+    page.evaluate("""async text => {
+        const { createDefaultRack } = await import('/src/rack/core/rack-state.js');
+        const input = document.querySelector('#rack-file');
+        for (const [name, content] of [['first.daewaeb-rack', text], ['second.daewaeb-rack', JSON.stringify(createDefaultRack())]]) {
+            const transfer = new DataTransfer();
+            transfer.items.add(new File([content], name, {type: 'application/json'}));
+            input.files = transfer.files;
+            input.dispatchEvent(new Event('change', {bubbles: true}));
+        }
+    }""", bare.read_text())
+    page.wait_for_function('depth => window.__dawRack.undoDepth.rack === depth', arg=depth + 2, timeout=SLOW)
+    assert page.evaluate(count) == full
     page.close()
 
 
