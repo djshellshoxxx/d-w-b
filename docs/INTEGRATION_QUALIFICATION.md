@@ -99,7 +99,7 @@ head is on [#82](https://github.com/djshellshoxxx/d-w-b/pull/82/checks).
 
 | Check | Observed result | Scope |
 | --- | --- | --- |
-| Full Node suite | 1,372 passed, zero failures | Node 22 |
+| Full Node suite | 1,377 passed, zero failures | Node 22 |
 | Browser smoke | 51 of 51 passed | Local Chromium 159, not the CI-pinned build |
 | Pages package at `/d-w-b/` | Passed | Local Chromium 159 |
 | [Hosted run 51604592205](https://github.com/djshellshoxxx/d-w-b/actions/runs/51604592205) on `4fe073e` | Node, Chromium 49 of 49, Firefox 49 of 49, WebKit 47 of 49 | CI-pinned builds; predates the two attached-mix checks |

@@ -530,6 +530,7 @@ export class RackStore extends EventTarget {
   #revision = 0;
   #committed = null;
   #pending = null;
+  #writing = null; // the last state taken from #pending to be written
   #waiters = [];
   #timer = null;
   #firstAt = 0;
@@ -749,8 +750,10 @@ export class RackStore extends EventTarget {
    * overlapping. The promise settles when a commit containing this or a newer state finished (resolves) or the
    * attempt failed (rejects; the state stays pending in memory, see {@link RackStore#pending}).
    * @param {object} rack rack state (validated; never mutated)
-   * @param {{immediate?:boolean, backup?:'pre-import'}} [options] immediate skips the debounce; backup keeps the
-   *   rack being replaced in a labelled backup slot
+   * @param {{immediate?:boolean, backup?:'pre-import', replaced?:{kept:boolean}[]}} [options] immediate skips the
+   *   debounce; backup keeps the rack being replaced in a labelled backup slot. A caller whose replacements can be undone
+   *   gives with each save, instead of backup, those that the rack contains (`replaced`): the first commit with one that
+   *   is not yet `kept` makes the backup and sets that
    * @returns {Promise<{token:string, revision:number, savedAt:string, unchanged:boolean, backups:object[], evicted:object[]}>}
    * @throws {RackError} invalid rack; {RackStoreError} 'not-loaded' | 'read-only' | 'conflict' | 'closed'
    */
@@ -762,8 +765,9 @@ export class RackStore extends EventTarget {
       if (!this.#loaded) throw new RackStoreError('Load the saved rack before saving, so existing data is never overwritten unreviewed.', 'not-loaded');
       if (!this.#writer) throw new RackStoreError('Another page owns this rack. This page is read-only; export the rack file to keep changes.', 'read-only');
       if (this.#state === 'conflict') throw new RackStoreError('Another page changed the saved rack. Reload before saving.', 'conflict');
-      const backup = options.backup ?? this.#pending?.backup;
-      this.#pending = { rack: state, text: JSON.stringify(state), backup };
+      const carried = this.#pending?.replaced ?? this.#writing?.replaced ?? [];
+      const replaced = options.replaced ?? (options.backup ? [...carried, { kept: false }] : carried);
+      this.#pending = { rack: state, text: JSON.stringify(state), replaced };
     } catch (error) {
       return Promise.reject(error);
     }
@@ -806,7 +810,7 @@ export class RackStore extends EventTarget {
     for (;;) {
       if (!this.#running) {
         if (!this.#pending) return;
-        this.#running = this.#drain().finally(() => { this.#running = null; });
+        this.#running = this.#drain().finally(() => { this.#running = this.#writing = null; });
       }
       const failure = await this.#running;
       if (failure) throw failure;
@@ -816,7 +820,7 @@ export class RackStore extends EventTarget {
 
   async #drain() {
     while (this.#pending) {
-      const job = this.#pending;
+      const job = this.#writing = this.#pending;
       const batch = this.#waiters.splice(0);
       this.#pending = null;
       this.#firstAt = 0;
@@ -828,8 +832,7 @@ export class RackStore extends EventTarget {
         this.#setState(this.#pending ? 'dirty' : 'ready');
       } catch (cause) {
         const failure = toStoreError(cause);
-        if (!this.#pending) this.#pending = job;
-        else if (job.backup && !this.#pending.backup) this.#pending.backup = job.backup;
+        this.#pending ??= job;
         for (const waiter of batch) waiter.reject(failure);
         this.#warn('save-failed', 'error', failure.message, { code: failure.code });
         this.#setState(failure.code === 'conflict' ? 'conflict' : 'error', { code: failure.code, message: failure.message });
@@ -845,17 +848,18 @@ export class RackStore extends EventTarget {
     const outcome = await this.#backend.run('readwrite', async kv => {
       const observed = inspectRecord(await kv.get(this.#key));
       if (!sameBase(baseOf(observed), base)) throw new RackStoreError('Another page changed the saved rack. Reload before saving.', 'conflict');
-      if (observed.state === 'ok' && observed.latest.json === job.text && !observed.bad.length && !job.backup) {
+      if (observed.state === 'ok' && observed.latest.json === job.text && !observed.bad.length) {
         return { token: observed.token, revision: observed.revision, savedAt: observed.latest.savedAt, unchanged: true, created: [], evicted: [], skipped: [] };
       }
       const wanted = observed.bad.map(item => ({ reason: item.reason, source: item.source, value: item.value }));
-      if (job.backup && observed.latest && observed.latest.json !== job.text) wanted.push({ reason: job.backup, source: 'latest', value: observed.latest.json });
+      const replaces = job.replaced.some(item => !item.kept);
+      if (replaces && observed.latest && observed.latest.json !== job.text) wanted.push({ reason: 'pre-import', source: 'latest', value: observed.latest.json });
       const placed = wanted.length ? await this.#placeBackups(kv, wanted, savedAt) : { created: [], evicted: [], skipped: [] };
-      const lastValid = observed.latest ?? observed.previous ?? null;
+      const older = [observed.latest, observed.previous].find(item => item && item.json !== job.text);
       const record = {
         format: RACK_RECORD_FORMAT, version: 1, token: this.#token(), revision: (observed.revision ?? 0) + 1,
         latest: { json: job.text, savedAt },
-        previous: lastValid && lastValid.json !== job.text ? { json: lastValid.json, savedAt: lastValid.savedAt } : null
+        previous: older ? { json: older.json, savedAt: older.savedAt } : null
       };
       await kv.put(this.#key, record);
       return { token: record.token, revision: record.revision, savedAt, unchanged: false, ...placed };
@@ -863,6 +867,7 @@ export class RackStore extends EventTarget {
     this.#base = { kind: 'record', token: outcome.token };
     this.#revision = outcome.revision;
     this.#committed = job.rack;
+    for (const item of job.replaced) item.kept = true;
     for (const meta of outcome.created) this.#warn('backup-created', 'warning', `Kept the replaced data as backup "${meta.label}" (slot ${meta.slot}).`, { slot: meta.slot, label: meta.label, reason: meta.reason });
     for (const meta of outcome.evicted) this.#warn('backup-evicted', 'warning', `Backup slots were full, so the oldest backup "${meta.label}" was replaced.`, { slot: meta.slot, label: meta.label });
     for (const item of outcome.skipped) this.#warn('backup-skipped', 'warning', `The ${item.reason} backup was skipped because all backup slots hold corruption backups. Delete one to make room.`, { reason: item.reason });

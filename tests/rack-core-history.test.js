@@ -202,3 +202,9 @@ test('an edit never merges into the step left on top by undo or redo', () => {
   h.apply(param('eq', 3), meta);
   assert.equal(h.undoDepth, 3, 'a redone step is sealed too');
 });
+
+test('the mark of a step comes back from its undo and redo, not from those of other steps', () => {
+  const h = new History(0, { apply: (state, command) => ({ state: state + command }), limit: 2 }), mark = {};
+  h.apply(1); h.apply(2, { mark }); h.apply(3);
+  assert.deepEqual([h.undo().mark, h.undo().mark === mark, h.redo().mark === mark, h.redo().mark], [undefined, true, true, undefined]);
+});

@@ -210,7 +210,29 @@ def check_unreadable_rack(context, origin, problems):
     page.wait_for_function(f"() => !({codes})().includes('storage-unavailable')", timeout=SLOW)
     page.evaluate('window.__dawRack.flush()')
     assert not page.evaluate(asks) and page.evaluate(BYPASSED)
+    check_unit_that_goes(page)
     page.close()
+
+
+def check_unit_that_goes(page):
+    """A unit that goes while it is dragged ends the drag: nothing of it stays, and the next press is one of its own."""
+    handle = '.dwb-unit[data-device="{}"] .dwb-ear__btn[data-act="handle"]:visible'
+    eq, comp = (page.locator(handle.format(name)).first for name in ('eq', 'comp'))
+    eq.scroll_into_view_if_needed()
+    eq.hover()
+    box = eq.bounding_box()
+    page.mouse.down()
+    page.mouse.move(box['x'] + 30, box['y'] + 40, steps=4)
+    expect(page.locator('.dwb-ghost')).to_have_count(1)
+    order = page.evaluate("() => { window.__dawRack.dispatch({type: 'removeDevice', id: 'eq'}); return window.__dawRack.state.cabinets; }")
+    expect(page.locator('.dwb-ghost, .dwb-insert')).to_have_count(0)
+    page.mouse.move(box['x'] + 40, box['y'] + 60, steps=2)
+    page.mouse.up()
+    comp.click()
+    expect(page.locator('.dwb-menu')).to_have_count(1)
+    assert page.evaluate('() => window.__dawRack.state.cabinets') == order, 'the press on another unit moved it'
+    page.evaluate("() => window.__dawRack.dispatch({type: 'removeDevice', id: 'comp'})")
+    expect(page.locator('.dwb-menu')).to_have_count(0)
 
 
 def check_two_tabs(context, origin, problems):

@@ -683,6 +683,79 @@ for (const [name, replace] of [
     await page.close();
   });
 
+  test(`${name} makes its backup once, with the first save that contains it, whatever happens in between`, async () => {
+    const setup = async (edits = 0) => {
+      const { backend, first: page } = await pair();
+      await page.load();
+      page.apply({ type: 'removeDevice', id: eq(page.state).id });
+      for (let n = 0; n < edits; n++) page.apply({ type: 'bypass', id: 'comp', value: n % 2 === 0 });
+      await page.flush();
+      const backups = async () => {
+        const texts = [];
+        for (const { slot, reason } of await page.store.listBackups()) texts.push([reason, (await page.store.readBackup(slot)).text]);
+        return texts;
+      };
+      return { backend, page, backups, kept: [['pre-import', serializeRack(page.state)]] };
+    };
+    const fail = (backend, modes) => {
+      const { run } = backend;
+      backend.run = (mode, work) => (modes.includes(mode) ? Promise.reject(new DOMException('full', 'QuotaExceededError')) : run.call(backend, mode, work));
+      return () => { backend.run = run; };
+    };
+
+    // The replacement could not be written and was undone: what is saved then replaces nothing. Its redo does.
+    let { backend, page, backups, kept } = await setup();
+    let heal = fail(backend, ['readwrite']);
+    assert.deepEqual(await replace(page), name === 'import' ? { migrated: false, saved: false, backup: false } : { saved: false, backup: false });
+    page.undo();
+    heal();
+    await page.flush();
+    assert.deepEqual([page.dirty, await backups()], [false, []]);
+    page.redo(); await page.flush();
+    assert.deepEqual(await backups(), kept);
+    for (let n = 0; n < 3; n++) { page.undo(); await page.flush(); page.redo(); await page.flush(); }
+    assert.deepEqual(await backups(), kept, 'undo and redo of a replacement that has its backup');
+    await page.close();
+
+    // Undone and followed by an ordinary edit.
+    ({ backend, page, backups } = await setup());
+    heal = fail(backend, ['readwrite']);
+    await replace(page); page.undo();
+    page.apply({ type: 'bypass', id: 'comp', value: true });
+    heal();
+    await page.flush();
+    assert.deepEqual([page.dirty, await backups()], [false, []]);
+    await page.close();
+
+    // An edit while the replacement is being written, and one while its write is failing.
+    for (const modes of [[], ['readwrite']]) {
+      ({ backend, page, backups, kept } = await setup());
+      heal = fail(backend, modes);
+      const replacing = replace(page);
+      while (eq(page.state) === undefined) await null;
+      page.apply({ type: 'bypass', id: 'comp', value: true });
+      await replacing;
+      heal();
+      await page.flush();
+      assert.deepEqual([page.dirty, await backups()], [false, kept]);
+      await page.close();
+    }
+
+    // With a full undo history, while the stored rack cannot be read.
+    ({ backend, page, backups, kept } = await setup(120));
+    await page.release();
+    heal = fail(backend, ['readonly', 'readwrite']);
+    await page.takeOver();
+    const depth = page.undoDepth;
+    await replace(page);
+    page.apply({ type: 'bypass', id: 'comp', value: true }); page.undo();
+    assert.equal(page.undoDepth, depth - 1, 'the history was not full');
+    heal();
+    await page.takeOver(); await page.flush();
+    assert.deepEqual([page.dirty, await backups()], [false, kept]);
+    await page.close();
+  });
+
   test(`${name} of a rack that was never read counts as unsaved, also when it changes nothing on screen`, async () => {
     const { backend, first, second: page } = await pair();
     await first.load();

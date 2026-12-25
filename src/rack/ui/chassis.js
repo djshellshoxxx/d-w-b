@@ -142,6 +142,7 @@ export class RackView {
     const diff = prev ? keyedDiff(prev.devices, state.devices) : { added: state.devices.map(d => d.id), removed: [], changed: [], order: false };
     for (const id of diff.removed) {
       if (this.#menu?.id === id) this.closeMenu(false);
+      if ([this.#press, this.#drag, this.#kmove].some(move => move?.id === id)) this.#cancelDrag();
       this.#destroyUnit(id);
     }
     for (const device of state.devices) {
@@ -768,7 +769,6 @@ export class RackView {
   }
 
   #startDrag(p) {
-    if (!this.#units.has(p.id)) { this.#press = null; return; } // another rack was loaded under the pointer
     this.closeMenu(false);
     this.#cables.cancel();
     const name = this.#nameOf(p.id);

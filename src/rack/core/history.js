@@ -53,9 +53,10 @@ export class History {
   /**
    * Apply a command. A throwing command leaves state and history untouched.
    * @param {object} command
-   * @param {{label?:string, coalesce?:string, coalesceMs?:number}} [options] `coalesce`: consecutive commands
+   * @param {{label?:string, coalesce?:string, coalesceMs?:number, mark?:any}} [options] `coalesce`: consecutive commands
    *   with the same key merge into one undo step (knob drags). `coalesceMs`: merge only when the previous merge
-   *   is more recent than this; without it the key alone decides. Undo and redo always end a merge.
+   *   is more recent than this; without it the key alone decides. Undo and redo always end a merge. `mark` comes back
+   *   from every undo and redo of this step.
    * @returns {object} the apply result
    */
   apply(command, options = {}) {
@@ -65,16 +66,16 @@ export class History {
     this.#state = result.state;
     if (result.transient) return result;
     if (this.#depth > 0) { this.#txDirty = true; return result; }
-    this.#record(before, result.state, options.label ?? command?.type ?? '', options.coalesce, options.coalesceMs);
+    this.#record(before, result.state, options.label ?? command?.type ?? '', options.coalesce, options.coalesceMs, options.mark);
     return result;
   }
 
-  #record(before, after, label, key, windowMs = Infinity) {
+  #record(before, after, label, key, windowMs = Infinity, mark = undefined) {
     const top = this.#undo[this.#undo.length - 1];
     this.#redo.length = 0;
     const at = performance.now();
     if (key !== undefined && top && top.key === key && top.after === before && at - top.at < windowMs) { top.after = after; top.at = at; return; }
-    this.#undo.push({ before, after, label, key, at });
+    this.#undo.push({ before, after, label, key, at, mark });
     if (this.#undo.length > this.#limit) this.#undo.shift();
   }
 
@@ -134,13 +135,13 @@ export class History {
     if (to.length > this.#limit) to.shift();
     const top = this.#undo[this.#undo.length - 1];
     if (top) top.key = undefined;
-    return { state: this.#state, changes: this.#diff(prev, this.#state), label: entry.label };
+    return { state: this.#state, changes: this.#diff(prev, this.#state), label: entry.label, ...(entry.mark === undefined ? {} : { mark: entry.mark }) };
   }
 
-  /** @returns {{state:object, changes:Array, label:string}|null} null when nothing to undo */
+  /** @returns {{state:object, changes:Array, label:string, mark?:any}|null} null when nothing to undo */
   undo() { return this.#step(this.#undo, this.#redo, 'undo'); }
 
-  /** @returns {{state:object, changes:Array, label:string}|null} null when nothing to redo */
+  /** @returns {{state:object, changes:Array, label:string, mark?:any}|null} null when nothing to redo */
   redo() { return this.#step(this.#redo, this.#undo, 'redo'); }
 
   /**

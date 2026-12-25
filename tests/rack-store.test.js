@@ -404,6 +404,27 @@ test('backup ring: oldest backup is replaced with an explicit warning; pre-impor
   assert.equal((await store.listBackups()).filter(meta => meta.reason === 'pre-import').length, 0);
 });
 
+test('a replacement that failed and was dropped leaves no backup to a later save', async () => {
+  const { store, backend } = await ready();
+  const rack = createDefaultRack();
+  await store.save(variant(rack, 1), { immediate: true });
+  backend.failWrites(quota());
+  await assert.rejects(store.save(variant(rack, 2), { immediate: true, backup: 'pre-import' }), { code: 'quota-exceeded' });
+  await store.load({ discardPending: true });
+  const { backups } = await store.save(variant(rack, 3), { immediate: true });
+  assert.deepEqual(backups, []);
+});
+
+test('a replacement by the rack that is stored already keeps the generation before it', async () => {
+  const { store, backend } = await ready();
+  const rack = createDefaultRack();
+  await store.save(variant(rack, 1), { immediate: true });
+  const { revision } = await store.save(rack, { immediate: true });
+  const result = await store.save(rack, { immediate: true, backup: 'pre-import' });
+  assert.deepEqual([result.unchanged, result.revision, result.backups.length], [true, revision, 0]);
+  assert.equal(primary(backend).previous.json, JSON.stringify(variant(rack, 1)));
+});
+
 test('pickBackupSlot prefers empty slots, then lowest rank, then oldest', () => {
   const meta = (slot, reason, savedAt) => ({ slot, reason, savedAt });
   assert.deepEqual(pickBackupSlot([meta(0, 'corrupt', 'b'), null, null], 'corrupt'), { slot: 1, evicted: null });
