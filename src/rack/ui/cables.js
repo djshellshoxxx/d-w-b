@@ -1,11 +1,14 @@
 // CableLayer: one SVG overlay that draws every cable of the rack state between the measured jack
 // elements (hanging cables with sag, plug ends, highlight and shadow layers) and lets the user patch:
 // drag from either end, tap-tap, or keyboard (Enter on a jack arms it). Valid jacks glow, invalid dim,
-// Esc cancels, dropping on nothing cancels. Measuring and drawing are batched in one rAF. MIT licence.
+// Esc cancels, dropping on nothing cancels. Measuring and drawing are batched in one rAF, and happen only when the
+// patch changed or something moved a jack: a layout pass, scrolling, a flip, or a box beside a jack that changed size.
+// MIT licence.
 import { canConnect, portOf } from '../core/patch-graph.js';
 import {
   cableCurve, curvePathD, cableKind, cableColor, CABLE_COLORS, hashSeed, clampToRect, portPhrase
 } from './model.js';
+import { setAttr, setStyle } from './dom.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const DASH = { cv: '2 5', midi: '1 4', sidechain: '7 4', clock: '3 3', link: '', audio: '', effect: '' };
@@ -18,6 +21,8 @@ const node = (tag, attrs) => {
   if (attrs) for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
   return n;
 };
+const setAttrs = (n, attrs) => { for (const [k, v] of Object.entries(attrs)) setAttr(n, k, v); };
+const show = (n, on) => setStyle(n, 'display', on ? null : 'none');
 
 /**
  * Visible jack elements for a port reference, in L, R order.
@@ -33,7 +38,7 @@ export function jacksFor(index, ref) { return index.get(`${ref.device}\u0000${re
 export class CableLayer {
   #root; #svg; #gCables; #gGhost; #tip; #opts;
   #state = null; #index = new Map(); #recs = new Map(); #frame = 0; #mode = 'all'; #selected = null;
-  #ghostFrame = 0; #drag = null; #armed = null; #hot = new Set(); #ac = new AbortController(); #settling = false; #reduced = false;
+  #ghostFrame = 0; #drag = null; #armed = null; #hot = new Set(); #ac = new AbortController(); #settling = false; #reduced = false; #ro;
 
   /**
    * @param {object} o
@@ -61,6 +66,10 @@ export class CableLayer {
     this.#root.addEventListener('pointerdown', e => this.#pointerDown(e), { signal });
     this.#root.addEventListener('keydown', e => this.#keyDown(e), { signal });
     this.#root.addEventListener('scroll', () => this.schedule(), { capture: true, passive: true, signal });
+    // A unit that comes into view is laid out only then.
+    this.#root.addEventListener('contentvisibilityautostatechange', () => this.schedule(), { capture: true, signal });
+    document.fonts?.addEventListener('loadingdone', () => this.schedule(), { signal });
+    this.#ro = new ResizeObserver(() => this.schedule());
     this.#svg.addEventListener('pointerover', e => this.#hover(e, true), { signal });
     this.#svg.addEventListener('pointerout', e => this.#hover(e, false), { signal });
     this.#svg.addEventListener('focusin', e => this.#hover(e, true), { signal });
@@ -81,10 +90,12 @@ export class CableLayer {
   get selected() { return this.#selected; }
 
   /**
-   * Give the layer a new rack state (keyed diff of cable elements, then redraw).
+   * Give the layer a new rack state (keyed diff of cable elements). Redraws when the patch or the selection changed.
    * @param {object} state
    */
   update(state) {
+    const prior = this.#state;
+    let redraw = prior?.cables !== state.cables || prior.selection !== state.selection;
     this.#state = state;
     const ids = new Set(state.cables.map(c => c.id));
     for (const [id, rec] of this.#recs) if (!ids.has(id)) { rec.g.remove(); this.#recs.delete(id); if (this.#selected === id) this.#selected = null; }
@@ -94,15 +105,15 @@ export class CableLayer {
       if (!rec) { rec = this.#build(cable); this.#recs.set(cable.id, rec); this.#gCables.append(rec.g); rec.born = performance.now(); }
       else if (rec.cable !== cable) rec.born = performance.now();
       rec.cable = cable;
-      if (rec.kind !== kind) { rec.kind = kind; this.#paint(rec); }
-      rec.g.setAttribute('aria-label', `Cable: ${portPhrase(state, cable.from)} to ${portPhrase(state, cable.to)}. Press Delete to remove.`);
+      if (rec.kind !== kind) { rec.kind = kind; this.#paint(rec); redraw = true; }
+      setAttr(rec.g, 'aria-label', `Cable: ${portPhrase(state, cable.from)} to ${portPhrase(state, cable.to)}. Press Delete to remove.`);
     }
     // keep draw order = state order so later cables cross earlier ones consistently
     let prev = null;
     for (const cable of state.cables) { const rec = this.#recs.get(cable.id); if (prev ? prev.nextSibling !== rec.g : this.#gCables.firstChild !== rec.g) this.#gCables.insertBefore(rec.g, prev ? prev.nextSibling : this.#gCables.firstChild); prev = rec.g; }
     // roving tab stop: exactly one cable is reachable with Tab, arrows move between the others
     if (!state.cables.some(c => this.#recs.get(c.id)?.g.tabIndex === 0) && state.cables.length) this.#recs.get(state.cables[0].id).g.tabIndex = 0;
-    this.schedule();
+    if (redraw) this.schedule();
   }
 
   /** Rebuild the jack index (call when rear panels were created or destroyed). */
@@ -134,7 +145,7 @@ export class CableLayer {
   cancel() { this.#endPatch(); }
 
   /** Remove listeners and DOM. */
-  destroy() { this.#ac.abort(); cancelAnimationFrame(this.#frame); cancelAnimationFrame(this.#ghostFrame); this.#svg.remove(); this.#tip.remove(); }
+  destroy() { this.#ac.abort(); cancelAnimationFrame(this.#frame); cancelAnimationFrame(this.#ghostFrame); this.#ro.disconnect(); this.#svg.remove(); this.#tip.remove(); }
 
   // ------------------------------------------------------------------ building
 
@@ -174,7 +185,26 @@ export class CableLayer {
     }
     for (const list of index.values()) list.sort((a, b) => (a.dataset.channel === 'R') - (b.dataset.channel === 'R'));
     this.#index = index;
+    this.#watch();
     return index;
+  }
+
+  /**
+   * Nothing tells that a jack moved, but whatever moves it inside its unit is a box beside it (or beside one it sits
+   * in) that changed size. A rear panel never changes after it was built, so its pads are enough. The cabinet clips.
+   */
+  #watch() {
+    this.#ro.disconnect();
+    const boxes = new Set();
+    for (const list of this.#index.values()) for (const jack of list) {
+      const unit = jack.closest('.dwb-unit'), rear = jack.closest('.dwb-face--rear') !== null;
+      for (const box of [unit, jack.closest('.dwb-cabinet')]) if (box) boxes.add(box);
+      for (let el = jack; el && el !== unit && !el.classList.contains('dwb-panel__body'); el = el.parentElement) {
+        if (rear && !el.parentElement?.classList.contains('dwb-panel__body')) continue;
+        for (const box of el.parentElement?.children ?? []) boxes.add(box);
+      }
+    }
+    for (const box of boxes) this.#ro.observe(box);
   }
 
   /** A jack is visible when its face is the one showing (front jack in a front unit, rear jack in a rear unit). */
@@ -213,6 +243,8 @@ export class CableLayer {
 
   #draw() {
     if (!this.#state) return;
+    // A front that is loaded late replaces its placeholder, jacks included.
+    if (this.#index && [...this.#index.values()].some(list => list.some(el => !el.isConnected))) this.#index = null;
     const index = this.#index ?? this.#reindex();
     const origin = this.#svg.getBoundingClientRect();
     const scale = this.#scale();
@@ -229,46 +261,47 @@ export class CableLayer {
       const toJacks = jacksFor(index, cable.to).filter(el => this.#visible(el));
       const hidden = this.#mode === 'hidden' || !fromJacks.length || !toJacks.length || (this.#drag?.cable?.id === cable.id)
         || (this.#mode === 'selected' && selection.size > 0 && !selection.has(cable.from.device) && !selection.has(cable.to.device));
-      rec.g.style.display = hidden ? 'none' : '';
+      show(rec.g, !hidden);
       if (hidden) continue;
-      rec.g.dataset.dim = this.#mode === 'dim' && selection.size > 0 && !selection.has(cable.from.device) && !selection.has(cable.to.device) ? '1' : '0';
+      setAttr(rec.g, 'data-dim', this.#mode === 'dim' && selection.size > 0 && !selection.has(cable.from.device) && !selection.has(cable.to.device) ? '1' : '0');
       const strands = dense ? 1 : Math.max(fromJacks.length, toJacks.length);
       const age = (now - rec.born) / 1000;
-      const settle = this.#reduced ? 0 : Math.exp(-7 * age) * Math.cos(16 * age);
-      if (!this.#reduced && age < 0.9) settling = true;
+      const swinging = !this.#reduced && age < 0.9;
+      const settle = swinging ? Math.exp(-7 * age) * Math.cos(16 * age) : 0;
+      if (swinging) settling = true;
       const tension = 1 + 0.55 * settle;
       let mid = null;
       for (let i = 0; i < 2; i++) {
         const s = rec.strands[i];
         const on = i < strands;
-        for (const k of ['shadow', 'edge', 'body', 'shine', 'stripe']) s[k].style.display = on ? '' : 'none';
+        for (const k of ['shadow', 'edge', 'body', 'shine']) show(s[k], on);
+        show(s.stripe, on && DASH[rec.kind]);
         if (!on) continue;
         const a = this.#anchor(fromJacks[Math.min(i, fromJacks.length - 1)], origin, scale), b = this.#anchor(toJacks[Math.min(i, toJacks.length - 1)], origin, scale);
-        if (!a || !b) { rec.g.style.display = 'none'; break; }
+        if (!a || !b) { show(rec.g, false); break; }
         const plug = Math.max(6, 6.5 * scale);
         const p0 = { x: a.x, y: a.y + (a.off ? 0 : plug) }, p1 = { x: b.x, y: b.y + (b.off ? 0 : plug) };
         const curve = cableCurve(p0, p1, { tension, scale, seed: rec.seed });
         const d = curvePathD(curve);
         const strandW = strands > 1 ? w * 0.74 : w;
-        s.shadow.setAttribute('d', d); s.shadow.setAttribute('stroke-width', (strandW * 1.5).toFixed(2)); s.shadow.setAttribute('transform', `translate(${(1.2 * scale).toFixed(1)} ${(2.4 * scale).toFixed(1)})`);
-        s.edge.setAttribute('d', d); s.edge.setAttribute('stroke-width', strandW.toFixed(2));
-        s.body.setAttribute('d', d); s.body.setAttribute('stroke-width', (strandW * 0.68).toFixed(2));
-        s.shine.setAttribute('d', d); s.shine.setAttribute('stroke-width', (strandW * 0.2).toFixed(2)); s.shine.setAttribute('transform', `translate(${(-strandW * 0.16).toFixed(2)} ${(-strandW * 0.2).toFixed(2)})`);
-        s.stripe.setAttribute('d', d); s.stripe.setAttribute('stroke-width', (strandW * 0.18).toFixed(2));
-        s.stripe.style.display = on && DASH[rec.kind] ? '' : 'none';
+        setAttrs(s.shadow, { d, 'stroke-width': (strandW * 1.5).toFixed(2), transform: `translate(${(1.2 * scale).toFixed(1)} ${(2.4 * scale).toFixed(1)})` });
+        setAttrs(s.edge, { d, 'stroke-width': strandW.toFixed(2) });
+        setAttrs(s.body, { d, 'stroke-width': (strandW * 0.68).toFixed(2) });
+        setAttrs(s.shine, { d, 'stroke-width': (strandW * 0.2).toFixed(2), transform: `translate(${(-strandW * 0.16).toFixed(2)} ${(-strandW * 0.2).toFixed(2)})` });
+        setAttrs(s.stripe, { d, 'stroke-width': (strandW * 0.18).toFixed(2) });
         for (const [pt, j] of [[a, 0], [b, 2]]) {
           const pl = rec.plugs[j + i];
           const dim = pt.off;
           for (const [part, len, width] of [['shell', plug, strandW * 1.5], ['metal', plug * 0.4, strandW * 0.9]]) {
             const l = pl[part];
-            l.setAttribute('x1', pt.x.toFixed(1)); l.setAttribute('y1', pt.y.toFixed(1)); l.setAttribute('x2', pt.x.toFixed(1)); l.setAttribute('y2', (pt.y + len).toFixed(1));
-            l.setAttribute('stroke-width', width.toFixed(2)); l.style.display = dim ? 'none' : '';
+            setAttrs(l, { x1: pt.x.toFixed(1), y1: pt.y.toFixed(1), x2: pt.x.toFixed(1), y2: (pt.y + len).toFixed(1), 'stroke-width': width.toFixed(2) });
+            show(l, !dim);
           }
         }
         if (i === 0) mid = { d, hit: curve };
       }
-      for (let j = strands; j < 2; j++) for (const k of ['from', 'to']) { const pl = rec.plugs[(k === 'from' ? 0 : 2) + j]; pl.shell.style.display = 'none'; pl.metal.style.display = 'none'; }
-      if (mid) rec.hit.setAttribute('d', mid.d);
+      for (let j = strands; j < 2; j++) for (const k of ['from', 'to']) { const pl = rec.plugs[(k === 'from' ? 0 : 2) + j]; show(pl.shell, false); show(pl.metal, false); }
+      if (mid) setAttr(rec.hit, 'd', mid.d);
     }
     if (this.#drag) this.#drawGhost();
     if (settling) { this.#settling = true; this.schedule(); } else this.#settling = false;
@@ -453,6 +486,7 @@ export class CableLayer {
         if (cables.length) { this.select(cables[0].id); this.#recs.get(cables[0].id)?.g.focus?.({ preventScroll: true }); }
         else this.#arm(jack);
       }
+      this.schedule(); // a redraw during the press hides the cable that is held
       return;
     }
     const target = d.hover;
@@ -474,6 +508,7 @@ export class CableLayer {
     const result = this.#opts.run(cmd, { label: 'Patch cable' });
     if (result?.ok !== false) this.#opts.announce?.(`Connected ${portPhrase(this.#state, from)} to ${portPhrase(this.#state, to)}`);
     this.#clearMarks();
+    this.schedule(); // a refused cable goes back to where it was
     return result;
   }
 

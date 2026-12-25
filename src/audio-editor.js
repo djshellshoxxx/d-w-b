@@ -3,19 +3,27 @@ import { MEDIA_LIMITS } from './core/media.js';
 import { encodeEditorProject, decodeEditorProject, MAX_EDITOR_PROJECT_BYTES, validEditorProjectName } from './core/editor-project.js';
 import { resumePreviewContext } from './core/media-preview.js';
 import { EditorRecoveryStore } from './core/editor-recovery.js';
+import { isTransientRecoveryError, onFlushRequest } from './core/recovery-retry.js';
 const $ = id => document.getElementById('editor-' + id);
 let editor, filename = 'edited', context, source, generation = 0, busy = true, drag = null, peaks = [];
 const recovery = new EditorRecoveryStore();
-let recoveryToken = null, recoveryReady = false, dirty = false, editVersion = 0, checkpointPending = false, checkpointTimer;
+let recoveryToken = null, recoveryReady = false, dirty = false, editVersion = 0, checkpointRun = null;
+let checkpointTimer = null; // Null when no save is scheduled.
+let fileVersion = null; // The version last written to or opened from a file; null when this page knows of none.
+const inFile = () => fileVersion === editVersion;
 function recoveryStatus(message) { $('recovery-state').textContent = message; }
 function scheduleCheckpoint() {
-  clearTimeout(checkpointTimer);
-  if (recoveryReady && !checkpointPending && dirty) checkpointTimer = setTimeout(checkpoint,180);
+  clearTimeout(checkpointTimer); checkpointTimer = null;
+  if (recoveryReady && !checkpointRun && dirty) checkpointTimer = setTimeout(checkpoint,180);
 }
-async function checkpoint() {
-  if (!recoveryReady || checkpointPending || !dirty || !editor) return;
-  checkpointPending = true;
+function checkpoint() {
+  clearTimeout(checkpointTimer); checkpointTimer = null;
+  if (!checkpointRun && recoveryReady && dirty && editor) checkpointRun = saveCheckpoint();
+  return checkpointRun;
+}
+async function saveCheckpoint() {
   const version = editVersion;
+  let failed = false;
   recoveryStatus('Saving local editor recovery…');
   try {
     recoveryToken = await recovery.save({ editor, name:filename },recoveryToken);
@@ -24,12 +32,20 @@ async function checkpoint() {
       recoveryStatus('Local editor recovery saved.');
     }
   } catch(error) {
-    recoveryReady = false;
-    recoveryStatus('Local editor recovery unavailable: '+error.message+' Save a portable editor project.');
+    failed = true;
+    recoveryReady = isTransientRecoveryError(error);
+    recoveryStatus(recoveryReady ? 'Local editor recovery not saved: '+error.message+' The next edit will try again. Save a portable editor project.' :
+      'Local editor recovery unavailable: '+error.message+' Save a portable editor project.');
   } finally {
-    checkpointPending = false;
-    scheduleCheckpoint();
+    checkpointRun = null;
+    // After a failure only an edit made meanwhile starts another attempt; a full disk is not retried in a loop.
+    if (!failed || version !== editVersion) scheduleCheckpoint();
   }
+}
+async function flushRecovery() {
+  // A save already under way may hold an older version: wait for it, then save what is left.
+  if (checkpointRun) await checkpointRun;
+  await checkpoint();
 }
 function markDirty() {
   dirty = true; editVersion++;
@@ -192,8 +208,9 @@ $('file').addEventListener('change',async event=>{
     const bytes=await file.arrayBuffer();
     if(bytes.byteLength!==file.size) throw new Error('Incomplete WAV read.');
     const next=project?decodeEditorProject(bytes):{editor:new TrimEditor(bytes),name:file.name};
-    if ((dirty || editor?.hasHistory) && !confirm('Replace the current editor project? Save a portable project first.')) return;
-    editor=next.editor; filename=next.name; refresh(); markDirty();
+    // Saved local recovery is no reason to skip the question: it holds the current project only.
+    if (editor && !inFile() && !confirm('Replace the current editor project? Save a portable project first.')) return;
+    editor=next.editor; filename=next.name; refresh(); markDirty(); fileVersion=editVersion;
     feedback(project?'Editor project reopened with original audio and history.':'WAV loaded. Original audio is unchanged.');
   } catch(error) { feedback(error.message+' Existing audio retained.'); }
   finally { busy=false; $('file').disabled=false; $('controls').disabled=!editor; }
@@ -307,6 +324,7 @@ $('save-project').addEventListener('click',()=>{
   if(!editor||busy)return;
   try {
     download(encodeEditorProject(editor,filename),'application/octet-stream',downloadBase()+'.daewaeb-edit');
+    fileVersion=editVersion;
     feedback('Editor project download requested. Verify the file before leaving.');
   } catch(error){feedback(error.message);}
 });
@@ -319,7 +337,23 @@ for(const side of ['left','right']) $('split-'+side).addEventListener('click',()
     feedback('Split '+side+' project download requested. Current project and history are unchanged.');
   } catch(error){feedback(error.message);}
 });
-window.addEventListener('beforeunload',event=>{if(dirty || editor?.hasHistory){event.preventDefault();event.returnValue='';}});
+let flushed=false; // The rack has requested a save and not asked again yet.
+onFlushRequest(window,()=>{
+  if(!recoveryReady||!dirty||!editor)return null;
+  flushed=true;return flushRecovery();
+});
+// Leaving loses only what is in neither local recovery nor a file. A scheduled or running save counts as unsaved, so
+// that the rack waits for it.
+const unsaved=()=>dirty&&(checkpointTimer!==null||checkpointRun!==null||!inFile());
+// To close a close-up the rack asks with a scripted event, requests a save on yes and asks again. Its first question also
+// counts a project in a file whose last recovery save failed: without the save, recovery would keep an older version. The
+// second counts only work in no file, also while a slow save still runs. The browser's own question saves nothing.
+function guarded(byRack){
+  if(!byRack)return unsaved();
+  const again=flushed;flushed=false;
+  return dirty&&(again?!inFile():recoveryReady||unsaved());
+}
+window.addEventListener('beforeunload',event=>{if(guarded(!event.isTrusted)){event.preventDefault();event.returnValue='';}});
 window.addEventListener('pagehide',()=>{cancelDrag();stop();context?.close().catch(()=>{});context=null;});
 draw();
 restoreRecovery();

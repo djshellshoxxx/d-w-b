@@ -13,6 +13,7 @@ import { checkUserUrl, enforceTrust } from '../trust.js';
 
 const RPC_TIMEOUT_MS = 5000;
 const FUTURE_EVENT_CAP = 4096;
+const IN_TRANSIT_SECONDS = 0.05; // an event this long past its time has certainly reached the processor
 const sdkCache = new Map();      // verified SDK url -> Promise<module>
 const hostCache = new WeakMap(); // AudioContext -> Promise<[groupId, groupKey]>
 
@@ -110,7 +111,7 @@ export async function createWamInstance({ context, entry, registry, source, conf
 
 export class WamInstance extends BaseInstance {
   #wam; #node; #context; #byId = new Map(); #values = new Map(); #state = new Uint8Array(0); #latency = 0; #gui = null; #guiGen = 0; #guiQueue = new SerialQueue();
-  #notes = new NoteTracker(); #ignoredDelay = false; #refreshTimer = null; #refreshing = null; #future = []; #choices = new Map();
+  #notes = new NoteTracker(); #ignoredDelay = false; #refreshTimer = null; #refreshing = null; #waiting = []; #choices = new Map();
 
   constructor({ wam, context, entry, kind, sha256 }) {
     const node = wam.audioNode;
@@ -167,12 +168,15 @@ export class WamInstance extends BaseInstance {
   }
 
   /* ----- parameters ----- */
-  #futureRoom(time) {
+  #futureRoom() {
     const now = this.#context.currentTime;
-    if (this.#future.length) { this.#future = this.#future.filter(t => t > now); }
-    if (this.#future.length >= FUTURE_EVENT_CAP) return false;
-    if (time > now) this.#future.push(time);
-    return true;
+    this.#waiting = this.#waiting.filter(sent => sent.time > now - IN_TRANSIT_SECONDS);
+    return this.#waiting.reduce((count, sent) => count + (sent.time > now), 0) < FUTURE_EVENT_CAP;
+  }
+  /** Schedule events that share one `time` and remember them for as long as they may be waiting in the processor. */
+  #post(time, events) {
+    this.#waiting.push({ time, events });
+    this.#node.scheduleEvents(...events);
   }
   /**
    * Automation at an absolute AudioContext time (omit: immediately). Values are clamped to the parameter range; NaN and unknown ids are refused.
@@ -187,14 +191,14 @@ export class WamInstance extends BaseInstance {
     if (p.stepped) v = Math.round(v);
     const now = this.#context.currentTime;
     const time = Math.max(typeof t === 'number' && Number.isFinite(t) ? t : 0, now);
-    if (!this.#futureRoom(time)) return false;
+    if (!this.#futureRoom()) return false;
     const previous = this.#values.get(p.id);
     this.#values.set(p.id, v);
     const events = [];
     const oneSample = 1 / this.#context.sampleRate;
     if (!ramp && time - now > 2 * oneSample && Number.isFinite(previous)) events.push({ type: 'wam-automation', data: { id: p.id, value: previous, normalized: false }, time: time - oneSample });
     events.push({ type: 'wam-automation', data: { id: p.id, value: v, normalized: false }, time });
-    this.#node.scheduleEvents(...events);
+    this.#post(time, events);
     this.#scheduleRefresh(Math.min(5000, (time - now) * 1000 + 80));
     return true;
   }
@@ -209,19 +213,37 @@ export class WamInstance extends BaseInstance {
   async parameterPanel() { return buildParameterPanel(this.params, { title: this.name, values: this.#values, choices: this.#choices }); }
 
   /* ----- notes / MIDI ----- */
+  /** Notes may be sent ahead of their time when they can be taken back. On a cross-origin isolated page the SDK passes events through shared memory, where clearEvents() does not reach them. */
+  get midiAhead() { return typeof this.#node?.clearEvents === 'function' && globalThis.crossOriginIsolated !== true; }
+  /** Take back the notes of `channel` (null: every channel) waiting for `from` or later. The SDK can only clear its whole queue, so everything else goes back in. */
+  #cancelNotes(channel, from) {
+    const now = this.#context.currentTime, status = e => (e.type === 'wam-midi' ? e.data.bytes[0] : 0);
+    const cancelled = (time, e) => time >= from && status(e) >= 0x80 && status(e) < 0xa0 && (channel === null || (status(e) & 15) === channel);
+    if (!this.midiAhead || !this.#waiting.some(({ time, events }) => time > now && events.some(e => cancelled(time, e)))) return;
+    (async () => this.#node.clearEvents())().catch(() => {}); // The SDK's own bookkeeping may fail after the queue is cleared.
+    const sent = this.#waiting;
+    this.#waiting = [];
+    for (const { time, events } of sent) {
+      const rest = events.filter(e => !cancelled(time, e) && !(time <= now && (status(e) & 0xf0) === 0x90)); // A note that was due is playing already.
+      if (rest.length) this.#post(time, rest);
+    }
+  }
   /** Raw MIDI bytes at an absolute AudioContext time (omit: immediately). */
   send(bytes, t) {
     const m = normalizeMidi(bytes);
     if (!m || this.disposed) return false;
     const time = Math.max(typeof t === 'number' && Number.isFinite(t) ? t : 0, this.#context.currentTime);
-    if (!this.#futureRoom(time)) return false;
+    if (!this.#futureRoom()) return false;
     const type = m.status & 0xf0, channel = m.status & 15, events = [];
     const ev = status => ({ type: 'wam-midi', data: { bytes: [status.status, status.d1, status.d2] }, time });
     if (type === 0x90 && m.d2 > 0) this.#notes.noteOn(channel, m.d1);
-    else if (type === 0x80 || type === 0x90) this.#notes.noteOff(channel, m.d1);
-    else if (type === 0xb0 && (m.d1 === 123 || m.d1 === 120)) for (const n of this.#notes.drain(channel)) events.push(ev({ status: 0x80 | n.channel, d1: n.key, d2: 0 }));
+    else if (type === 0x80 || type === 0x90) this.#notes.noteOff(channel, m.d1, time);
+    else if (type === 0xb0 && (m.d1 === 123 || m.d1 === 120)) {
+      this.#cancelNotes(channel, time);
+      for (const n of this.#notes.drain(channel, time)) events.push(ev({ status: 0x80 | n.channel, d1: n.key, d2: 0 }));
+    }
     events.push(ev(m));
-    this.#node.scheduleEvents(...events);
+    this.#post(time, events);
     return true;
   }
   noteOn(arg, t) { const m = normalizeMidi(arg); return m ? this.send([0x90 | (m.status & 15), m.d1, m.d2 || 100], t) : false; }
@@ -230,10 +252,11 @@ export class WamInstance extends BaseInstance {
   allNotesOff(t) {
     if (this.disposed) return false;
     const time = Math.max(typeof t === 'number' && Number.isFinite(t) ? t : 0, this.#context.currentTime);
-    if (!this.#futureRoom(time)) return false;
-    const events = this.#notes.drain(null).map(n => ({ type: 'wam-midi', data: { bytes: [0x80 | n.channel, n.key, 0] }, time }));
+    if (!this.#futureRoom()) return false;
+    this.#cancelNotes(null, time);
+    const events = this.#notes.drain(null, time).map(n => ({ type: 'wam-midi', data: { bytes: [0x80 | n.channel, n.key, 0] }, time }));
     for (const channel of new Set([0, ...events.map(e => e.data.bytes[0] & 15)])) events.push({ type: 'wam-midi', data: { bytes: [0xb0 | channel, 123, 0] }, time });
-    this.#node.scheduleEvents(...events);
+    this.#post(time, events);
     return true;
   }
 
@@ -322,7 +345,7 @@ export class WamInstance extends BaseInstance {
     try { node.destroy?.(); } catch { /* ignore */ }
     try { node.disconnect(); } catch { /* not connected */ }
     this.inputs = Object.freeze({}); this.outputs = Object.freeze({});
-    this.#node = null; this.node = null; this.#wam = null; this.#context = null; this.#future.length = 0;
+    this.#node = null; this.node = null; this.#wam = null; this.#context = null; this.#waiting.length = 0;
   }
 }
 

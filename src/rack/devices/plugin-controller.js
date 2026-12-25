@@ -6,9 +6,12 @@
 //   * the editor (GUI) lifecycle: create the editor inside the front's screen only when asked, destroy it on
 //     close / detach / unload / removal, never touch the processor when only the editor closes, and never open
 //     two editors for one device;
-//   * plugin state: written back into the rack state with `setPlugin` when the editor closes, on unload, on
-//     explicit save and on dispose (never while the editor is open: a changed `plugin.state` makes the chassis
-//     rebuild the face, which would tear the editor down);
+//   * plugin state: every change to a running plugin (an encoder, its editor) is written back into the rack state
+//     with `setPlugin` a moment later, editor open or not (the chassis keeps the face when only `plugin.state`
+//     changed), and also on unload, on explicit save, before an export or undo (`persistAll`) and when the page goes
+//     away (`persistNow`, `dispose`). One gesture is one undo step. A rack state that is newer than the plugin
+//     (undo, redo, an import, another page) is never overwritten: the runtime hands it to the plugin instead. A page
+//     that may not write (`services.canStore`) never tries;
 //   * honest status for the front: loading / ready / failed / unsupported (a placeholder instance is shown as
 //     failed or unsupported, with its reason and a retry), editor state, audio suspended, parameters.
 // A front attaches itself through the action protocol (`plugin-attach` / `plugin-detach` with its `view`), and
@@ -21,6 +24,19 @@ const MAX_DEVICES = 64;
 const MAX_PARAMS = 16;
 const MAX_STATE_CHARS = 128 * 1024;
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
+/** Autosave: this long after the last change, but at least this often while changes keep coming. */
+const STORE_DELAY_MS = 250;
+const STORE_MAX_WAIT_MS = 1000;
+/** Stores closer together than this belong to one gesture and share one undo step. */
+const GESTURE_GAP_MS = 1500;
+/** A parameter reaches the plugin with its next audio blocks; asking for its state any sooner returns the old one. */
+const LANDING_MS = 120;
+/** A plugin's own editor may change its state without telling anyone: look this often while one is open. */
+const EDITOR_POLL_MS = 2000;
+const KEPT_NOTICE = 'The plugin did not accept its stored settings. They are kept; Store replaces them with the current ones.';
+const TOO_LARGE_NOTICE = 'The plugin state is too large to store in the rack (over 128 KB); it stays in memory only.';
+/** Notices about the plugin that is loaded; they go when it goes. */
+const STATE_NOTICES = new Set([KEPT_NOTICE, TOO_LARGE_NOTICE]);
 const UNSUPPORTED_CODES = new Set(['unsupported', 'needs-isolation', 'unavailable']);
 const FORMAT_LABEL = Object.freeze({ wclap: 'WebCLAP', wam: 'WAM 2' });
 const ID_SAFE = /[^A-Za-z0-9._:/@+-]/g;
@@ -97,6 +113,7 @@ export async function sha256Of(bytes) {
   return Array.from(digest, b => b.toString(16).padStart(2, '0')).join('');
 }
 
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const coded = (code, message) => Object.assign(new Error(message), { code });
 const plainReason = error => String(error?.message ?? error ?? 'unknown error').slice(0, 300);
 
@@ -109,7 +126,7 @@ function emptyStatus(format) {
 
 /** Manages every plugin-host device of one rack. */
 export class PluginController {
-  #runtime;
+  #runtime = null;
   #getState;
   #dispatch;
   #services;
@@ -124,7 +141,10 @@ export class PluginController {
    * @param {{apply:Function,getAdapter:Function,context?:object}|null} [o.runtime] the RackRuntime (null: the controller loads and holds instances itself, no audio graph)
    * @param {()=>object} o.getState current rack state
    * @param {(command:object, meta?:object)=>any} o.dispatch run a rack command (through undo history)
-   * @param {{context?:object, confirm?:Function, midi?:object}} [o.services] `confirm(message, details)` must resolve true before an untrusted plugin runs
+   * @param {{context?:object, confirm?:Function, midi?:object, canStore?:()=>boolean, applyRack?:()=>void, onStored?:()=>void}} [o.services] `confirm(message, details)`
+   *   must resolve true before an untrusted plugin runs; `canStore()` is false on a page that may not write the rack; `applyRack()` gives the runtime
+   *   the rack as the page shows it (default: the raw rack state, which lacks values the page overlays, such as the project's mix); `onStored()` runs
+   *   after a plugin state went into the rack (already debounced here, so the page can write the rack out at once)
    * @param {{loadPlugin:Function, listPlugins?:Function, getPluginInfo?:Function}|null} [o.loader] src/plugins/index.js (imported on demand when omitted)
    */
   constructor({ runtime = null, getState, dispatch, services = {}, loader = null } = {}) {
@@ -146,14 +166,26 @@ export class PluginController {
    * @param {{apply:Function,getAdapter:Function,context?:object}|null} runtime
    */
   setRuntime(runtime) {
+    const next = runtime ?? null;
+    if (next === this.#runtime) return; // the app calls this on every audio event
     this.#ctxOff?.();
     this.#ctxOff = null;
-    this.#runtime = runtime ?? null;
+    this.#runtime = next;
     const ctx = this.#runtime?.context;
     if (ctx && typeof ctx.addEventListener === 'function') {
-      const onChange = () => { for (const e of this.#entries.values()) this.#refresh(e); };
+      const onChange = () => {
+        for (const e of this.#entries.values()) {
+          this.#refresh(e);
+          if (e.held && ctx.state === 'running') { e.held = false; this.#edited(e); } // the plugin takes the held changes now
+        }
+      };
       ctx.addEventListener('statechange', onChange);
       this.#ctxOff = () => ctx.removeEventListener?.('statechange', onChange);
+    }
+    // The faces attached (and the rack was synced) before there was an engine, or the engine went away: follow the plugins to where they are now.
+    for (const e of this.#entries.values()) {
+      if (!next && !e.ownsInstance) { this.#closeNow(e, { keepIntent: true }); this.#letGo(e); } // it was disposed with the runtime
+      if (this.#device(e.id)?.plugin) this.#watch(e);
     }
   }
 
@@ -187,8 +219,9 @@ export class PluginController {
   }
 
   /**
-   * Reconcile with the rack state: forget devices that were removed (editor closed, instance released) and
-   * start watching devices that already hold a plugin (a loaded project).
+   * Reconcile with the rack state, after the runtime was given it: forget devices that were removed (editor closed,
+   * instance released), start watching devices that already hold a plugin (a loaded project) and follow a plugin that
+   * undo, redo, an import or another page put in, replaced or took out.
    * @param {object} state rack state
    */
   sync(state) {
@@ -198,7 +231,16 @@ export class PluginController {
     for (const id of [...this.#entries.keys()]) if (!present.has(id)) this.#remove(id);
     for (const id of ids) {
       const e = this.#entry(id);
-      if (e && e.status.state === 'empty' && !e.watching) this.#watch(e);
+      if (!e || e.watching || e.status.busy) continue; // a load or retry in flight reports for itself
+      const replaced = this.#runtime !== null && this.#adapter(id) !== e.adapter;
+      if (replaced && e.adapter) this.#closeNow(e, { keepIntent: true });
+      if (replaced || e.status.state === 'empty') this.#watch(e);
+    }
+    for (const e of this.#entries.values()) {
+      if (ids.has(e.id) || e.status.busy || !e.plugged) continue;
+      this.#closeNow(e, { keepIntent: false });
+      this.#letGo(e);
+      this.#refresh(e);
     }
   }
 
@@ -304,9 +346,7 @@ export class PluginController {
   retry(id) {
     const e = this.#entry(id);
     if (!e) return Promise.resolve(false);
-    const device = this.#device(id);
-    const plugin = device?.plugin;
-    if (!plugin) return Promise.resolve(false);
+    if (!this.#device(id)?.plugin) return Promise.resolve(false);
     const epoch = ++e.epoch;
     this.#abortInflight(e);
     this.#patch(e, { busy: true, notice: '' });
@@ -314,6 +354,9 @@ export class PluginController {
       const stale = () => this.#gone(e) || epoch !== e.epoch;
       try {
         this.#closeNow(e, { keepIntent: true });
+        this.#persist(e, { open: true }); // a plugin that stopped still reports its last settings
+        const plugin = this.#device(id)?.plugin;
+        if (!plugin) { this.#patch(e, { busy: false }); return false; }
         this.#dispatch({ type: 'setPlugin', id, plugin: null }, { label: 'Retry plugin', coalesce: `plugin-retry:${id}` });
         this.#applyRuntime();
         if (stale()) return false;
@@ -359,24 +402,43 @@ export class PluginController {
   }
 
   /**
-   * Write the plugin's current state into the rack state (`setPlugin` with `state`).
+   * Write the plugin's current state into the rack state (`setPlugin` with `state`). The user's explicit STORE: it also replaces stored
+   * settings the plugin did not accept, which nothing else does.
    * @param {string} id
    * @returns {Promise<boolean>} true when the stored state changed
    */
   async saveState(id) {
     const e = this.#entries.get(id);
-    return e ? this.#persistFresh(e) : false;
+    if (!e) return false;
+    const adapter = this.#adapter(id);
+    if (adapter?.stateKept === true && adapter.status?.state === 'ready' && e.editor === 'closed' && this.#canStore()) await adapter.adoptLiveState?.();
+    return this.#persistFresh(e, { explicit: true });
   }
 
   /**
-   * Store every device's plugin state (call before saving the project; skips devices with an open editor).
+   * Store every device's plugin state: call it before anything that reads the rack or moves its history (export, undo, import). Devices with an
+   * open editor are skipped unless `includeOpen` is set.
+   * @param {{includeOpen?:boolean}} [options]
    * @returns {Promise<number>} how many changed
    */
-  async persistAll() {
+  async persistAll({ includeOpen = false } = {}) {
+    const entries = [...this.#entries.values()].filter(e => includeOpen || e.editor === 'closed');
+    const stored = await Promise.all(entries.map(e => (includeOpen ? this.#store(e) : this.#persistFresh(e))));
+    return stored.filter(Boolean).length;
+  }
+
+  /**
+   * Store what every plugin last reported, without waiting for anything: for `pagehide`, where nothing asynchronous is certain to run.
+   * @returns {number} how many changed
+   */
+  persistNow() {
     let changed = 0;
-    for (const e of [...this.#entries.values()]) if (e.editor === 'closed' && await this.#persistFresh(e)) changed++;
+    for (const e of [...this.#entries.values()]) if (this.#persist(e, { open: true })) changed++;
     return changed;
   }
+
+  /** True while a plugin holds changes that the rack does not. Always false on a page that may not write. */
+  get unsaved() { return this.#canStore() && [...this.#entries.values()].some(e => e.edits !== e.stored || e.held || typeof this.#adapter(e.id)?.unsavedState === 'string'); }
 
   /**
    * Set a plugin parameter by its native id.
@@ -390,12 +452,14 @@ export class PluginController {
     if (!e || typeof paramId !== 'string' || paramId.length > 64 || paramId === '__proto__' || typeof value !== 'number' || !Number.isFinite(value)) return false;
     const adapter = this.#adapter(id);
     const inst = this.#instanceOf(e);
+    let taken;
     try {
-      if (typeof adapter?.setParam === 'function') adapter.setParam(paramId, value);
-      else if (typeof inst?.setParam === 'function') inst.setParam(paramId, value);
+      if (typeof adapter?.setParam === 'function') taken = adapter.setParam(paramId, value);
+      else if (typeof inst?.setParam === 'function') taken = inst.setParam(paramId, value);
       else return false;
     } catch { return false; }
     this.#refresh(e);
+    if (taken !== false) this.#edited(e); // false: held until the plugin runs, which reports the change then
     return true;
   }
 
@@ -414,7 +478,7 @@ export class PluginController {
   /** Release everything: editors closed, state stored, own instances disposed, listeners dropped. */
   dispose() {
     if (this.#disposed) return;
-    for (const e of [...this.#entries.values()]) { try { this.#persist(e); } catch { /* best effort */ } }
+    this.persistNow();
     for (const id of [...this.#entries.keys()]) this.#remove(id);
     this.#disposed = true;
     this.#ctxOff?.();
@@ -439,7 +503,10 @@ export class PluginController {
       e = {
         id, epoch: 0, queue: Promise.resolve(), view: null, status: emptyStatus(FORMAT_LABEL[this.#adapterOf(id)] ?? ''), signature: '',
         instance: null, ownsInstance: false, offInstance: [], abort: null, prepared: new Map(), editor: 'closed', handle: null, container: null,
-        guiToken: 0, wantOpen: false, watching: false, released: new WeakSet()
+        guiToken: 0, wantOpen: false, watching: false, watchToken: 0, released: new WeakSet(),
+        plugged: false, adapter: null, offAdapter: [], // a plugin was here when last seen, and the runtime adapter this entry reports on
+        edits: 0, stored: 0, editedAt: 0, held: false, // changes made, the count the rack was last brought up to, and "made while no audio ran"
+        storeTimer: null, storeBy: 0, pollTimer: null, gesture: 0, storedAt: 0
       };
       this.#entries.set(id, e);
     }
@@ -464,7 +531,13 @@ export class PluginController {
     e.abort = null;
   }
 
-  #applyRuntime() { if (this.#runtime) this.#runtime.apply(this.#getState()); }
+  #applyRuntime() {
+    if (!this.#runtime) return;
+    if (typeof this.#services.applyRack === 'function') this.#services.applyRack();
+    else this.#runtime.apply(this.#getState());
+  }
+
+  #canStore() { return typeof this.#services.canStore !== 'function' || this.#services.canStore() === true; }
 
   async #getLoader() {
     if (!this.#loader) this.#loader = await import('../../plugins/index.js');
@@ -506,11 +579,36 @@ export class PluginController {
     e.instance = instance;
     e.ownsInstance = own === true;
     if (typeof instance?.on === 'function') {
-      for (const type of ['status', 'params', 'latency']) {
-        const off = instance.on(type, () => { if (e.instance === instance) this.#refresh(e); });
+      for (const type of ['status', 'params', 'latency', 'state']) {
+        const off = instance.on(type, detail => {
+          if (e.instance !== instance) return;
+          if (type !== 'state') this.#refresh(e);
+          // 'params' with events: the plugin moved them itself (its editor). A restore reports both too, but leaves nothing unsaved.
+          if (type === 'state' ? this.#hasUnsaved(e) : type === 'params' && detail) this.#storeSoon(e);
+        });
         if (typeof off === 'function') e.offInstance.push(off);
       }
     }
+  }
+
+  /** Report on this adapter from now on (its status covers what the instance cannot say: a swap, a state that was refused). */
+  #bind(e, adapter) {
+    if (e.adapter === adapter) return;
+    for (const off of e.offAdapter) { try { off(); } catch { /* ignore */ } }
+    e.adapter = adapter;
+    e.offAdapter = typeof adapter?.on !== 'function' ? [] : ['status', 'instance'].map(type => adapter.on(type, () => { if (e.adapter === adapter) this.#refresh(e); }));
+  }
+
+  /** Forget the plugin of a device (the runtime disposes what it owns). Resolves when an instance of our own is gone. */
+  async #letGo(e) {
+    const own = e.ownsInstance ? e.instance : null;
+    for (const off of e.offInstance) { try { off(); } catch { /* ignore */ } }
+    e.offInstance = [];
+    e.instance = null;
+    e.ownsInstance = false;
+    this.#bind(e, null);
+    this.#stopStoring(e);
+    try { await own?.dispose?.(); } catch { /* ignore */ }
   }
 
   async #catalogue(e) {
@@ -555,10 +653,12 @@ export class PluginController {
     const device = this.#device(e.id);
     const adapter = this.#adapter(e.id);
     const inst = this.#instanceOf(e);
+    this.#bind(e, adapter);
     const format = FORMAT_LABEL[this.#adapterOf(e.id)] ?? '';
     const ctxState = this.#runtime?.context?.state ?? this.#services.context?.state;
     const audio = ctxState === 'suspended' ? 'suspended' : ctxState === 'running' ? 'running' : 'unknown';
-    if (!device?.plugin) { this.#patch(e, { ...emptyStatus(format), audio, busy: e.status.busy, notice: e.status.notice }); return; }
+    e.plugged = Boolean(device?.plugin);
+    if (!e.plugged) { this.#patch(e, { ...emptyStatus(format), audio, busy: e.status.busy, notice: STATE_NOTICES.has(e.status.notice) ? '' : e.status.notice }); return; }
     const base = { format, audio, stateBytes: device.plugin.state ? Math.floor(device.plugin.state.length * 3 / 4) : null, origin: e.status.origin };
     if (!inst) {
       const as = adapter?.status;
@@ -580,8 +680,9 @@ export class PluginController {
       try { const v = inst.getParam?.(p.id); value = typeof v === 'number' && Number.isFinite(v) ? v : null; } catch { value = null; }
       return { id: String(p.id), name: String(p.name ?? p.id).slice(0, 32), value, min: Number.isFinite(p.min) ? p.min : 0, max: Number.isFinite(p.max) ? p.max : 1, def: Number.isFinite(p.default) ? p.default : 0, unit: String(p.unit ?? '').slice(0, 8) };
     });
+    const kept = adapter?.stateKept === true && adapter.status?.state === 'ready';
     this.#patch(e, {
-      ...base, ...meta, state: st.state === 'disposed' ? 'empty' : 'ready', reason: Array.isArray(st.warnings) && st.warnings.length ? String(st.warnings[st.warnings.length - 1]).slice(0, 300) : '', code: '',
+      ...base, ...meta, notice: kept ? KEPT_NOTICE : e.status.notice === KEPT_NOTICE ? '' : e.status.notice, state: st.state === 'disposed' ? 'empty' : 'ready', reason: Array.isArray(st.warnings) && st.warnings.length ? String(st.warnings[st.warnings.length - 1]).slice(0, 300) : '', code: '',
       params, latencySamples: Number.isFinite(inst.latencySamples) ? inst.latencySamples : Number.isFinite(adapter?.latencySamples) ? adapter.latencySamples : null,
       retryable: false, busy: e.status.busy
     });
@@ -600,17 +701,24 @@ export class PluginController {
 
   /** After a runtime apply: watch a device that already holds a plugin until it settles. */
   async #watch(e) {
+    const token = ++e.watchToken;
+    e.plugged = true;
+    this.#bind(e, this.#adapter(e.id));
     if (!this.#runtime) {
-      this.#patch(e, { state: 'empty', reason: 'The stored plugin is not loaded because no audio engine is attached.' });
+      e.watching = false;
+      if (!e.ownsInstance) this.#patch(e, { ...emptyStatus(e.status.format), busy: e.status.busy, notice: e.status.notice, reason: 'The stored plugin is not running yet because there is no audio engine. Audio starts with the first click or key press on the page that owns the session.' });
       return;
     }
     e.watching = true;
     const epoch = e.epoch;
     try {
-      this.#patch(e, { state: 'loading' });
-      const adapter = this.#adapter(e.id);
-      if (typeof adapter?.whenSettled === 'function') await adapter.whenSettled();
+      this.#patch(e, { state: 'loading', reason: '', code: '' });
+      for (let adapter; adapter !== this.#adapter(e.id);) {
+        adapter = this.#adapter(e.id);
+        if (typeof adapter?.whenSettled === 'function') await adapter.whenSettled();
+      }
     } catch { /* the refresh below reports the state */ }
+    if (token !== e.watchToken) return;
     e.watching = false;
     if (this.#gone(e) || epoch !== e.epoch) return;
     this.#refresh(e);
@@ -682,8 +790,14 @@ export class PluginController {
       if (!device) throw coded('not-found', 'This device no longer exists.');
       resolved = await this.#resolve(e, device, spec);
       if (stale()) { if (resolved.prepared) await resolved.prepared.dispose?.(); return false; }
-      // store the old plugin's state first only when it is the same plugin being re-chosen; a replacement discards it
       const key = descriptorKey(resolved.descriptor);
+      if (device.plugin && descriptorKey(device.plugin) === key) {
+        // the same plugin re-chosen keeps its settings (those of a plugin that is not running above all); a replacement starts afresh
+        await this.#store(e);
+        if (stale()) { if (resolved.prepared) await resolved.prepared.dispose?.(); return false; }
+        const kept = this.#device(e.id)?.plugin?.state;
+        if (kept) resolved.descriptor.state = kept;
+      }
       if (resolved.prepared) e.prepared.set(key, resolved.prepared);
       this.#patch(e, { state: 'loading', reason: '', code: '', name: resolved.info?.name ?? '', vendor: resolved.info?.vendor ?? '', version: resolved.info?.version ?? '', origin: resolved.origin, editor: 'closed', editorNote: '', params: [], retryable: false });
       try {
@@ -718,17 +832,13 @@ export class PluginController {
       await this.#persistFresh(e);
       this.#dispatch({ type: 'setPlugin', id: e.id, plugin: null }, { label: 'Remove plugin' });
       this.#applyRuntime();
-      if (e.instance && e.ownsInstance) { try { await e.instance.dispose?.(); } catch { /* ignore */ } }
-      for (const off of e.offInstance) { try { off(); } catch { /* ignore */ } }
-      e.offInstance = [];
-      e.instance = null;
-      e.ownsInstance = false;
+      await this.#letGo(e);
       e.prepared.clear();
       if (stale()) return false;
       this.#patch(e, { ...emptyStatus(e.status.format), audio: e.status.audio });
       return true;
     } catch (error) {
-      if (!stale()) this.#fail(e, error);
+      if (!stale() && error?.code !== 'read-only') this.#fail(e, error); // read-only: the plugin is as it was, and the app has said why
       return false;
     }
   }
@@ -763,6 +873,7 @@ export class PluginController {
       }
       e.handle = handle;
       this.#patch(e, { editor: inst.hasNativeGui === false ? 'params' : 'open', editorNote: '' });
+      if (inst.hasNativeGui !== false) { e.pollTimer = setInterval(() => { this.#store(e); }, EDITOR_POLL_MS); e.pollTimer.unref?.(); }
       return true;
     } catch (error) {
       this.#release(e, container, view);
@@ -784,33 +895,101 @@ export class PluginController {
     }
     e.container = null;
     e.handle = null;
+    clearInterval(e.pollTimer);
+    e.pollTimer = null;
     if (e.editor !== 'closed' || e.status.editorNote) this.#patch(e, { editor: 'closed', editorNote: '' });
     if (had && !keepIntent) this.#persist(e);
   }
 
-  /** Ask the plugin for its current state first (a plugin editor can change state on its own), then store it. */
-  async #persistFresh(e) {
-    try { await this.#instanceOf(e)?.refreshState?.(); } catch { /* the last known state is stored instead */ }
-    return this.#persist(e);
+  /** Something changed in the plugin: store it shortly. */
+  #edited(e) {
+    e.edits++;
+    e.editedAt = Date.now();
+    const audio = this.#runtime?.context?.state;
+    if (typeof audio === 'string' && audio !== 'running') e.held = true; // the plugin takes the change when audio runs again
+    this.#storeSoon(e);
   }
 
-  /** Store the plugin's state in the rack state. Returns true when the stored text changed. */
-  #persist(e) {
-    if (this.#gone(e) || e.editor === 'open' || e.editor === 'params' || e.editor === 'opening') return false;
-    const device = this.#device(e.id);
-    if (!device?.plugin) return false;
-    let text = null;
+  /** Look at the plugin's state soon. Calls in quick succession share one look, but a long series does not put it off for ever. */
+  #storeSoon(e) {
+    if (this.#gone(e) || !this.#canStore()) return;
+    const now = Date.now();
+    if (e.storeTimer === null) e.storeBy = now + STORE_MAX_WAIT_MS;
+    clearTimeout(e.storeTimer);
+    e.storeTimer = setTimeout(() => { this.#store(e); }, Math.max(0, Math.min(STORE_DELAY_MS, e.storeBy - now)));
+  }
+
+  #stopStoring(e) {
+    clearTimeout(e.storeTimer);
+    e.storeTimer = null;
+    e.stored = e.edits;
+    e.held = false;
+  }
+
+  /** Store what is unsaved (nothing when nothing is), editor open or not. */
+  async #store(e) {
+    clearTimeout(e.storeTimer);
+    e.storeTimer = null;
+    if (this.#gone(e) || !this.#canStore()) return false;
+    const { edits } = e;
+    const changed = await this.#persistFresh(e, { open: true });
+    if (edits > e.stored) e.stored = edits;
+    return changed;
+  }
+
+  /** Ask the plugin for its current state first (a plugin editor can change state on its own), then store it. */
+  async #persistFresh(e, options) {
+    const landing = e.editedAt + LANDING_MS - Date.now();
+    if (landing > 0) await sleep(Math.min(landing, LANDING_MS));
     try {
       const adapter = this.#adapter(e.id);
-      if (adapter && typeof adapter.saveState === 'function') text = adapter.saveState();
-      else if (e.instance && typeof e.instance.saveState === 'function') {
-        const bytes = e.instance.saveState();
+      if (typeof adapter?.refreshState === 'function') await adapter.refreshState(); // time limited; leaves a placeholder and a kept original alone
+      else await this.#instanceOf(e)?.refreshState?.();
+    } catch { /* the last known state is stored instead */ }
+    return this.#persist(e, options);
+  }
+
+  /** True when the plugin holds a state that the rack does not (as last reported by the plugin). */
+  #hasUnsaved(e) {
+    const adapter = this.#adapter(e.id);
+    if (adapter && 'unsavedState' in adapter) return adapter.unsavedState !== null;
+    return Boolean(this.#instanceOf(e));
+  }
+
+  /**
+   * Store the plugin's state, as it last reported it, in the rack state. Synchronous. Returns true when the stored text changed.
+   * @param {object} e entry
+   * @param {{open?:boolean, explicit?:boolean}} [options] `open`: also while the editor is open; `explicit`: also the untouched state of a plugin
+   *   the rack has none for
+   */
+  #persist(e, { open = false, explicit = false } = {}) {
+    if (this.#gone(e) || !this.#canStore()) return false;
+    if (!open && (e.editor === 'open' || e.editor === 'params' || e.editor === 'opening')) return false;
+    const device = this.#device(e.id);
+    if (!device?.plugin) return false;
+    const adapter = this.#adapter(e.id);
+    // The rack moved on (undo, an import, another page) and the plugin has not been told yet: it is the plugin that is out of date.
+    if (typeof adapter?.rackState === 'string' && adapter.rackState !== (device.plugin.state ?? '')) return false;
+    if (adapter && 'unsavedState' in adapter && adapter.unsavedState === null && !(explicit && !device.plugin.state)) return false;
+    let text = null;
+    try {
+      if (typeof adapter?.saveState === 'function') text = adapter.saveState();
+      else {
+        const bytes = this.#instanceOf(e)?.saveState?.();
         if (bytes instanceof Uint8Array) text = bytesToBase64(bytes);
       }
     } catch { return false; }
     if (typeof text !== 'string' || text === '' || text === device.plugin.state) return false;
-    if (text.length > MAX_STATE_CHARS) { this.#patch(e, { notice: 'The plugin state is too large to store in the rack (over 128 KB); it stays in memory only.' }); return false; }
-    try { this.#dispatch({ type: 'setPlugin', id: e.id, plugin: { ...device.plugin, state: text } }, { label: 'Store plugin state', coalesce: `plugin-state:${e.id}` }); } catch { return false; }
+    if (text.length > MAX_STATE_CHARS) { this.#patch(e, { notice: TOO_LARGE_NOTICE }); return false; }
+    const now = Date.now();
+    if (now - e.storedAt > GESTURE_GAP_MS) e.gesture++;
+    e.storedAt = now;
+    try {
+      this.#dispatch({ type: 'setPlugin', id: e.id, plugin: { ...device.plugin, state: text } }, { label: 'Store plugin state', coalesce: `plugin-state:${e.id}:${e.gesture}` });
+    } catch { return false; }
+    adapter?.restoreState?.(text); // its own state: only noted as the one the rack holds
+    try { this.#services.onStored?.(); } catch { /* the rack has it; writing it out is the page's business */ }
+    if (e.status.notice === TOO_LARGE_NOTICE) this.#patch(e, { notice: '' });
     this.#refresh(e);
     return true;
   }
@@ -821,7 +1000,10 @@ export class PluginController {
     e.epoch++;
     e.wantOpen = false;
     this.#abortInflight(e);
+    this.#stopStoring(e);
+    clearInterval(e.pollTimer);
     const adapter = this.#adapter(id);
+    this.#bind(e, null);
     try { if (e.editor !== 'closed' || e.container) { if (adapter?.destroyGui) adapter.destroyGui(); else this.#instanceOf(e)?.destroyGui?.(); } } catch { /* ignore */ }
     this.#release(e, e.container);
     for (const off of e.offInstance) { try { off(); } catch { /* ignore */ } }

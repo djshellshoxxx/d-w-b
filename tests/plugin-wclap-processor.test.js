@@ -129,6 +129,30 @@ test('the event queue is capped, junk events are dropped and counted, nothing th
   assert.equal(proc.failed, null);
 });
 
+test('cancel takes back waiting notes from a time on, on one channel or all, and keeps parameters and other MIDI', async () => {
+  const waiting = proc => proc.queue.map(({ ev }) => `${ev.type} ${ev.key ?? ev.id ?? ev.bytes[0]} ${ev.channel ?? 0}`);
+  const fill = async () => {
+    const proc = await createProcessor({ ...DAEWAEB_SYNTH });
+    proc.onMessage({ type: 'events', events: [
+      { type: 'note_on', time: 0.01, key: 60, velocity: 1, channel: 0 }, { type: 'note_off', time: 0.02, key: 60, velocity: 0, channel: 0 },
+      { type: 'note_on', time: 0.02, key: 62, velocity: 1, channel: 0 }, { type: 'note_on', time: 0.02, key: 64, velocity: 1, channel: 9 },
+      { type: 'param', time: 0.03, id: 1, value: 0 }, { type: 'midi', time: 0.03, bytes: [0xe0, 0, 64] },
+    ] });
+    return proc;
+  };
+  const cancel = (proc, extra) => proc.onMessage({ type: 'events', events: [{ type: 'cancel', ...extra }] });
+  const one = await fill();
+  cancel(one, { time: 0.02, channel: 0 });
+  assert.deepEqual(waiting(one), ['note_on 60 0', 'note_on 64 9', 'param 1 0', 'midi 224 0']);
+  assert.equal(one.stats.consumed, 3, 'two notes and the cancel are no longer in flight');
+  cancel(one, { time: 0, channel: null });
+  assert.deepEqual(waiting(one), ['param 1 0', 'midi 224 0']);
+  for (const junk of [{}, { time: NaN }, { time: 'x', channel: 'y' }]) { const proc = await fill(); cancel(proc, junk); assert.ok(proc.queue.length >= 2, JSON.stringify(junk)); }
+  run(one, 4096);
+  const { queued, dropped, consumed } = rpc(one, { type: 'diag' });
+  assert.deepEqual([queued, dropped, consumed], [0, 0, 8]);
+});
+
 test('dispose frees the plugin; process() then reports false and messages answer "disposed"', async () => {
   const proc = await createProcessor({ ...GAIN });
   run(proc, 256);

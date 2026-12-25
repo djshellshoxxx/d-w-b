@@ -1,11 +1,11 @@
 // PC-4 Phrase Canvas (4U, after Yamaha QY700 / Alesis MMT-8): deep-navy unit with a big CRT screen showing a
 // live piano-roll thumbnail of the project notes and drum hits with the playhead, tool keys (Select, Draw,
-// Erase), snap and velocity knobs, transport mirror (Play, Stop), Undo / Redo, an Open key, a status LCD and
+// Erase), snap and velocity knobs (keys and knobs disabled: the editor takes no settings from the rack), transport mirror (Play, Stop), Undo / Redo, an Open key, a status LCD and
 // the front MIDI IN DIN. The screen opens the Piano Roll close-up (action `open`). The kind has no rack
 // parameters: edit settings are actions. Telemetry: see live-contract `sequencer`. MIT licence.
 import {
   panel, wireLifecycle, makeAction, ensureDeviceStyles, h, button, knob, lcd, jack, chip, linkStatus, tintPanel, sectionItems, stateKey,
-  openableScreen, onInput
+  openableScreen, onInput, setKeyDisabled
 } from './draw/parts.js';
 import { mountScene } from './draw/scene.js';
 import { rollScene } from './draw/roll.js';
@@ -83,11 +83,15 @@ export function front(ctx) {
   openableScreen(scr, act, descriptor.tool ?? 'piano-roll', 'Piano roll screen');
 
   // --- left strip: tool keys + grid knobs
-  const tools = ['select', 'draw', 'erase'].map(name => ({ name, key: button({ action: `tool-${name}`, label: name[0].toUpperCase() + name.slice(1), mode: 'toggle', led: 'red', key: 'black', w: 10, h: 7, on: name === 'select' }) }));
+  const tools = ['select', 'draw', 'erase'].map(name => ({ name, key: button({ action: `tool-${name}`, label: name[0].toUpperCase() + name.slice(1), mode: 'toggle', led: 'red', key: 'black', w: 10, h: 7 }) }));
   for (const { name, key } of tools) key.control.addEventListener('input', () => { for (const o of tools) if (o.name !== name) o.key.set(false); });
   const snap = knob({ label: 'Snap', size: 13, cap: 'silver', min: 0, max: 5, step: 1, initial: 2, options: [...SNAPS] });
   const vel = knob({ label: 'Velocity', size: 13, cap: 'silver', min: 1, max: 127, step: 1, initial: 100 });
   onInput(snap, v => act('snap', { value: v })); onInput(vel, v => act('velocity', { value: v }));
+  // The close-up editor takes no settings from the rack, so these controls say so instead of pretending.
+  for (const { key } of tools) setKeyDisabled(key, true, 'The piano roll has no Select, Draw or Erase modes');
+  setKeyDisabled(snap, true, 'The piano roll has no snap setting');
+  setKeyDisabled(vel, true, 'Set the new note velocity inside the piano roll');
   sectionItems(el, 0).replaceChildren(h('div', { class: 'dwb-dev-stack' },
     h('div', { class: 'dwb-dev-keygrid', style: { '--cols': 3 } }, ...tools.map(t => t.key.el)),
     h('div', { class: 'dwb-dev-row' }, snap.el, vel.el)));
@@ -99,7 +103,7 @@ export function front(ctx) {
   const stop = stateKey({ label: 'Stop', action: 'stop', glyph: 'stop', key: 'black', w: 11, h: 7 });
   const undo = stateKey({ label: 'Undo', action: 'undo', glyph: 'undo', key: 'black', w: 11, h: 7 });
   const redo = stateKey({ label: 'Redo', action: 'redo', glyph: 'redo', key: 'black', w: 11, h: 7 });
-  const openKey = button({ label: 'Open piano roll', mode: 'momentary', key: 'black', w: 17, h: 6, legend: 'cap', title: 'Open the Piano Roll close-up' });
+  const openKey = button({ label: 'Open piano roll', mode: 'momentary', key: 'black', w: 26, h: 9, legend: 'cap', title: 'Open the Piano Roll close-up' });
   openKey.control.querySelector('.dwb-btn__text').textContent = 'OPEN';
   onInput(openKey, v => { if (v >= 0.5) act(OPEN, { tool: descriptor.tool ?? 'piano-roll' }); });
   const midi = jack({ device: device.id, port: 'midi-in', type: 'midi', dir: 'in', shape: 'din5', label: 'MIDI in', name: `${device.name ?? descriptor.name}: MIDI in` });

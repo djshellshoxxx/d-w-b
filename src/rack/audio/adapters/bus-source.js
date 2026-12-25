@@ -13,7 +13,9 @@ import { createMeter, createPortNode, dict, safeDisconnect } from '../util.js';
  */
 export function createBusSourceAdapter(busName, { gated = false, outPort = 'out', extraParams = null } = {}) {
   return function create(context, device, services = {}) {
-    const out = createPortNode(context, 2);
+    // The bus keeps its own channel count (built-in voices are mono): the mixer's panner then uses the same pan law
+    // as the unrouted engine and the WAV export. A stereo jack here would play centred tracks 3 dB louder, panned 6 dB.
+    const out = createPortNode(context, 1);
     const level = context.createGain();
     const bypass = createGate(context, true);
     let wantsGate = gated && services.midiGated !== false;

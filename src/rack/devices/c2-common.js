@@ -9,6 +9,7 @@ import { getKind } from '../core/device-kinds.js';
 import { scene, mountScene, clamp, fin, EM_DASH } from './draw/scene.js';
 import { makeAction, readLive } from './draw/parts.js';
 import { formatPeakDb } from './draw/format.js';
+import { setAttr } from '../ui/dom.js';
 
 export { EM_DASH, clamp, fin, scene, readLive };
 
@@ -540,7 +541,8 @@ export function actionKey(fire, name, o) {
     el: key.el, control: key.control,
     setDisabled(on, why) {
       disabled = on === true;
-      if (disabled) { key.control.setAttribute('aria-disabled', 'true'); if (why) key.control.title = why; } else { key.control.removeAttribute('aria-disabled'); key.control.title = o.title ?? ''; }
+      setAttr(key.control, 'aria-disabled', disabled ? 'true' : null);
+      if (!disabled || why) setAttr(key.control, 'title', disabled ? why : o.title ?? '');
     },
     setLed(on) { key.led?.set(on === true); },
     destroy() { key.destroy(); }

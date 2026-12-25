@@ -48,10 +48,10 @@ test('expired transport delivery and legacy packets cannot start playback; valid
   wire.onmessage=({data})=>{if(data.type==='response')responses.push(data);};
   t.after(()=>{client.close();host.close();wire.close();if(original)Object.defineProperty(globalThis,'navigator',original);else delete globalThis.navigator;});
   await host.start(); await client.connect(); await until(()=>host.peers.get(client.id)?.state==='connected');
-  const packet={app:'daewaeb',version:3,session,sender:client.id,epoch:host.epoch,to:host.id,type:'request',action:'play',requestId:'expired',transportGeneration:0,deadline:performance.timeOrigin+performance.now()-100};
+  const packet={app:'daewaeb',version:3,session,sender:client.id,epoch:host.epoch,to:host.id,type:'request',action:'play',requestId:'expired',transportGeneration:0,deadline:Date.now()-100};
   wire.postMessage(packet); await until(()=>responses.length===1);
   assert.equal(responses[0].ok,false); assert.match(responses[0].error,/expired/i); assert.deepEqual(calls,[]);
-  wire.postMessage({...packet,version:2,requestId:'old',deadline:performance.timeOrigin+performance.now()+4000});
+  wire.postMessage({...packet,version:2,requestId:'old',deadline:Date.now()+4000});
   await delay(75); assert.deepEqual(calls,[]); assert.equal(responses.length,1);
   await client.request('pause'); assert.deepEqual(calls,['pause']); assert.equal(host.transportGeneration,1);
 });

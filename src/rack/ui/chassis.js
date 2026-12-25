@@ -5,21 +5,35 @@
 import { previewRemove } from '../core/rack-state.js';
 import { getKind } from '../core/device-kinds.js';
 import { portOf } from '../core/patch-graph.js';
+import { GESTURE_MS } from '../core/history.js';
 import {
   planRack, earPx, effectiveSide, insertionFor, keyboardMove, stepMove, moveStops, indexCables, describeRemoval, portPhrase, keyedDiff
 } from './model.js';
 import { h, icon, ensureDefs } from './kit.js';
+import { sameReading, setAttr, setProp } from './dom.js';
 import { panel, rearPanel, blankPanel, placeholderPanel } from './panel.js';
 import { CableLayer } from './cables.js';
 import { ConnectionsPanel } from './connections.js';
 
 const EDITABLE = 'input, textarea, select, [contenteditable=""], [contenteditable="true"]';
+/** A unit whose reading changed, or that was just used, gets every update for this long: peak holds fall back and refused toggles return. */
+const AWAKE_MS = 2000;
+/** Any other unit gets one now and then, in case something else touched its face. */
+const REFRESH_MS = 1000;
 const INTERACTIVE = 'button, [role="slider"], input, select, textarea, a, .dwb-jack, .dwb-cable, .dwb-menu, .dwb-screen';
+
+/**
+ * Undo metadata of one knob or fader edit: edits of the same control merge while they belong to one gesture.
+ * @param {string} id device id
+ * @param {string} param
+ * @returns {{coalesce:string, coalesceMs:number}}
+ */
+export const knobEdit = (id, param) => ({ coalesce: `param:${id}:${param}`, coalesceMs: GESTURE_MS });
 
 /**
  * @typedef {object} RackViewOptions
  * @property {() => object} getState latest validated rack state (authoritative)
- * @property {(cmd: object, meta?: {label?: string, coalesce?: string}) => any} dispatch apply a rack command; may return a result or throw
+ * @property {(cmd: object, meta?: {label?: string, coalesce?: string, coalesceMs?: number}) => any} dispatch apply a rack command; may return a result or throw
  * @property {(device: object, ctx: object) => (HTMLElement|null)} renderFront faceplate builder; `ctx = {state, device, descriptor, dispatch, setParam, compact, live}`
  * @property {(device: object, ctx: object) => (HTMLElement|null)} [renderRear] optional rear override (default: auto-generated rearPanel)
  * @property {{plain?: boolean, contrast?: 'normal'|'high', motion?: 'auto'|'reduce'}} [theme]
@@ -70,6 +84,8 @@ export class RackView {
     this.#buildChrome();
     const { signal } = this.#ac;
     root.addEventListener('input', e => this.#onInput(e), { signal });
+    // Capture: the app's action routing stops the event before it bubbles up to here.
+    root.addEventListener('input', e => { const rec = this.#units.get(this.#unitOf(e.target)?.dataset.device); if (rec) rec.awake = performance.now(); }, { capture: true, signal });
     root.addEventListener('click', e => this.#onClick(e), { signal });
     root.addEventListener('keydown', e => this.#onKey(e), { signal });
     root.addEventListener('pointerdown', e => this.#onPointerDown(e), { signal });
@@ -97,7 +113,8 @@ export class RackView {
   get layout() { return this.#plan; }
 
   /**
-   * Push a new rack state (and optional live telemetry). Keyed diff: unchanged devices keep their DOM.
+   * Push a new rack state (and optional live telemetry). Keyed diff: unchanged devices keep their DOM. The same state
+   * object again only updates the units whose readings changed.
    * @param {object} state validated rack state
    * @param {{meters?:object,status?:object,telemetry?:object}} [live] real analyser/engine data only
    */
@@ -105,8 +122,30 @@ export class RackView {
     const prev = this.#state;
     this.#state = state;
     if (live !== undefined) this.#live = live;
+    const changed = state !== prev || this.#dirty;
+    if (changed) this.#syncState(state, prev);
+    if (this.#live) for (const rec of this.#units.values()) this.#syncLive(rec);
+    if (!changed) return;
+    // Fronts that read the cables (patchbay point lamps, link lamps) learn about every cable change through dwbState.
+    for (const rec of this.#units.values()) {
+      if (rec.cablesSeen === state.cables || typeof rec.front?.dwbState !== 'function') continue;
+      rec.cablesSeen = state.cables;
+      try { rec.front.dwbState(state); } catch (error) { console.error(`dwbState of ${rec.id} failed`, error); }
+    }
+    this.#cables.update(state);
+    this.#conn?.update(state);
+    this.#syncDock();
+  }
+
+  /** Devices, layout, sides and unit chrome of a new state. */
+  #syncState(state, prev) {
     const diff = prev ? keyedDiff(prev.devices, state.devices) : { added: state.devices.map(d => d.id), removed: [], changed: [], order: false };
-    for (const id of diff.removed) this.#destroyUnit(id);
+    for (const id of diff.removed) {
+      if (this.#menu?.id === id) this.closeMenu(false);
+      if (this.#press?.id === id || this.#drag?.id === id) this.#cancelDrag();
+      this.#destroyUnit(id);
+      if (this.#kmove?.id === id) this.#clearKeyboardMove(true);
+    }
     for (const device of state.devices) {
       let rec = this.#units.get(device.id);
       if (!rec) { rec = this.#createUnit(device); this.#units.set(device.id, rec); }
@@ -117,19 +156,24 @@ export class RackView {
     const view = state.view;
     for (const device of state.devices) this.#applySide(this.#units.get(device.id), effectiveSide(device, view), prev !== null && this.#lastView !== null);
     this.#lastView = view;
-    this.el.dataset.view = view;
+    setProp(this.el.dataset, 'view', view);
     this.#refreshUnits();
     if (!prev || prev.cables !== state.cables) this.#syncRear();
-    if (this.#live) for (const rec of this.#units.values()) rec.front?.dwbLive?.(this.#live, rec.device.id);
-    // Fronts that read the cables (patchbay point lamps, link lamps) learn about every cable change through dwbState.
-    for (const rec of this.#units.values()) {
-      if (rec.cablesSeen === state.cables || typeof rec.front?.dwbState !== 'function') continue;
-      rec.cablesSeen = state.cables;
-      try { rec.front.dwbState(state); } catch (error) { console.error(`dwbState of ${rec.id} failed`, error); }
-    }
-    this.#cables.update(state);
-    this.#conn?.update(state);
-    this.#syncDock();
+  }
+
+  /** Hand a unit its readings, unless they equal the ones its face already shows. */
+  #syncLive(rec) {
+    const paint = rec.front?.dwbLive;
+    if (!paint) return;
+    const { telemetry, meters, status } = this.#live, id = rec.device.id, now = performance.now();
+    const reading = [telemetry?.[id], meters?.[id], status?.[id]];
+    const seen = rec.live;
+    // A caller that hands in the same object again may have written into it: that cannot be told apart from no change.
+    const fresh = !seen || seen.paint !== paint || seen.source === this.#live || !sameReading(seen.reading, reading);
+    if (fresh) rec.awake = now;
+    else if (now - rec.awake > AWAKE_MS && now - seen.at < REFRESH_MS) { seen.source = this.#live; return; }
+    rec.live = { paint, source: this.#live, reading, at: now };
+    paint.call(rec.front, this.#live, id);
   }
 
   /**
@@ -222,7 +266,7 @@ export class RackView {
       menu.style.left = `${Math.max(4, Math.min(innerWidth - mw - 4, r.right + 6 + mw > innerWidth ? r.left - mw - 6 : r.right + 6))}px`;
       menu.style.top = `${Math.max(4, Math.min(innerHeight - 380, r.top))}px`;
     }
-    this.#menu = { el: menu, anchor, outside: e => { if (!menu.contains(e.target)) this.closeMenu(false); } };
+    this.#menu = { id, el: menu, anchor, outside: e => { if (!menu.contains(e.target)) this.closeMenu(false); } };
     setTimeout(() => this.el.ownerDocument.addEventListener('pointerdown', this.#menu?.outside, true), 0);
     menu.querySelector('button').focus();
   }
@@ -343,8 +387,8 @@ export class RackView {
   #syncDock() {
     if (!this.#dock) return;
     const rear = this.#state.view === 'rear';
-    this.#dock.querySelector('[data-act="front"]').setAttribute('aria-pressed', String(!rear));
-    this.#dock.querySelector('[data-act="rear"]').setAttribute('aria-pressed', String(rear));
+    setAttr(this.#dock.querySelector('[data-act="front"]'), 'aria-pressed', !rear);
+    setAttr(this.#dock.querySelector('[data-act="rear"]'), 'aria-pressed', rear);
   }
 
   // ------------------------------------------------------------------ units
@@ -357,14 +401,14 @@ export class RackView {
     flipper.append(front, rear);
     el.append(flipper);
     flipper.addEventListener('transitionend', e => { if (e.target === flipper && e.propertyName === 'transform') this.#settle(rec); });
-    const rec = { id: device.id, device, el, flipper, faces: { front, rear }, front: null, rear: null, side: 'front', timer: 0, token: 0, cablesSeen: null };
+    const rec = { id: device.id, device, el, flipper, faces: { front, rear }, front: null, rear: null, side: 'front', timer: 0, token: 0, cablesSeen: null, live: null, awake: 0 };
     return rec;
   }
 
   #destroyUnit(id) {
     const rec = this.#units.get(id);
     if (!rec) return;
-    clearTimeout(rec.timer);
+    this.#settle(rec);
     rec.front?.dwb?.destroy?.();
     rec.el.remove();
     this.#units.delete(id);
@@ -385,7 +429,7 @@ export class RackView {
   #resetFaces(rec) {
     rec.front?.dwb?.destroy?.();
     rec.front = rec.rear = null;
-    rec.cablesSeen = null;
+    rec.cablesSeen = rec.live = null;
     rec.faces.front.replaceChildren();
     rec.faces.rear.replaceChildren();
     rec.token++;
@@ -400,7 +444,7 @@ export class RackView {
     const descriptor = getKind(device.kind);
     let node = null;
     const compact = this.#plan?.cabinets.find(c => c.slots.some(s => s.deviceId === device.id))?.layout === 'compact';
-    const ctx = { state, device, descriptor, dispatch: (c, m) => this.#run(c, m), setParam: (param, value) => this.#run({ type: 'setParam', id: device.id, param, value }, { coalesce: `param:${device.id}:${param}` }), compact, live: this.#live };
+    const ctx = { state, device, descriptor, dispatch: (c, m) => this.#run(c, m), setParam: (param, value) => this.#run({ type: 'setParam', id: device.id, param, value }, knobEdit(device.id, param)), compact, live: this.#live };
     try {
       if (side === 'front') node = device.collapsed ? this.#collapsedPanel(device, descriptor) : this.#opts.renderFront(device, ctx);
       else node = device.collapsed ? this.#collapsedPanel(device, descriptor) : (this.#opts.renderRear?.(device, ctx) ?? rearPanel(descriptor, device, indexCables(state), { state, number: state.devices.findIndex(d => d.id === device.id) + 1 }));
@@ -441,29 +485,33 @@ export class RackView {
   #refreshUnits() {
     const state = this.#state;
     const selected = new Set(state.selection ?? []);
+    const cableIndex = indexCables(state);
     let first = null;
     for (const device of state.devices) {
       const rec = this.#units.get(device.id);
       const descriptor = getKind(device.kind);
       const side = rec.side;
-      rec.el.dataset.selected = selected.has(device.id) ? '1' : '0';
-      rec.el.dataset.bypassed = device.bypassed ? '1' : '0';
-      rec.el.dataset.collapsed = device.collapsed ? '1' : '0';
-      rec.el.setAttribute('aria-label', `${device.name}${descriptor ? `, ${descriptor.model}` : ''}, ${device.collapsed ? 1 : descriptor?.units ?? 1}U, ${side}${device.bypassed ? ', bypassed' : ''}${selected.has(device.id) ? ', selected' : ''}`);
+      setProp(rec.el.dataset, 'selected', selected.has(device.id) ? '1' : '0');
+      setProp(rec.el.dataset, 'bypassed', device.bypassed ? '1' : '0');
+      setProp(rec.el.dataset, 'collapsed', device.collapsed ? '1' : '0');
+      setAttr(rec.el, 'aria-label', `${device.name}${descriptor ? `, ${descriptor.model}` : ''}, ${device.collapsed ? 1 : descriptor?.units ?? 1}U, ${side}${device.bypassed ? ', bypassed' : ''}${selected.has(device.id) ? ', selected' : ''}`);
       for (const shellSide of ['front', 'rear']) {
         const shell = rec[shellSide];
         if (!shell) continue;
         const power = shell.querySelector('.dwb-ear__btn[data-act="power"]');
-        if (power) { power.setAttribute('aria-pressed', String(!device.bypassed)); power.dataset.lit = device.bypassed ? '0' : '1'; power.setAttribute('aria-label', `${device.name}: ${device.bypassed ? 'bypassed, press to enable' : 'on, press to bypass'}`); }
+        if (power) { setAttr(power, 'aria-pressed', !device.bypassed); setProp(power.dataset, 'lit', device.bypassed ? '0' : '1'); setAttr(power, 'aria-label', `${device.name}: ${device.bypassed ? 'bypassed, press to enable' : 'on, press to bypass'}`); }
         const flip = shell.querySelector('.dwb-ear__btn[data-act="flip"]');
-        if (flip) flip.setAttribute('aria-label', `${device.name}: show ${shellSide === 'front' ? 'rear' : 'front'}`);
-        if (shellSide === 'rear' && shell.dwbUpdate) shell.dwbUpdate(device, this.#live, indexCables(state), state);
+        if (flip) setAttr(flip, 'aria-label', `${device.name}: show ${shellSide === 'front' ? 'rear' : 'front'}`);
+        if (shellSide === 'rear' && shell.dwbUpdate) shell.dwbUpdate(device, this.#live, cableIndex, state);
       }
       first ??= device.id;
     }
     if (!this.#focusId || !this.#units.has(this.#focusId)) this.#focusId = first;
-    for (const [id, rec] of this.#units) rec.el.tabIndex = id === this.#focusId ? 0 : -1;
+    this.#roveUnits();
   }
+
+  /** One unit is the tab stop. */
+  #roveUnits() { for (const [id, rec] of this.#units) setProp(rec.el, 'tabIndex', id === this.#focusId ? 0 : -1); }
 
   #syncRear() { for (const rec of this.#units.values()) if (rec.rear?.dwbUpdate) rec.rear.dwbUpdate(rec.device, this.#live, indexCables(this.#state), this.#state); this.#cables.invalidate(); }
 
@@ -475,24 +523,29 @@ export class RackView {
     const motion = animate && !this.#reduced() && rec.el.isConnected && rec.el.offsetParent !== null;
     this.#ensureFace(rec, side);
     rec.side = side;
+    // A second update can come before the first frame of the turn: the unit still counts as one that is turning.
+    const turning = () => { this.el.dataset.flipping = '1'; if (!rec.pending) this.#flipping++; rec.pending = true; };
     if (motion) {
       rec.el.dataset.settled = '0';
-      this.el.dataset.flipping = '1';
-      this.#flipping++;
-      rec.pending = true;
-      requestAnimationFrame(() => { rec.el.dataset.side = side; });
+      turning();
       clearTimeout(rec.timer);
-      rec.timer = setTimeout(() => this.#settle(rec), 620);
+      requestAnimationFrame(() => {
+        rec.el.dataset.side = rec.side;
+        clearTimeout(rec.timer);
+        rec.timer = setTimeout(() => this.#settle(rec), 620);
+      });
     } else {
       rec.el.dataset.side = side;
       rec.el.dataset.settled = animate ? '0' : '1';
-      if (animate) { this.el.dataset.flipping = '1'; this.#flipping++; rec.pending = true; clearTimeout(rec.timer); rec.timer = setTimeout(() => this.#settle(rec), 200); }
+      if (animate) { turning(); clearTimeout(rec.timer); rec.timer = setTimeout(() => this.#settle(rec), 200); }
     }
     this.#cables.invalidate();
   }
 
   #settle(rec) {
     clearTimeout(rec.timer);
+    // The browser pauses the turn of a unit that is out of view, and its cables would keep ending at jacks in mid-turn.
+    for (const turn of rec.flipper.getAnimations?.() ?? []) turn.finish();
     rec.el.dataset.settled = '1';
     if (rec.pending) { rec.pending = false; this.#flipping = Math.max(0, this.#flipping - 1); }
     if (this.#flipping === 0) delete this.el.dataset.flipping;
@@ -520,7 +573,7 @@ export class RackView {
     const state = this.#state;
     const plan = planRack({ viewportW: vp.w, viewportH: vp.h, devices: state.devices, cabinets: state.cabinets, mode: state.view });
     this.#plan = plan;
-    this.el.dataset.layout = plan.compact ? 'compact' : 'rack';
+    setProp(this.el.dataset, 'layout', plan.compact ? 'compact' : 'rack');
     this.el.style.gridTemplateColumns = plan.cabinets.map(c => `${c.w}px`).join(' ');
     this.el.style.gridTemplateRows = '100%';
     while (this.#cabs.length > plan.cabinets.length) this.#cabs.pop().el.remove();
@@ -548,9 +601,9 @@ export class RackView {
     s.setProperty('--mm', `${c.mm}px`);
     s.setProperty('--cheek', `${c.cheek}px`);
     s.setProperty('--ear', `${earPx(c.mm, c.layout === 'compact')}px`);
-    cab.el.dataset.layout = c.layout;
-    cab.el.dataset.scroll = c.scroll || c.layout === 'compact' ? '1' : '0';
-    cab.el.setAttribute('aria-label', `Cabinet ${c.sources.join(' and ')}`);
+    setProp(cab.el.dataset, 'layout', c.layout);
+    setProp(cab.el.dataset, 'scroll', c.scroll || c.layout === 'compact' ? '1' : '0');
+    setAttr(cab.el, 'aria-label', `Cabinet ${c.sources.join(' and ')}`);
   }
 
   #placeUnits(cab, c) {
@@ -600,7 +653,7 @@ export class RackView {
     if (action === 'chassis:expand') { e.stopPropagation(); if (value === 1) this.#run({ type: 'collapse', id, value: false }); return; }
     if (action) { this.#opts.onAction?.(device, action, value); this.el.dispatchEvent(new CustomEvent('dwb-action', { detail: { id, action, value } })); return; }
     if (param === 'power') { this.#run({ type: 'bypass', id, value: value < 0.5 }); return; }
-    if (param && Object.hasOwn(getKind(device.kind)?.params ?? {}, param) && Number.isFinite(value)) this.#run({ type: 'setParam', id, param, value }, { label: `Set ${param}`, coalesce: `param:${id}:${param}` });
+    if (param && Object.hasOwn(getKind(device.kind)?.params ?? {}, param) && Number.isFinite(value)) this.#run({ type: 'setParam', id, param, value }, { label: `Set ${param}`, ...knobEdit(id, param) });
   }
 
   #onClick(e) {
@@ -627,7 +680,7 @@ export class RackView {
     const unit = this.#unitOf(e.target);
     if (!unit) return;
     this.#focusId = unit.dataset.device;
-    for (const [id, rec] of this.#units) rec.el.tabIndex = id === this.#focusId ? 0 : -1;
+    this.#roveUnits();
   }
 
   #onGlobalKey(e) {
@@ -648,7 +701,12 @@ export class RackView {
         e.preventDefault();
         const id = handle.closest('.dwb-unit').dataset.device;
         const move = keyboardMove(this.#opts.getState(), id, dir);
-        if (move) { this.#run({ type: 'moveDevice', ...move }, { label: 'Move device' }); this.announce(`${this.#nameOf(id)} moved ${dir}`); setTimeout(() => this.#units.get(id)?.el.querySelector('.dwb-face:not([style*="hidden"]) .dwb-ear__btn[data-act="handle"]')?.focus(), 0); }
+        if (move) {
+          this.#run({ type: 'moveDevice', ...move }, { label: 'Move device' });
+          this.announce(`${this.#nameOf(id)} moved ${dir}`);
+          // At once: moving the unit dropped the focus, and the next key may be waiting already.
+          handle.focus();
+        }
         else this.announce(`${this.#nameOf(id)} is already at the ${dir} edge`);
         return;
       }
@@ -796,7 +854,7 @@ export class RackView {
       this.#clearKeyboardMove(false);
       this.#run({ type: 'moveDevice', id, cabinet: pending.cabinet, index: pending.boundary }, { label: 'Move device' });
       this.announce(`${this.#nameOf(id)} moved`);
-      setTimeout(() => this.#units.get(id)?.el.focus({ preventScroll: true }), 0);
+      this.#units.get(id)?.el.focus({ preventScroll: true }); // at once, as above
       return;
     }
     const dir = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' }[e.key];
@@ -841,10 +899,9 @@ export class RackView {
     const form = h('form', { method: 'dialog' }, h('h2', { text: title }));
     build(form, dlg);
     dlg.append(form);
-    const opener = this.el.ownerDocument.activeElement;
-    dlg.addEventListener('close', () => { dlg.remove(); if (opener?.isConnected) opener.focus({ preventScroll: true }); });
+    dlg.addEventListener('close', () => dlg.remove()); // the browser has given the focus back by then
     this.el.append(dlg);
-    if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.setAttribute('open', '');
+    dlg.showModal();
     return dlg;
   }
 

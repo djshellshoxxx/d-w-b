@@ -28,6 +28,7 @@ import queue
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 
 from playwright.sync_api import sync_playwright
@@ -39,20 +40,26 @@ KINDS = ['power', 'bridge', 'sequencer', 'synth', 'drums', 'mixer', 'monitor', '
 AXE_CANDIDATES = [
     os.environ.get('AXE_CORE', ''),
     str(ROOT / 'node_modules/axe-core/axe.min.js'),
-    '/tmp/claude-0/s/754520404339/scratchpad/qa/node_modules/axe-core/axe.min.js',
 ]
-DEFAULT_SHOTS = '/tmp/claude-0/s/754520404339/scratchpad/shots/devices'
+DEFAULT_SHOTS = str(Path(tempfile.gettempdir()) / 'dwb-qa-shots' / 'devices')
 
 # kind -> param ids that must be reachable (and change the rack state from the keyboard / a click)
 PARAMS = {
     'power': ['on'],
-    'bridge': ['tempo', 'level', 'hp-level'],
+    'bridge': ['tempo', 'level'],
     'sequencer': [],
     'synth': ['waveform', 'attack', 'release', 'cutoff', 'level'],
     'drums': ['level'],
     'mixer': ['master', 'aux1-return', 'aux2-return', 'hp-level'] + [f'{k}{n}' for n in range(1, 9) for k in ('gain', 'pan', 'mute', 'solo')],
     'monitor': ['level', 'hp-level'],
-    'recorder': ['input-gain', 'monitor', 'phantom'],
+    'recorder': ['input-gain', 'phantom'],
+}
+# kind -> controls with nothing behind them: visibly disabled, say why, and ignore input
+DISABLED = {
+    'bridge': ['[data-param="hp-level"]'],
+    'sequencer': ['button[data-action="tool-select"]', 'button[data-action="tool-draw"]', 'button[data-action="tool-erase"]',
+                  '[role="slider"][aria-label="Snap"]', '[role="slider"][aria-label="Velocity"]'],
+    'recorder': ['[data-param="monitor"]'],
 }
 # kind -> param whose knob is also dragged with the mouse
 DRAG = {'bridge': 'level', 'synth': 'cutoff', 'drums': 'level', 'mixer': 'pan1', 'monitor': 'level', 'recorder': 'input-gain'}
@@ -62,8 +69,7 @@ ACTIONS = {
     'power': [('sequence', 'button[data-action="sequence"]', None, True), ('night-mode', 'button[data-action="night-mode"]', None, False)],
     'bridge': [(a, f'button[data-action="{a}"]', None, False) for a in
                ('play', 'pause', 'stop', 'loop', 'click', 'panic', 'time-sig-down', 'time-sig-up', 'new', 'open-project', 'save', 'undo', 'checkpoints', 'attach-mix', 'export')],
-    'sequencer': [('tool-draw', 'button[data-action="tool-draw"]', None, False), ('tool-erase', 'button[data-action="tool-erase"]', None, False),
-                  ('play', 'button[data-action="play"]', None, False), ('stop', 'button[data-action="stop"]', None, False),
+    'sequencer': [('play', 'button[data-action="play"]', None, False), ('stop', 'button[data-action="stop"]', None, False),
                   ('undo', 'button[data-action="undo"]', None, False), ('redo', 'button[data-action="redo"]', None, False),
                   ('open', 'button[aria-label="Open piano roll"]', {'tool': 'piano-roll'}, False), ('open', '[data-open]', {'tool': 'piano-roll'}, False)],
     'synth': [('audition', 'button[data-action="audition"]', None, True), ('open', '[data-open]', {'tool': 'instruments'}, False)],
@@ -74,9 +80,6 @@ ACTIONS = {
     'recorder': [('rec', 'button[data-action="rec"]', None, False), ('stop', 'button[data-action="stop"]', None, False),
                  ('play', 'button[data-action="play"]', None, False), ('open', '[data-open]', {'tool': 'recorder'}, False)],
 }
-# knobs without a descriptor param that report through an action
-KNOB_ACTIONS = {'sequencer': [('snap', 'Snap'), ('velocity', 'Velocity')]}
-
 # kind -> (js reading a string from the unit, live telemetry patch, expected change description)
 LIVE = {
     'power': ("u => u.querySelector('[aria-label^=\"Outlet 8\"]')?.getAttribute('aria-label')", {'outlets': [True] * 8}),
@@ -99,6 +102,10 @@ EMPTY = {
     'monitor': ("u => u.querySelector('[aria-label=\"Left level\"]')?.getAttribute('aria-valuenow')", r'^0$'),
     'recorder': ("u => u.querySelector('.dwb-seg[aria-label=\"Elapsed time\"] .dwb-sr')?.textContent", r'^-- -- --\.-$'),
 }
+
+
+# The Bridge keys are off until its session owner reports what it can do.
+OWNER_READY = {key: True for key in ('owner', 'canPlay', 'canCancel', 'canLoop', 'canEdit', 'canSave', 'canAttachMix', 'canExportWav')}
 
 
 def serve():
@@ -168,6 +175,12 @@ class Unit:
         self.page.wait_for_selector('html[data-ready="1"]', timeout=15000)
         self.page.wait_for_timeout(350)
         self.unit = self.page.locator(f'.dwb-unit[data-device="{kind}"]')
+        if kind == 'bridge' and 'live=none' not in query:
+            self.page.evaluate("""allowed => {
+                const live = structuredClone(window.__devices.live);
+                Object.assign(live.telemetry.bridge, allowed);
+                window.__devices.setLive(live);
+            }""", OWNER_READY)
 
     def close(self):
         self.context.close()
@@ -294,18 +307,24 @@ def scenario_actions(u, label, report):
         report.check('actions', f'{label}: {name} fires' + (' (press + release)' if hold else ''), ok, str(got))
         if is_toggle:
             loc.click()
-    for name, aria in KNOB_ACTIONS.get(u.kind, []):
-        loc = u.unit.locator(f'[role="slider"][aria-label="{aria}"]').first
-        loc.scroll_into_view_if_needed()
-        u.clear_actions()
-        loc.focus()
-        loc.press('ArrowUp')
-        got = [a for a in u.actions() if a['name'] == name]
-        report.check('actions', f'{label}: {aria} knob reports {name}', len(got) >= 1 and isinstance((got[0]['payload'] or {}).get('value'), (int, float)), str(got))
 
 
 def scenario_disabled_key(u, label, report):
-    """Bridge Redo is disabled when telemetry says canRedo=false: it must emit nothing."""
+    """Dead controls ignore input; Bridge Redo is disabled when telemetry says canRedo=false."""
+    for sel in DISABLED.get(u.kind, []):
+        loc = u.unit.locator(sel).first
+        loc.scroll_into_view_if_needed()
+        u.clear_actions()
+        before = (u.params(), loc.get_attribute('aria-valuenow'), loc.get_attribute('aria-pressed'))
+        loc.click(force=True)
+        loc.focus()
+        for key in ['Enter', 'ArrowUp', 'End', 'Home']:
+            loc.press(key)
+        loc.hover(force=True)
+        u.page.mouse.wheel(0, -100)
+        after = (u.params(), loc.get_attribute('aria-valuenow'), loc.get_attribute('aria-pressed'))
+        ok = loc.get_attribute('aria-disabled') == 'true' and bool(loc.get_attribute('title')) and before == after and not u.actions()
+        report.check('actions', f'{label}: {sel} is disabled, says why and does nothing', ok, str(u.actions()))
     if u.kind != 'bridge':
         return
     loc = u.unit.locator('button[data-action="redo"]').first

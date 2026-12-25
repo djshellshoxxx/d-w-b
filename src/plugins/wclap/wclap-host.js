@@ -149,18 +149,22 @@ export class WclapInstance extends BaseInstance {
   }
 
   /* ----- notes / MIDI (all times are absolute AudioContext seconds; omitted = now) ----- */
+  /** Notes may be sent ahead of their time: "all notes off" takes back the ones still waiting. */
+  get midiAhead() { return true; }
+  /** The events that end every note of `channel` (null: every channel) at `time`: nothing waiting for then or later may start, and what was started is released. */
+  #release(channel, time) {
+    return [{ type: 'cancel', time, channel }, ...this.#notes.drain(channel, time).map(n => ({ type: 'note_off', time, key: n.key, velocity: 0, channel: n.channel, noteId: -1 }))];
+  }
   /** Raw MIDI bytes `[status, d1, d2]`. Note on/off become CLAP note events, CC 120/123 release every sounding note, the rest goes to the plugin as MIDI. */
   send(bytes, t) {
     const m = normalizeMidi(bytes);
     if (!m || this.disposed) return false;
     const time = typeof t === 'number' && Number.isFinite(t) ? t : null;
-    const type = m.status & 0xf0, channel = m.status & 15, events = [];
+    const type = m.status & 0xf0, channel = m.status & 15, events = [], now = this.#context.currentTime;
     if (type === 0x90 && m.d2 > 0) { this.#notes.noteOn(channel, m.d1); events.push({ type: 'note_on', time, key: m.d1, velocity: m.d2 / 127, channel, noteId: -1 }); }
-    else if (type === 0x80 || type === 0x90) { this.#notes.noteOff(channel, m.d1); events.push({ type: 'note_off', time, key: m.d1, velocity: m.d2 / 127, channel, noteId: -1 }); }
-    else if (type === 0xb0 && (m.d1 === 123 || m.d1 === 120)) {
-      for (const n of this.#notes.drain(channel)) events.push({ type: 'note_off', time, key: n.key, velocity: 0, channel: n.channel, noteId: -1 });
-      events.push({ type: 'midi', time, bytes: [m.status, m.d1, m.d2] });
-    } else events.push({ type: 'midi', time, bytes: [m.status, m.d1, m.d2] });
+    else if (type === 0x80 || type === 0x90) { this.#notes.noteOff(channel, m.d1, time ?? now); events.push({ type: 'note_off', time, key: m.d1, velocity: m.d2 / 127, channel, noteId: -1 }); }
+    else if (type === 0xb0 && (m.d1 === 123 || m.d1 === 120)) events.push(...this.#release(channel, time ?? now), { type: 'midi', time: time ?? now, bytes: [m.status, m.d1, m.d2] });
+    else events.push({ type: 'midi', time, bytes: [m.status, m.d1, m.d2] });
     return this.#node.schedule(...events) > 0;
   }
   noteOn(arg, t) { const m = normalizeMidi(arg); return m ? this.send([0x90 | (m.status & 15), m.d1, m.d2 || 100], t) : false; }
@@ -168,9 +172,9 @@ export class WclapInstance extends BaseInstance {
   /** Release every sounding note on every channel (note-offs for what this host started, then CC123 on each channel involved). */
   allNotesOff(t) {
     if (this.disposed) return false;
-    const time = typeof t === 'number' && Number.isFinite(t) ? t : null;
-    const events = this.#notes.drain(null).map(n => ({ type: 'note_off', time, key: n.key, velocity: 0, channel: n.channel, noteId: -1 }));
-    for (const channel of new Set([0, ...events.map(e => e.channel)])) events.push({ type: 'midi', time, bytes: [0xb0 | channel, 123, 0] });
+    const time = typeof t === 'number' && Number.isFinite(t) ? t : this.#context.currentTime;
+    const events = this.#release(null, time);
+    for (const channel of new Set([0, ...events.slice(1).map(e => e.channel)])) events.push({ type: 'midi', time, bytes: [0xb0 | channel, 123, 0] });
     return this.#node.schedule(...events) > 0;
   }
 

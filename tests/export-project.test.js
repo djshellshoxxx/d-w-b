@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { exportProjectFile, exportFilename } from '../src/core/export-project.js';
+import { exportProjectFile, exportFilename, exportFileType, EXPORT_ACCEPT } from '../src/core/export-project.js';
+import { readFileSync } from 'node:fs';
+import { createProject } from '../src/core/project.js';
 import { encodeWav } from '../src/core/synthesis.js';
 import { encodeMediaMix } from '../src/core/media-mix.js';
 import { encodeArrangement } from '../src/core/arrangement.js';
@@ -63,4 +65,23 @@ test('export channel choices retain original WAV or exact source PCM codes at th
     assert.equal(await selectExportChannels(output, mode), output);
   }
   await assert.rejects(selectExportChannels(original, 'unknown'), /Unsupported/);
+});
+
+test('a composition the browser numbered on download is still a composition', async () => {
+  const text = JSON.stringify(createProject());
+  for (const name of ['First-light.daewaeb (1).json', 'First-light.daewaeb.json', 'renamed.JSON']) {
+    assert.equal(exportFileType(name)?.kind, 'Composition', name);
+    // Past the type check and project validation; Node has no offline audio renderer.
+    await assert.rejects(exportProjectFile(new File([text], name)), /Offline audio rendering is unavailable/, name);
+  }
+  await assert.rejects(exportProjectFile(new File(['{"a":1}'], 'other.json')), error => !/Unsupported input format|Offline audio/.test(error.message));
+});
+
+test('the page offers exactly the file types the exporter dispatches on', () => {
+  const kinds = { 'a.daewaeb-bridge': 'Bridge bundle', 'a.daewaeb.json': 'Composition', 'a.daewaeb-mix': 'Media mix',
+    'a.daewaeb-arrangement': 'Arrangement', 'a.daewaeb-edit': 'Edited audio', 'a.WAV': 'PCM16 WAV' };
+  for (const [name, kind] of Object.entries(kinds)) assert.equal(exportFileType(name)?.kind, kind, name);
+  for (const name of ['a.flp', 'a.json.txt', 'a.daewaeb', 'json']) assert.equal(exportFileType(name), null, name);
+  const html = readFileSync(new URL('../export/index.html', import.meta.url), 'utf8');
+  assert.equal(/id="export-file"[^>]*accept="([^"]*)"/.exec(html)[1], EXPORT_ACCEPT);
 });

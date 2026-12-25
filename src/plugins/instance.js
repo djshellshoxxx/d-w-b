@@ -84,20 +84,24 @@ function midiParts(status, d1, d2) {
 }
 
 /**
- * Per-instance active-note bookkeeping so "all notes off" / "all sound off" (CC 123/120) can release every sounding note even in plugins
- * that only understand CLAP note events.
+ * Which notes this host started and when each one ends, so "all notes off" / "all sound off" (CC 123/120) can release every sounding note even in
+ * plugins that only understand CLAP note events. A release can be sent ahead of its time; the note counts until then.
  */
 export class NoteTracker {
-  #active = new Set();
-  noteOn(channel, key) { if (this.#active.size < 4096) this.#active.add((channel << 8) | key); }
-  noteOff(channel, key) { this.#active.delete((channel << 8) | key); }
-  /** @returns {Array<{channel: number, key: number}>} everything that was sounding (and forgets it) */
-  drain(channel = null) {
+  #ends = new Map(); // channel << 8 | key -> context time of its release (Infinity: none sent yet)
+  noteOn(channel, key) { this.#ends.set((channel << 8) | key, Infinity); }
+  noteOff(channel, key, time) { const code = (channel << 8) | key; if (this.#ends.has(code)) this.#ends.set(code, time); }
+  /** @returns {Array<{channel: number, key: number}>} the notes of `channel` (null: every channel) that have not ended before `time`; they end then */
+  drain(channel, time) {
     const out = [];
-    for (const code of [...this.#active]) { const ch = code >> 8; if (channel === null || ch === channel) { out.push({ channel: ch, key: code & 0xff }); this.#active.delete(code); } }
+    for (const [code, end] of this.#ends) {
+      const ch = code >> 8;
+      if (end < time - 0.001 || (channel !== null && ch !== channel)) continue; // 1 ms: both times may fall on one sample frame
+      out.push({ channel: ch, key: code & 0xff });
+      this.#ends.set(code, time);
+    }
     return out;
   }
-  get size() { return this.#active.size; }
 }
 
 /** Serialises async operations (GUI create/destroy) so they can never interleave. */

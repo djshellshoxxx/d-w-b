@@ -274,9 +274,10 @@ async ({ liveEnabled }) => {
     context.suspend(0.5).then(() => { probes.m = runtime.readMeters(); context.resume(); });
     const buf = await context.startRendering();
     const level = rms(buf, 0.2, 0.9);
-    // ch3 is a local strip (unity at 0.7 by raw gain 0.7), master = project master gain.
+    // ch3 is a local strip (raw gain 0.7), master = project master gain. The source is mono, so the centred pan
+    // gives each side 1/sqrt(2), as on the project channels and in the WAV export.
     const master = engine.project.master.gain;
-    near(S, 'ch3 -> master -> monitor level = amp * gain3 * master * monitor', level, 0.4 / Math.SQRT2 * 0.7 * master * MON, 0.4 / Math.SQRT2 * 0.7 * master * MON * 0.01);
+    near(S, 'ch3 -> master -> monitor level = amp * gain3 * centre pan * master * monitor', level, 0.4 / 2 * 0.7 * master * MON, 0.4 / 2 * 0.7 * master * MON * 0.01);
     check(S, 'mixer meter reads the real master peak', probes.m.mx.peak > 0.05, probes.m.mx);
     check(S, 'per-channel meter: ch3 live, ch4 silent', probes.m.mx.channels.ch3.peak > 0.05 && probes.m.mx.channels.ch4.peak === 0, probes.m.mx.channels);
     runtime.dispose();
@@ -308,10 +309,12 @@ async ({ liveEnabled }) => {
         eq: [{ id: 'a', kind: 'eq', params: { low: 6, mid: -4, high: 3 } }],
         compressor: [{ id: 'a', kind: 'compressor', params: { threshold: -30, ratio: 8, attack: 5, release: 200 } }],
         'delay width 1 fb 0': [{ id: 'a', kind: 'delay', params: { time: 120, feedback: 0, width: 1, mix: 0.4 } }],
-        'delay width .3 fb .5': [{ id: 'a', kind: 'delay', params: { time: 90, feedback: 0.5, width: 0.3, mix: 0.6 } }],
-        'eq>delay>comp': [
+        // Without feedback only: the legacy render repeated every echo 128 frames late (#77). effects_timing_checks.py
+        // holds the positive-feedback cases to an independent reference instead.
+        'delay width .3 fb 0': [{ id: 'a', kind: 'delay', params: { time: 90, feedback: 0, width: 0.3, mix: 0.6 } }],
+        'eq>delay>comp fb 0': [
           { id: 'a', kind: 'eq', params: { low: -6, mid: 5, high: 2 } },
-          { id: 'b', kind: 'delay', params: { time: 70, feedback: 0.2, width: 0.8, mix: 0.3 } },
+          { id: 'b', kind: 'delay', params: { time: 70, feedback: 0, width: 0.8, mix: 0.3 } },
           { id: 'c', kind: 'compressor', params: { threshold: -20, ratio: 4, attack: 10, release: 100 } },
         ],
       };

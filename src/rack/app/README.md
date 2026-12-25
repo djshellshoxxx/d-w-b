@@ -29,7 +29,11 @@ pieces (BroadcastChannel, AudioContext, clocks) are injected, so the tests use f
   read-only viewers: the owner badge says so, a standing tray warning says so, rack and project edits are refused with
   a message (`READ_ONLY_MESSAGE`), and the chassis snaps back to the shown rack (`freshState`). Selecting a unit,
   switching front/rear and the cable view are transient and stay allowed. **Claim control** (Studio dialog or the tray
-  action) takes over when the owner is gone; the new owner reloads the rack from the store.
+  action) takes over when the owner is gone; the new owner reads the stored rack before it may write. When that is the
+  rack it shows already, it keeps its view, selection and undo history.
+- Until the page knows who owns the session it holds no lock, but takes rack edits: they stay in the page (`dirty`) and are
+  saved once it has the rack. When another page owns or changed the rack meanwhile, the stored rack is shown instead
+  and a warning says that they were not kept. Project controls, import and reset have to wait and say so.
 - A viewer never creates an `AudioContext`, a runtime, or a store writer.
 - The owner creates the context only inside a user gesture (capture-phase `pointerdown`/`keydown`/`touchend`, or after
   Claim when the browser already reports user activation). `context.resume()` is called synchronously before the first
@@ -54,6 +58,9 @@ Mapping table (`mappings.js`):
 | `mixer.gain1..8`, `pan`, `mute`, `solo` (N = 1, 2 ...) | `tracks[N - 1].gain/pan/mute/solo` |
 | `synth.waveform` (index into sine, triangle, sawtooth, square), `attack`, `release`, `cutoff` | `instrument.*` |
 
+Only the first mixer in device order is mapped (`ownsProject`): it plays the project's strips and master. A further mixer
+is an ordinary rack unit with its own values, and takes over when the first one is removed.
+
 Those parameters are never rack history. The chassis shows the project value (`overlayProject`, memoized per project and
 rack revision); a knob move is intercepted in the view dispatch and sent to the project as one command with a coalescing
 key, so one knob gesture is one project undo step (`GESTURE_MS` = 600 ms, same key, unchanged revision). Echoes of values
@@ -73,9 +80,14 @@ The live region announces what was undone or redone and which history it was.
 `RackModel` loads through `RackStore.load()`. A damaged record gives the default rack plus a tray warning
 (`corrupt-fallback`, `recovered-previous`, `legacy-migrated`, `storage-unavailable`); the unreadable data is kept as a
 labelled backup. Saves are debounced; `flush` runs on hidden-visibility, `pagehide` and the unload guard. Import writes a
-`pre-import` backup first. The writer lock (`daewaeb:rack:<session>`) is held by the owner only.
+`pre-import` backup first. The writer lock (`daewaeb:rack:<session>`) is held by the owner only: a page loads the rack
+read-only, takes the lock (waiting for it) after it has won the session lock, and saves and frees it if it loses the
+session. While storage fails to deliver the rack, the page that holds the lock keeps its edits as unsaved ones, writes
+nothing and reads again every two seconds. Edits are saved when the stored rack is still the one they were made on, with
+the `pre-import` backup if they replaced it.
 
-The unload guard (`beforeunload`) fires when the project has unsaved work (`SessionHost.hasUnsavedWork()`) or the rack
+The unload guard (`beforeunload`) fires when the project has unsaved work (`SessionHost.hasUnsavedWork()`, which counts
+an attached mix that the browser has lost and only this page still holds) or the rack
 model is dirty and not yet flushed. It stays quiet otherwise. The page is bfcache-friendly: `pagehide` disposes, and a
 persisted `pageshow` reloads.
 
@@ -89,9 +101,10 @@ placeholders: a missing value is absent and the front prints an em dash. Meters 
 ## Close-ups, pop-out, Studio
 
 `CloseupManager` (WS-B) opens a tool page as an overlay iframe (`<tool>/?embed=1&session=<id>`); the rack stays alive
-behind it. Escape or Close removes it. Pop out (button in the overlay, or a modifier-click on a unit's open key) opens
-the standalone tool in the named session window (`workspaceTarget(tool, session)`), no `embed`. Bridge's own open key
-opens the Studio dialog instead of an iframe.
+behind it. Escape or Close removes it, after the tool has saved pending work; a running take or work the tool does not
+save by itself needs the user's yes (see `../ui/README.md`, section 9). Pop out (button in the overlay, or a
+modifier-click on a unit's open key) opens the standalone tool in the named session window
+(`workspaceTarget(tool, session)`), no `embed`. Bridge's own open key opens the Studio dialog instead of an iframe.
 
 `dialog#studio` keeps the ids the old Bridge page had: `#project-name`, `#save`, `#open`, `#new`, `#claim`,
 `#attach-mix`, `#detach-mix`, `#render-bundle`, `#export-wav`, `#rescue-latest`, `#rescue-previous`, `#restore`,
@@ -154,7 +167,7 @@ painted.
 | `actions` | `{names(), collected(), run(deviceId, name, payload)}` |
 | `dispatch(command, meta?)` | rack command; returns `{ok, error?, transient?}` |
 | `undo()`, `redo()`, `claim()`, `flush()` | as the UI |
-| `openStudio(section?)`, `openTool(deviceId, popOut?)`, `closeCloseup()` | as the UI |
+| `openStudio(section?)`, `openTool(deviceId, popOut?)`, `closeCloseup()` | as the UI; `closeCloseup()` gives true, or a promise of whether it closed |
 
 ## QA
 

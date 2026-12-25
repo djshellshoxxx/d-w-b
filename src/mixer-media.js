@@ -5,6 +5,7 @@ import { encodeWav } from './core/synthesis.js';
 import { resumePreviewContext } from './core/media-preview.js';
 import { MediaEditHistory } from './core/media-edit-history.js';
 import { MediaRecoveryStore } from './core/media-recovery.js';
+import { isTransientRecoveryError, onFlushRequest } from './core/recovery-retry.js';
 import { bindKnobDrag, createDial } from './knob-drag.js';
 
 const app = document.getElementById('tool-app');
@@ -21,8 +22,12 @@ const recovery = new MediaRecoveryStore();
 let recoveryToken = null;
 let recoveryReady = false;
 let editVersion = 0;
-let checkpointTimer;
-let checkpointPending = false;
+// The version last written to or opened from a portable mix; null when this page knows of none. Undo and redo count as
+// changes too: opening another mix drops what redo still holds.
+let fileVersion = null;
+const inFile = () => fileVersion === editVersion;
+let checkpointTimer = null; // Null when no save is scheduled.
+let checkpointRun = null;
 
 function feedback(message, error = false) {
   $('media-feedback').textContent = message;
@@ -49,14 +54,18 @@ function recoveryStatus(message, error = false) {
   $('media-recovery-state').classList.toggle('error', error);
 }
 function scheduleCheckpoint() {
-  clearTimeout(checkpointTimer);
-  if (!recoveryReady || checkpointPending || !dirty) return;
+  clearTimeout(checkpointTimer); checkpointTimer = null;
+  if (!recoveryReady || checkpointRun || !dirty) return;
   checkpointTimer = setTimeout(checkpoint, 180);
 }
-async function checkpoint() {
-  if (!recoveryReady || checkpointPending || !dirty) return;
-  checkpointPending = true;
+function checkpoint() {
+  clearTimeout(checkpointTimer); checkpointTimer = null;
+  if (!checkpointRun && recoveryReady && dirty) checkpointRun = saveCheckpoint();
+  return checkpointRun;
+}
+async function saveCheckpoint() {
   const version = editVersion;
+  let failed = false;
   recoveryStatus('Saving local media recovery…');
   try {
     recoveryToken = await recovery.save(mix, recoveryToken);
@@ -65,12 +74,20 @@ async function checkpoint() {
       recoveryStatus('Local media recovery saved.');
     }
   } catch (error) {
-    recoveryReady = false;
-    recoveryStatus('Local media recovery unavailable: ' + error.message + ' Download a portable mix to preserve work.', true);
+    failed = true;
+    recoveryReady = isTransientRecoveryError(error);
+    recoveryStatus(recoveryReady ? 'Local media recovery not saved: ' + error.message + ' The next edit will try again. Download a portable mix to preserve work.' :
+      'Local media recovery unavailable: ' + error.message + ' Download a portable mix to preserve work.', true);
   } finally {
-    checkpointPending = false;
-    scheduleCheckpoint();
+    checkpointRun = null;
+    // After a failure only an edit made meanwhile starts another attempt; a full disk is not retried in a loop.
+    if (!failed || version !== editVersion) scheduleCheckpoint();
   }
+}
+async function flushRecovery() {
+  // A save already under way may hold an older version: wait for it, then save what is left.
+  if (checkpointRun) await checkpointRun;
+  await checkpoint();
 }
 function markDirty() {
   dirty = true;
@@ -286,11 +303,14 @@ $('media-import').addEventListener('change', event => runFile(event.target, asyn
 }));
 $('media-open').addEventListener('change', event => runFile(event.target, async ([file]) => {
   const candidate = await readMediaMix(file);
-  if (dirty && !window.confirm('Replace the current unsaved media mix? Save it first to keep your changes.')) {
+  // Saved local recovery is no reason to skip the question: it holds the current mix only. An empty mix still has work
+  // to lose while redo holds some; undo survives the opening.
+  if ((mix.tracks.length || editHistory.canRedo) && !inFile() && !window.confirm('Replace the current media mix? Save a portable mix first to keep it.')) {
     feedback('Open cancelled. Existing mix retained.');
     return;
   }
   commit(candidate);
+  fileVersion = editVersion;
   render();
   feedback('Portable mix opened. Original media and controls restored.');
 }));
@@ -327,6 +347,7 @@ for (const direction of ['undo', 'redo']) {
 $('media-save').addEventListener('click', () => {
   try {
     download(new Blob([encodeMediaMix(mix)], { type: 'application/octet-stream' }), '.daewaeb-mix');
+    fileVersion = editVersion;
     feedback('Portable mix download requested. Verify the downloaded file; this does not confirm a recovery checkpoint.');
   } catch (error) { feedback(error.message, true); }
 });
@@ -377,8 +398,26 @@ $('media-play').addEventListener('click', async () => {
 });
 $('media-stop').addEventListener('click', stopPreview);
 bindKnobDrag($('media-tracks'), 'input.mx-pan-input', { resetValue: () => 0 });
+let flushed = false; // The rack has requested a save and not asked again yet.
+onFlushRequest(window, () => {
+  if (!recoveryReady || !dirty) return null;
+  flushed = true;
+  return flushRecovery();
+});
+// Leaving loses only what is in neither local recovery nor a portable mix. A scheduled or running save counts as
+// unsaved, so that the rack waits for it.
+const unsaved = () => dirty && (checkpointTimer !== null || checkpointRun !== null || !inFile());
+// To close a close-up the rack asks with a scripted event, requests a save on yes and asks again. Its first question also
+// counts a mix in a file whose last recovery save failed: without the save, recovery would keep an older one. The second
+// counts only work in no file, also while a slow save still runs. The browser's own question saves nothing.
+function guarded(byRack) {
+  if (!byRack) return unsaved();
+  const again = flushed;
+  flushed = false;
+  return dirty && (again ? !inFile() : recoveryReady || unsaved());
+}
 window.addEventListener('beforeunload', event => {
-  if (dirty) { event.preventDefault(); event.returnValue = ''; }
+  if (guarded(!event.isTrusted)) { event.preventDefault(); event.returnValue = ''; }
 });
 window.addEventListener('pagehide', () => { stopPreview(); if (context) { context.close().catch(() => {}); context = null; } });
 render();

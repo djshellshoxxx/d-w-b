@@ -1,7 +1,7 @@
 // Pure helpers of the rack chassis (the DOM part is covered by scripts/rack-ui-qa.py). MIT licence.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { samePlugin } from '../src/rack/ui/chassis.js';
+import { samePlugin, knobEdit } from '../src/rack/ui/chassis.js';
 
 const plugin = (extra = {}) => ({ adapter: 'wclap', pluginId: 'reverb', version: '1.0.0', assetSha256: 'a'.repeat(64), ...extra });
 
@@ -22,4 +22,8 @@ test('samePlugin: another plugin, version or binary, or a load/unload, rebuilds 
   assert.equal(samePlugin(plugin(), undefined), false, 'plugin unloaded');
   assert.equal(samePlugin(null, plugin()), false);
   assert.equal(samePlugin(undefined, undefined), true, 'no plugin on either side');
+});
+
+test('knobEdit: knob edits coalesce per control and only within one gesture', () => {
+  assert.deepEqual(knobEdit('eq', 'low'), { coalesce: 'param:eq:low', coalesceMs: 600 });
 });

@@ -11,7 +11,6 @@ const VERSION = 3;
 const REQUEST_TIMEOUT_MS = 5000;
 const isPlaybackStart = action => action === 'play' || action === 'preview';
 const isCancellation = action => ['pause', 'stop', 'panic'].includes(action);
-const absoluteNow = () => performance.timeOrigin + performance.now();
 const validGeneration = value => Number.isSafeInteger(value) && value >= 0;
 const now = () => performance.now();
 const event = (target, type, detail) => target.dispatchEvent(new CustomEvent(type, { detail }));
@@ -208,9 +207,10 @@ export class SessionHost extends EventTarget {
         return;
       }
       if (isPlaybackStart(message.action)) {
-        const remaining = message.deadline - absoluteNow();
-        // Use the shared time-origin representation, not another tab's raw performance.now().
-        // A small upper tolerance allows timer precision differences; expiration remains strict.
+        // The deadline crosses pages, so it is wall-clock time. performance.timeOrigin is fixed per page
+        // load: after a clock step, two pages never agree on it again. A small upper tolerance allows
+        // timer precision differences; expiration remains strict.
+        const remaining = message.deadline - Date.now();
         if (!Number.isFinite(message.deadline) || remaining <= 0 || remaining > REQUEST_TIMEOUT_MS + 10 ||
             now() - receivedAt >= REQUEST_TIMEOUT_MS) throw new Error('Queued playback expired before execution. Retry explicitly.');
         if (message.transportGeneration !== this.transportGeneration) throw new Error('Playback intent superseded. Retry explicitly.');
@@ -362,7 +362,13 @@ export class SessionClient extends EventTarget {
       if (this.mode !== 'connecting' || this.channel !== channel) return;
       clearTimeout(this.connectTimer);
       this.mode = 'connected';
+      let lastTick = now();
       this.timer = setInterval(() => {
+        // Browsers throttle hidden pages. After a late tick the silence may be this page's own, so ping
+        // and give the Bridge a full timeout from now; only punctual ticks can tell that it is gone.
+        const late = now() - lastTick > 3000;
+        lastTick = now();
+        if (late) this.lastSeen = lastTick;
         if (now() - this.lastSeen > this.timeout) this.lose('Bridge heartbeat lost. Playback stays with its owner; edits are paused.');
         else this.send('ping');
       }, 1000);
@@ -428,7 +434,8 @@ export class SessionClient extends EventTarget {
 
   request(action, payload) {
     const requestedAt = now();
-    const deadline = absoluteNow() + REQUEST_TIMEOUT_MS;
+    // Wall-clock time for the host only. This page measures its own wait with the monotonic clock.
+    const deadline = Date.now() + REQUEST_TIMEOUT_MS;
     const urgent = isCancellation(action);
     // Capture the caller's intent before waiting behind earlier requests.
     // The envelope revision is still read when the command is sent.
@@ -444,7 +451,7 @@ export class SessionClient extends EventTarget {
         reject(new Error('Queued edit expired before sending. Retry explicitly.')); return;
       }
       if (isPlaybackStart(action)) {
-        if (now() - requestedAt >= REQUEST_TIMEOUT_MS || absoluteNow() >= deadline) {
+        if (now() - requestedAt >= REQUEST_TIMEOUT_MS) {
           reject(new Error('Queued playback expired before sending. Retry explicitly.')); return;
         }
         if (localGeneration !== this.localTransportGeneration || transportGeneration !== this.transportGeneration) {
@@ -458,7 +465,7 @@ export class SessionClient extends EventTarget {
         // Timer callbacks may run just before the advertised playback deadline.
         // Never report a timeout while the host can still start that playback.
         if (isPlaybackStart(action)) {
-          const remaining = deadline - absoluteNow();
+          const remaining = requestedAt + REQUEST_TIMEOUT_MS - now();
           if (remaining > 0) {
             pending.timer = setTimeout(expire, Math.max(1, Math.ceil(remaining)));
             return;

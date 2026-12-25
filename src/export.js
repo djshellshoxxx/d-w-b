@@ -1,4 +1,4 @@
-import { exportProjectFile, exportFilename } from './core/export-project.js';
+import { exportProjectFile, exportFilename, exportFileType, EXPORT_ACCEPT } from './core/export-project.js';
 
 const $ = id => document.getElementById(id);
 const input = $('export-file'), render = $('export-render'), link = $('export-download');
@@ -7,7 +7,6 @@ let current = null, resultUrl = null;
 
 // Front-panel readouts (styling hooks only). The status line stays the live region; these mirror it for sighted users.
 const rack = $('export-rack');
-const KINDS = [[/\.daewaeb-bridge$/i, 'Bridge bundle'], [/\.daewaeb\.json$/i, 'Composition'], [/\.daewaeb-mix$/i, 'Media mix'], [/\.daewaeb-arrangement$/i, 'Arrangement'], [/\.daewaeb-edit$/i, 'Edited audio'], [/\.wav$/i, 'PCM16 WAV']];
 const OUTPUTS = { original: 'L · R', mono: 'L+R ÷ 2', left: 'L ONLY', right: 'R ONLY' };
 const text = (id, value) => { const el = $(id); if (el) el.textContent = value; };
 const bytes = n => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
@@ -17,7 +16,7 @@ function setState(state) {
 }
 function showFile(file) {
   text('export-lcd-file', file ? file.name : 'No file');
-  text('export-lcd-kind', file ? (KINDS.find(([pattern]) => pattern.test(file.name))?.[1] || 'Unknown') : '—');
+  text('export-lcd-kind', file ? (exportFileType(file.name)?.kind || 'Unknown') : '—');
   text('export-lcd-size', file ? bytes(file.size) : '—');
 }
 function showOutput() {
@@ -91,7 +90,7 @@ render.addEventListener('click', async () => {
   try {
     // Native Web Audio synthesis must run on the window. PCM file parsing,
     // mixing, encoding and channel conversion run in a disposable local worker.
-    const native = /\.daewaeb(?:\.json|-bridge)$/i.test(file.name);
+    const native = ['composition', 'bridge'].includes(exportFileType(file.name)?.id);
     const rendered = native ? await exportProjectFile(file) : null;
     if (job.cancelled) { finish(job); return; }
     if (rendered && mode === 'original') {
@@ -127,5 +126,6 @@ window.addEventListener('pagehide', () => {
   status.textContent = 'Render result cleared. Select Render WAV to try again.';
   setState(input.files?.length ? 'ready' : 'idle');
 });
+input.accept = EXPORT_ACCEPT;
 showOutput();
 refresh();

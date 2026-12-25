@@ -46,7 +46,15 @@ export const DEVICE_CSS = String.raw`
 .dwb-dev-r.warn { color: var(--sc-warn); } .dwb-dev-r.bad { color: var(--sc-bad); }
 .dwb-dev-vfdgrid { position: absolute; inset: 0; display: grid; align-content: center; gap: calc(1 * var(--mm)) calc(3 * var(--mm)); padding: calc(1.5 * var(--mm)) calc(2.4 * var(--mm)); box-sizing: border-box; color: var(--sc-ink); }
 .dwb-dev-vfdgrid .dwb-seg { background: transparent; box-shadow: none; padding: 0; justify-self: start; width: max(calc(var(--digits) * 12 * var(--mm)), calc(var(--digits) * 18px)); }
-.dwb-dev-vfdrow[data-split] { justify-content: space-between; width: 100%; }
+.dwb-dev-vfdrow[data-split] { justify-content: space-between; flex-wrap: nowrap; width: 100%; }
+.dwb-dev-vfdrow .name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; padding-block: .2em; margin-block: -.2em; }
+/* The Bridge display takes whatever width the rack leaves it: the bar/beat counter must never be cut off, so a narrow display drops the secondary fields instead of wrapping past its glass. */
+.dwb-cabinet[data-layout="rack"] .dwb-unit[data-kind="bridge"] .dwb-screen { flex: 1 1 auto; width: auto; min-width: calc(98 * var(--mm)); max-width: calc(var(--w) * var(--mm)); aspect-ratio: auto; height: calc(var(--h) * var(--mm)); }
+.dwb-unit[data-kind="bridge"] .dwb-screen__slot { container-type: inline-size; }
+.dwb-unit[data-kind="bridge"] .dwb-dev-vfdgrid .dwb-seg { margin-bottom: calc(1.6 * var(--mm)); }
+/* These wide screens give up a little width before the column beside them is cut by the panel edge. */
+.dwb-cabinet[data-layout="rack"] .dwb-unit:is([data-kind^="plugin-"], [data-kind="arranger"], [data-kind="audio-editor"]) .dwb-screen { flex: 1 1 auto; width: auto; min-width: calc(var(--w) * .8 * var(--mm)); max-width: calc(var(--w) * var(--mm)); }
+@container (max-width: 205px) { .dwb-dev-vfdgrid [data-wide] { display: none; } }
 .dwb-dev-vfdrow[data-rule] { border-top: 1px solid var(--sc-dim); padding-top: calc(1 * var(--mm)); width: 100%; }
 .dwb-dev-vfdrow[data-big] { font-size: max(11px, calc(4.6 * var(--mm))); }
 .dwb-dev-vfdrow { display: flex; flex-wrap: wrap; gap: calc(.6 * var(--mm)) calc(2 * var(--mm)); align-items: baseline; font: 700 max(9px, calc(3 * var(--mm)))/1.1 var(--mono); letter-spacing: .06em; text-transform: uppercase; text-shadow: 0 0 calc(1.3 * var(--mm)) var(--sc-dim); }
@@ -97,8 +105,9 @@ export const DEVICE_CSS = String.raw`
 .dwb-dev-row { display: flex; align-items: flex-end; justify-content: center; gap: calc(1.6 * var(--mm)); flex-wrap: wrap; }
 .dwb-dev-keygrid { display: grid; grid-template-columns: repeat(var(--cols, 5), auto); gap: calc(1.8 * var(--mm)) calc(1.4 * var(--mm)); align-items: end; justify-items: center; }
 .dwb-dev-rocker-plate { padding: calc(1.2 * var(--mm)); border-radius: calc(1.4 * var(--mm)); background: linear-gradient(180deg, #0b0c0d, #1b1c1e); box-shadow: inset 0 0 0 1px #000, 0 1px 0 rgba(255,255,255,.18), inset 0 calc(.6 * var(--mm)) calc(1 * var(--mm)) rgba(0,0,0,.7); }
-.dwb-dev-outlet { width: calc(6.6 * var(--mm)); min-width: 13px; aspect-ratio: 1; border-radius: 22%; background: radial-gradient(circle at 50% 38%, #262729, #050506 72%); box-shadow: inset 0 0 0 1px #000, 0 1px 0 rgba(255,255,255,.2); display: grid; grid-template-columns: 1fr 1fr; place-items: center; padding: 22% 24%; }
-.dwb-dev-outlet::before, .dwb-dev-outlet::after { content: ""; width: 24%; height: 60%; background: #6b7078; border-radius: 1px; }
+/* Fixed sizes only: percentage padding in this content-sized row overlapped in one engine and widened the whole unit in another. */
+.dwb-dev-outlet { --outlet: max(13px, calc(6.6 * var(--mm))); box-sizing: border-box; width: var(--outlet); height: var(--outlet); border-radius: 22%; background: radial-gradient(circle at 50% 38%, #262729, #050506 72%); box-shadow: inset 0 0 0 1px #000, 0 1px 0 rgba(255,255,255,.2); display: flex; align-items: center; justify-content: center; gap: calc(.22 * var(--outlet)); }
+.dwb-dev-outlet::before, .dwb-dev-outlet::after { content: ""; flex: none; width: calc(.11 * var(--outlet)); height: calc(.44 * var(--outlet)); background: #6b7078; border-radius: 1px; }
 .dwb-dev-outlet[data-on="1"] { box-shadow: inset 0 0 0 1px #000, 0 0 0 calc(.5 * var(--mm)) #3dff7a, 0 0 calc(2.4 * var(--mm)) rgba(61,255,122,.7); }
 .dwb-dev-outlet[data-on="1"]::before, .dwb-dev-outlet[data-on="1"]::after { background: #c9ced6; }
 .dwb-dev-grille { flex: none; width: calc(var(--w, 30) * var(--mm)); height: calc(var(--h, 10) * var(--mm)); border-radius: calc(1 * var(--mm)); background: repeating-linear-gradient(90deg, #040405 0 calc(.9 * var(--mm)), #202225 calc(.9 * var(--mm)) calc(1.8 * var(--mm))); box-shadow: inset 0 0 0 1px #000, 0 1px 0 rgba(255,255,255,.14); }

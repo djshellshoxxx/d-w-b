@@ -1,13 +1,16 @@
 // Shared building blocks for the rack device fronts: action routing, panel lifecycle wiring (params + live
 // telemetry), knob scale numerals, key glyphs, openable screens, disabled keys, scroll rails and the
 // "panel with composite controls" helpers. DOM + kit only, no app logic. MIT licence.
-import { h, knob, fader, button, led, ladder, legend, segment, lcd, screen, jack, paramDef, formatValue } from '../../ui/kit.js';
+import { h, knob, fader, button, led, ladder, legend, segment, lcd, screen, jack, paramDef, formatValue, setControlDisabled } from '../../ui/kit.js';
 import { panel } from '../../ui/panel.js';
+import { setProp, setText } from '../../ui/dom.js';
 import { sanitizeLive, sanitizeMeter } from '../live-contract.js';
 import { ensureDeviceStyles } from './css.js';
 import { EM_DASH } from './scene.js';
 
 export { h, knob, fader, button, led, ladder, legend, segment, lcd, screen, jack, panel, paramDef, formatValue, EM_DASH, ensureDeviceStyles };
+/** Disabled keys (and knobs) share the kit's one mechanism. */
+export { setControlDisabled as setKeyDisabled };
 
 /** Action name every tool-representing screen emits. */
 export const OPEN_ACTION = 'open';
@@ -163,24 +166,6 @@ export function keyGlyph(keyCtl, name) {
 }
 
 /**
- * Enable / disable a kit button. A disabled key ignores pointer and keyboard activation (capture guard)
- * and says so to assistive tech.
- * @param {{control:HTMLButtonElement}} keyCtl
- * @param {boolean} disabled
- * @param {string} [why] tooltip explaining why
- */
-export function setKeyDisabled(keyCtl, disabled, why) {
-  const c = keyCtl.control;
-  if (!c.dataset.guard) {
-    c.dataset.guard = '1';
-    for (const type of ['pointerdown', 'click', 'keydown', 'keyup']) c.addEventListener(type, e => { if (c.dataset.disabled === '1') { e.stopImmediatePropagation(); e.preventDefault(); } }, true);
-  }
-  c.dataset.disabled = disabled ? '1' : '0';
-  c.setAttribute('aria-disabled', disabled ? 'true' : 'false');
-  if (why) c.title = why; else c.removeAttribute('title');
-}
-
-/**
  * Make a screen's glass an "open the live close-up" button: click, Enter and Space emit `open`
  * with `{tool}`. Hardware knobs and keys around the screen keep working.
  * @param {{slot:HTMLElement,el:HTMLElement}} scr kit screen
@@ -230,7 +215,7 @@ export function ledRow(n, o = {}) {
     cells.push(h('span', { class: 'dwb-dev-ledcell' }, l.el, h('i', { 'aria-hidden': 'true', text: o.marks?.[i] ?? String(i + 1) })));
   }
   const el = h('div', { class: 'dwb-dev-ledrow', style: { '--cols': o.columns ?? n } }, ...cells);
-  return { el, leds, set(i, on, title) { const l = leds[i]; if (!l) return; l.set(on); if (title !== undefined) cells[i].title = title; } };
+  return { el, leds, set(i, on, title) { const l = leds[i]; if (!l) return; l.set(on); if (title !== undefined) setProp(cells[i], 'title', title); } };
 }
 
 /**
@@ -241,7 +226,7 @@ export function ledRow(n, o = {}) {
 export function chip(text = '') {
   const label = h('span', { text });
   const el = h('span', { class: 'dwb-dev-chip', 'data-state': 'off', role: 'status' }, h('i', { 'aria-hidden': 'true' }), label);
-  return { el, set(next, state = 'off') { if (label.textContent !== next) label.textContent = next; if (el.dataset.state !== state) el.dataset.state = state; } };
+  return { el, set(next, state = 'off') { setText(label, next); setProp(el.dataset, 'state', state); } };
 }
 
 /**
@@ -308,7 +293,7 @@ export function readout(rows) {
   const nodes = new Map();
   const el = h('div', { class: 'dwb-dev-readout' });
   for (const r of rows) { const n = h('span', { class: `dwb-dev-r ${r.cls ?? ''}`.trim(), 'data-k': r.key, text: r.text ?? '' }); nodes.set(r.key, n); el.append(n); }
-  return { el, set(key, text) { const n = nodes.get(key); if (n && n.textContent !== text) n.textContent = text; }, node: key => nodes.get(key) };
+  return { el, set(key, text) { const n = nodes.get(key); if (n) setText(n, text); }, node: key => nodes.get(key) };
 }
 
 /**

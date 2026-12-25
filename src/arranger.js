@@ -4,14 +4,19 @@ import { renderArrangement, encodeArrangement, readArrangement, clipBounds, trim
 import { encodeWav } from './core/synthesis.js';
 import { resumePreviewContext } from './core/media-preview.js';
 import { ArrangementRecoveryStore } from './core/arranger-recovery.js';
+import { isTransientRecoveryError, onFlushRequest } from './core/recovery-retry.js';
 import { ArrangementHistory } from './core/arrangement-history.js';
 import { timelineViewport, pcmRangePeaks, dragStartFrame } from './core/arrangement-view.js';
 const history=new ArrangementHistory();
 
 const $=id=>document.getElementById(id);
-let mix={name:'Arrangement',masterGain:1,tracks:[]},starts=[],busy=true,dirty=false;
+let mix={name:'Arrangement',masterGain:1,tracks:[]},starts=[],busy=true,restoring=true,dirty=false;
 const recovery=new ArrangementRecoveryStore();
-let recoveryToken=null,knownBaseline=false,saving=false,revision=0;
+let recoveryToken=null,knownBaseline=false,saving=null,revision=0;
+// The revision last written to or opened from a portable file; null when this page knows of none. Undo and redo count as
+// changes too: opening another file drops what redo still holds.
+let fileRevision=null;
+const inFile=()=>fileRevision===revision;
 let context=null,source=null,generation=0;
 let drag=null,currentView=null;
 function feedback(message){$('arr-feedback').textContent=message;}
@@ -30,23 +35,34 @@ function stop(){
   $('arr-state').textContent='Stopped';controls();
 }
 function recoveryStatus(message){$('arr-recovery').textContent=message;}
-async function checkpoint(){
-  if(saving)return;
-  if(!knownBaseline){recoveryStatus('Local recovery unavailable. Download a portable backup; stored work was not overwritten.');return;}
-  saving=true;
+function checkpoint(){
+  if(saving||!dirty)return saving;
+  if(!knownBaseline){recoveryStatus('Local recovery unavailable. Download a portable backup; stored work was not overwritten.');return null;}
+  return saving=saveCheckpoint();
+}
+async function saveCheckpoint(){
   recoveryStatus('Saving local recovery…');
   try{
     // Save one immutable snapshot at a time; coalesce edits made while a transaction is pending.
     while(dirty){
       const captured=revision;
-      recoveryToken=await recovery.save({mix,starts},recoveryToken);
-      if(captured===revision)dirty=false;
+      try{
+        recoveryToken=await recovery.save({mix,starts},recoveryToken);
+        if(captured===revision)dirty=false;
+      }catch(error){
+        knownBaseline=isTransientRecoveryError(error);
+        // After a failure only an edit made meanwhile starts another attempt; a full disk is not retried in a loop.
+        if(knownBaseline&&captured!==revision)continue;
+        recoveryStatus('Recovery not saved: '+error.message+(knownBaseline?' The next edit will try again. Keep a portable backup.':''));
+        return;
+      }
     }
     recoveryStatus('Local recovery saved. Keep a separate portable backup.');
-  }catch(error){
-    knownBaseline=false;
-    recoveryStatus('Recovery not saved: '+error.message);
-  }finally{saving=false;}
+  }finally{saving=null;}
+}
+async function flushRecovery(){
+  if(saving)await saving;
+  if(knownBaseline)await checkpoint();
 }
 function changed(){
   cancelDrag();
@@ -64,7 +80,7 @@ async function restore(){
       recoveryStatus(result.recoveredPrevious?'Recovered previous valid arrangement; latest snapshot was invalid.':'Recovered local arrangement.');
     }else recoveryStatus('No local arrangement saved yet.');
   }catch(error){recoveryStatus('Local recovery unavailable: '+error.message+' Open or save portable backups manually.');}
-  finally{busy=false;render();}
+  finally{busy=restoring=false;render();}
 }
 // Visual only: the bar-ruler labels and the vertical graticule behind every lane follow the visible window.
 // Nothing here touches the arrangement, history or audio; it only reads the viewport that geometry() already computed.
@@ -300,13 +316,15 @@ function render(){
 }
 async function load(input,operation,replace){
   const files=[...input.files];input.value='';if(!files.length||busy)return;
-  if(replace&&dirty&&!confirm('Replace current arrangement? Save a portable backup first.'))return;
+  // Saved local recovery is no reason to skip the question: it holds the current arrangement only. An empty arrangement
+  // still has work to lose while redo holds some; undo survives the opening.
+  if(replace&&(mix.tracks.length||history.canRedo)&&(!inFile()||hasDraft())&&!confirm('Replace current arrangement? Save a portable backup first.'))return;
   cancelDrag();stop();busy=true;controls();
   try{
     const next=await operation(files);
     history.record({mix,starts},next);
     mix=next.mix;starts=next.starts;
-    dirty=true;revision++;void checkpoint();
+    dirty=true;revision++;if(replace)fileRevision=revision;void checkpoint();
     render();feedback(replace?'Portable arrangement opened.':'Audio imported. Save a portable arrangement to keep your work.');
   }catch(error){feedback(error.message+' Current arrangement preserved.');}
   finally{busy=false;controls();}
@@ -331,7 +349,7 @@ function download(blob,name){
   const a=document.createElement('a'),url=URL.createObjectURL(blob);a.href=url;a.download=name;
   document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);
 }
-$('arr-save').onclick=()=>{try{download(new Blob([encodeArrangement(mix,starts)]),'song.daewaeb-arrangement');feedback('Portable backup download requested. Verify it before leaving.');}catch(error){feedback(error.message);}};
+$('arr-save').onclick=()=>{try{download(new Blob([encodeArrangement(mix,starts)]),'song.daewaeb-arrangement');fileRevision=revision;feedback('Portable backup download requested. Verify it before leaving.');}catch(error){feedback(error.message);}};
 $('arr-export').onclick=()=>{try{download(encodeWav(renderArrangement(mix,starts)),'arrangement.wav');feedback('WAV export requested.');}catch(error){feedback(error.message);}};
 $('arr-play').onclick=async()=>{
   stop();const token=generation;
@@ -378,6 +396,23 @@ function hasDraft(){
     return (input&&input.valueAsNumber!==start)||(first&&first.valueAsNumber!==from)||(end&&end.valueAsNumber!==to);
   });
 }
-window.addEventListener('beforeunload',e=>{if(dirty||busy||hasDraft()){e.preventDefault();e.returnValue='';}});
+let flushed=false; // The rack has requested a save and not asked again yet.
+onFlushRequest(window,()=>{
+  if(!knownBaseline||!dirty)return null;
+  flushed=true;return flushRecovery();
+});
+// Leaving loses only what is in neither local recovery nor a portable file. A save under way counts as unsaved, so that
+// the rack waits for it.
+const unfinished=()=>busy&&!restoring||hasDraft();
+const unsaved=()=>dirty&&(saving||!inFile())||unfinished();
+// To close a close-up the rack asks with a scripted event, requests a save on yes and asks again. Its first question also
+// counts an arrangement in a file whose last recovery save failed: without the save, recovery would keep an older one. The
+// second counts only work in no file, also while a slow save still runs. The browser's own question saves nothing.
+function guarded(byRack){
+  if(!byRack)return unsaved();
+  const again=flushed;flushed=false;
+  return dirty&&(again?!inFile():knownBaseline)||(again?unfinished():unsaved());
+}
+window.addEventListener('beforeunload',e=>{if(guarded(!e.isTrusted)){e.preventDefault();e.returnValue='';}});
 window.addEventListener('pagehide',()=>{cancelDrag();stop();});
 void restore();
