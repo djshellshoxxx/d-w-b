@@ -61,6 +61,8 @@ export function parseEmbedMessage(event, { origin, source }) {
   return { type: data.type };
 }
 
+// How long WebKit lets a timer that was made in a click open a window.
+const GESTURE_LIMIT_MS = 1000;
 const FOCUSABLE = 'button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
 
 /**
@@ -78,10 +80,11 @@ export class CloseupManager {
    * @param {string} [o.origin] trusted origin (default location.origin)
    * @param {number} [o.timeoutMs] loading timeout before the failed state (default 15000)
    * @param {number} [o.flushMs] how long closing waits for the page to save pending work (default 2000)
+   * @param {(title:string)=>void} [o.onBlocked] the close-up is closed, but the browser blocked its pop-out window
    * @param {Function} [o.windowOpen] window.open replacement (tests)
    */
   constructor(o = {}) {
-    this.#opts = { root: o.root ?? document.body, background: o.background ?? null, session: o.session, origin: o.origin ?? location.origin, timeoutMs: o.timeoutMs ?? 15000, flushMs: o.flushMs ?? 2000, windowOpen: o.windowOpen ?? ((...a) => window.open(...a)) };
+    this.#opts = { root: o.root ?? document.body, background: o.background ?? null, session: o.session, origin: o.origin ?? location.origin, timeoutMs: o.timeoutMs ?? 15000, flushMs: o.flushMs ?? 2000, onBlocked: o.onBlocked ?? (() => {}), windowOpen: o.windowOpen ?? ((...a) => window.open(...a)) };
     this.#listener = e => this.#onMessage(e);
     this.#keyListener = e => this.#onKey(e);
     window.addEventListener('message', this.#listener);
@@ -155,16 +158,35 @@ export class CloseupManager {
     return true;
   }
 
-  /** Close the overlay and open the tool page standalone in a named window (reused per tool). */
+  /**
+   * Close the overlay and open the tool page standalone in a window. The window reads the saved work, so it opens after
+   * the close: at once (inside the click) when nothing is pending, otherwise when the work is saved or given up.
+   */
   popOut() {
     if (!this.#current || this.#leaving) return;
+    const { title, tool } = this.#current;
     const target = buildPopoutUrl(this.#current.url, { origin: this.#opts.origin, session: this.#opts.session });
-    const name = `dwb-${this.#current.tool}`;
-    const show = () => { this.#opts.windowOpen(target, name, 'noopener'); };
-    // The window reads the saved work, so it opens after the close; at once (inside the click) when nothing is pending.
+    const name = `dwb-${tool}`;
+    const start = performance.now();
     const left = this.close();
-    if (left === true) show();
-    else left.then(closed => { if (closed) show(); });
+    if (left === true) { this.#opts.windowOpen(target, name, 'noopener'); return; }
+    // The end of the save comes from the frame that is gone by then, and WebKit opens no window from there. With its
+    // pop-up blocker on it opens one only from a timer that was made in the click, for up to a second.
+    let closed = false, waiting = true;
+    const timers = [];
+    const show = () => {
+      if (!closed) return;
+      closed = false;
+      timers.forEach(clearTimeout);
+      if (performance.now() - start <= GESTURE_LIMIT_MS) { this.#opts.windowOpen(target, name, 'noopener'); return; }
+      // The click may be too long ago for the browser. Only without noopener does the answer tell.
+      const view = this.#opts.windowOpen(target, name);
+      if (view) view.opener = null;
+      else this.#opts.onBlocked(title);
+    };
+    for (let ms = 50; ms < GESTURE_LIMIT_MS; ms += 50) timers.push(setTimeout(show, ms));
+    timers.push(setTimeout(() => { waiting = false; show(); }, GESTURE_LIMIT_MS));
+    left.then(result => { closed = result; if (!waiting) setTimeout(show); });
   }
 
   /** Remove listeners and any open overlay, without a question: the rack page itself is going away. */

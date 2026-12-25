@@ -461,7 +461,8 @@ export async function bootRack(options = {}) {
       plugins = null;
       post('Plug-in hosting is not available in this build.', 'info', 'plugins-missing');
     }
-    closeup = new CloseupManager({ root: mount, background: shell, session: sessionId });
+    closeup = new CloseupManager({ root: mount, background: shell, session: sessionId,
+      onBlocked: title => post(`The browser blocked the pop-out window of ${title}. Open it from the rack and choose Pop out again.`, 'warning') });
     studio = new StudioDialog({ root: mount, session, getStats: () => (owner() ? session.stats() : null), rack: rackTools });
     view = new RackView(rackEl, {
       getState: () => current ?? shown(),

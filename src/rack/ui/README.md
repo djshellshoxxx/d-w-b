@@ -301,7 +301,8 @@ plus an add form whose second select disables invalid destinations and says why)
 `CloseupManager({root, background, session, origin, timeoutMs})`: `open({tool, url, title})` returns false for
 a rejected url (same origin, http(s) only, `session` charset checked), loads `?embed=1&session=...` in one
 iframe, traps focus, makes `background` inert, Escape closes and focus returns to the opener, `popOut()`
-opens `window.open(url, 'dwb-<tool>', 'noopener')`. Messages `{source:'dwb-embed', type:'ready'|'close'|'title'}`
+opens `window.open(url, 'dwb-<tool>', 'noopener')`, or calls `onBlocked(title)` when the page took more than a second to
+leave and the browser then blocks the window. Messages `{source:'dwb-embed', type:'ready'|'close'|'title'}`
 are accepted only from the live iframe window and our origin (`parseEmbedMessage`).
 
 Closing (button, Escape inside or outside the frame, `popOut()`, a replacing `open()`, `close()`) first asks the page

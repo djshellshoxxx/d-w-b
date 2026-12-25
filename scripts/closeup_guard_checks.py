@@ -39,7 +39,7 @@ def check_closeup_guard(browser, origin):
 
         page.on('dialog', on_dialog)
         check_running_take(context, page, origin, dialogs, answer)
-        check_quick_close(context, page, dialogs, answer)
+        check_quick_close(context, page, origin, dialogs, answer)
         check_restored_pages(context, origin)
     finally:
         context.close()
@@ -135,7 +135,7 @@ def check_running_take(context, page, origin, dialogs, answer):
     print('Close-up with a running take: refused close, Escape, pop out and replacement keep recording; one question to leave: passed', flush=True)
 
 
-def check_quick_close(context, page, dialogs, answer):
+def check_quick_close(context, page, origin, dialogs, answer):
     overlay = page.locator('.dwb-closeup')
     dialogs.clear()
     answer['accept'] = False
@@ -180,7 +180,8 @@ def check_quick_close(context, page, dialogs, answer):
     window.close()
     assert dialogs == [], f'autosaved work needs no question: {dialogs}'
 
-    # Autosave off: nothing is saved behind the user's back, so the user is asked.
+    # Autosave off: nothing is saved behind the user's back, so the user is asked: on a new page, see start_take.
+    open_bridge(page, origin)
     frame = open_closeup(page, 'sequencer', ready)
     project = page.evaluate("""async () => {
       const { createProject } = await import(new URL('../src/core/project.js', document.baseURI).href);

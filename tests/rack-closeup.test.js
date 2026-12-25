@@ -34,7 +34,7 @@ function toolPage({ pending = false, onFlush = null } = {}) {
 }
 function setup(t, options = {}) {
   const saved = Object.fromEntries(['document', 'window', 'location', 'HTMLElement'].map(key => [key, globalThis[key]]));
-  const log = { confirms: [], windows: [] };
+  const log = { confirms: [], windows: [], features: [], blocked: [] };
   let answer = options.answer ?? false;
   const body = new El('body');
   globalThis.HTMLElement = El;
@@ -44,7 +44,8 @@ function setup(t, options = {}) {
   const background = new El('main'), opener = new El('button');
   background.append(opener); body.append(background); opener.focus();
   const manager = new CloseupManager({ background, origin: ORIGIN, flushMs: options.flushMs ?? 2000,
-    windowOpen: (...args) => { log.windows.push({ url: args[0], name: args[1], stillOpen: manager.isOpen }); return null; } });
+    onBlocked: title => { log.blocked.push(title); },
+    windowOpen: (...args) => { log.windows.push({ url: args[0], name: args[1], stillOpen: manager.isOpen }); log.features.push(args[2]); return options.view ?? null; } });
   t.after(() => { manager.destroy(); for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete globalThis[key]; else globalThis[key] = value; } });
   const open = (page, tool = 'recorder') => {
     const result = manager.open({ tool, url: `/${tool}/`, title: tool });
@@ -57,7 +58,7 @@ function setup(t, options = {}) {
     escape: extra => { const event = Object.assign(new Event('keydown', { cancelable: true }), { key: 'Escape', repeat: false, ...extra }); globalThis.document.dispatchEvent(event); return event; },
     relay: () => globalThis.window.dispatchEvent(Object.assign(new Event('message'), { origin: ORIGIN, source: manager.iframe.contentWindow, data: { source: 'dwb-embed', type: 'close', tool: 'recorder' } })) };
 }
-const settle = () => new Promise(resolve => setTimeout(resolve, 5));
+const settle = (ms = 5) => new Promise(resolve => setTimeout(resolve, ms));
 
 test('a close-up with nothing pending closes at once, without a flush or a prompt', t => {
   const h = setup(t), page = toolPage();
@@ -124,11 +125,29 @@ test('Pop out opens its window only after the close-up has saved and gone', asyn
   h.press('Pop out');
   h.press('Pop out');
   assert.deepEqual(h.log.windows, []);
-  await settle(); await settle();
+  while (h.manager.isOpen) await settle();
+  assert.deepEqual(h.log.windows, [], 'not from the end of the save: WebKit opens no window from the work of a frame that is gone');
+  await settle(80);
   assert.deepEqual(h.log.windows, [{ url: '/piano-roll/', name: 'dwb-piano-roll', stillOpen: false }], 'a double click opens one window');
   h.open(toolPage(), 'mixer');
   h.press('Pop out');
   assert.equal(h.log.windows.length, 2, 'with nothing pending the window opens inside the click');
+  assert.deepEqual(h.log.features, ['noopener', 'noopener']);
+  await settle(1000);
+  assert.deepEqual([h.log.windows.length, h.log.blocked], [2, []]);
+});
+
+test('Pop out after a long save or question says when the browser blocks the window', async t => {
+  for (const view of [null, { opener: 'the rack' }]) await t.test(view ? 'opened' : 'blocked', async t => {
+    const h = setup(t, { view }), page = toolPage({ pending: true, onFlush: (self, detail) => detail.waitUntil(settle(1050).then(() => { self.pending = false; })) });
+    h.open(page, 'piano-roll');
+    h.press('Pop out');
+    while (h.manager.isOpen) await settle();
+    await settle(20);
+    assert.deepEqual([h.log.windows.length, h.log.features], [1, [undefined]], 'only an answer without noopener tells');
+    assert.deepEqual(h.log.blocked, view ? [] : ['piano-roll']);
+    if (view) assert.equal(view.opener, null);
+  });
 });
 
 test('a failed or stuck save falls back to the prompt within the time limit', async t => {
