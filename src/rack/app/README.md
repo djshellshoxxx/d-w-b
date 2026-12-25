@@ -74,7 +74,11 @@ The live region announces what was undone or redone and which history it was.
 `RackModel` loads through `RackStore.load()`. A damaged record gives the default rack plus a tray warning
 (`corrupt-fallback`, `recovered-previous`, `legacy-migrated`, `storage-unavailable`); the unreadable data is kept as a
 labelled backup. Saves are debounced; `flush` runs on hidden-visibility, `pagehide` and the unload guard. Import writes a
-`pre-import` backup first. The writer lock (`daewaeb:rack:<session>`) is held by the owner only.
+`pre-import` backup first. The writer lock (`daewaeb:rack:<session>`) follows the session owner: pages that open together
+race for both locks, so the page that wins the election and holds no writer polls for it (`WRITER_RETRY_MS`, up to
+`WRITER_WAIT_MS`), a page that lost lets go after flushing (`RackModel.releaseWriter`), and a newly taken lock is not
+`writable` until `reload()` has re-read what the previous holder saved. `dispatch` refuses every non-transient edit on a page
+that is not the owner. A batch applies its rack part first, so one that is refused leaves the project untouched too.
 
 Plug-in state: a plug-in's own state call is asynchronous, the rack state is written synchronously, so the page makes the
 blobs current first (`app/persist.js`). `persist()` (async) refreshes every plug-in adapter (`adapter.refreshState()`, time
@@ -84,7 +88,8 @@ current), in `__dawRack.flush()`, when the page becomes hidden (after a synchron
 `PERSIST_INTERVAL_MS` (10 s) while the page is visible. A caller arriving while a pass waits on the plug-ins gets one fresh
 follow-up pass. `persistSync()` (no waiting: `runtime.snapshotPluginStates()`) runs on `beforeunload` (after the unsaved-work
 decision, so it never causes a prompt) and `pagehide` (before the runtime is disposed); the cached blob it stores is at most
-one interval old. Stores are `setPlugin` commands with `silent: true`: saved, but not an undo step, no redo clearing and no
+one interval old. A blob over `RACK_LIMITS.maxPluginState`, or one that would push the rack past its 256 KiB limit, is never
+stored; the user gets a `plugin-state-large` tray warning (and the unit a notice) and the plug-in keeps it in memory. Stores are `setPlugin` commands with `silent: true`: saved, but not an undo step, no redo clearing and no
 undo-domain change. `chassis.js` ignores `plugin.state` when it decides whether to rebuild a faceplate, so a store never
 tears down an open editor.
 
@@ -143,7 +148,13 @@ validation are identical) and answers with a `rack-result`.
 Limits and rules (`SYNC_LIMITS`, `refuseCommand`):
 
 - a command is at most 64 KB serialized; `batch` nests at most 3 deep;
-- at most 100 messages per second per sender and at most 32 senders; excess is dropped and counted (`stats`);
+- at most 100 messages per second per sender and at most 32 senders; excess is dropped and counted (`stats`). Messages are
+  charged on arrival, before parsing. Cheap messages cannot hide expensive commands: the time the owner spends applying a
+  sender's commands is booked too (`senderBudgetMs` 250 ms and `totalBudgetMs` 500 ms per second); over budget the sender gets
+  `ok:false` "busy" (`stats.throttled`). A full sender table evicts idle senders, then the oldest one that never said hello;
+- a remote `setParam` coalesces per device and parameter like a local knob move (a stream of moves is one undo step);
+- the protocol has no replay guard: replaying a toggle (`bypass`, `collapse` without `value`) toggles again, and any page of
+  the origin can say hello (there is no page identity);
 - `restore` is never accepted from another page; transient commands (select, setView, flip) are refused remotely;
 - structural commands (`addDevice`, `removeDevice`, `moveDevice`, `insertIntoChain`, `connect`, `disconnect`, `duplicate`,
   `group`, `ungroup`, `autoConnect`, `addCabinet`, `removeCabinet`, `setPlugin`) must carry the revision the client based
