@@ -95,8 +95,12 @@ export async function bootRack(options = {}) {
   const redoButton = h('button', { type: 'button', id: 'rack-redo', text: 'Redo' });
   const studioButton = h('button', { type: 'button', id: 'studio-open', text: 'Studio', 'aria-haspopup': 'dialog' });
   const ownerBadge = h('span', { id: 'owner-badge', class: 'dwb-bar__owner', role: 'status', text: 'Starting' });
+  // Every page of the site links home to Circuit Drift Labs with its local mark (pages-smoke check_hub_link).
+  const hubLink = h('a', { class: 'dwb-bar__hub', href: 'https://djshellshoxxx.github.io/circuitdriftlabs/', rel: 'noreferrer' },
+    h('img', { src: new URL('../cdl-mark.svg', import.meta.url).href, alt: '', width: '28', height: '28' }),
+    h('span', { text: 'Circuit Drift Labs' }));
   const bar = h('header', { class: 'dwb-bar' },
-    h('span', { class: 'dwb-bar__brand', text: 'dæwæb' }), undoButton, redoButton, studioButton, ownerBadge);
+    h('span', { class: 'dwb-bar__brand', text: 'dæwæb' }), undoButton, redoButton, studioButton, ownerBadge, hubLink);
   const trayHost = h('div', { class: 'dwb-tray-host' });
   const rackEl = h('main', { id: 'rack', tabindex: '-1' });
   const shell = h('div', { class: 'dwb-shell' }, bar, trayHost, rackEl);

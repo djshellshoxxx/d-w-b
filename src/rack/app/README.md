@@ -88,6 +88,14 @@ one interval old. Stores are `setPlugin` commands with `silent: true`: saved, bu
 undo-domain change. `chassis.js` ignores `plugin.state` when it decides whether to rebuild a faceplate, so a store never
 tears down an open editor.
 
+A plug-in that reports a changed state (a faceplate encoder, the editor panel, automation: the `'state'` event) is stored by the
+`PluginController` 0.6 s after the last change (`STATE_SETTLE_MS`), and the rack store writes 0.4 s later, so a reload about a
+second after an edit restores it; before this a reload inside the 10 s periodic window could lose the edit (the page-hide store
+is not awaited by the browser). While an editor is open the controller also pulls the plug-in's parameters every 0.4 s, so the
+faceplate encoders follow what the plug-in's own GUI does. A plug-in the user brought (URL or file) is saved as `url:` / `file:`
+plus the hash of the address or bytes, never the address or the bytes: after a reload it is a placeholder that says so (code
+`user-plugin`, saved state kept), and choosing the same URL / file again loads it (and asks the WAM confirm again).
+
 The unload guard (`beforeunload`) fires when the project has unsaved work (`SessionHost.hasUnsavedWork()`) or the rack
 model is dirty and not yet flushed. It stays quiet otherwise. The page is bfcache-friendly: `pagehide` disposes, and a
 persisted `pageshow` reloads.
@@ -169,7 +177,27 @@ painted.
 | `undo()`, `redo()`, `claim()`, `flush()` | as the UI |
 | `openStudio(section?)`, `openTool(deviceId, popOut?)`, `closeCloseup()` | as the UI |
 
+## Adding units
+
+The dock has a **+ Unit** button (`RackView.openAddMenu`, `ADDABLE_KINDS`): WebCLAP host (HX-C), WAM 2 host (HX-W), Patchbay,
+Contour EQ, Press compressor, Drift delay. Choosing one dispatches `addDevice` with `autoConnect:true`; the unit goes into the
+emptiest cabinet and the add is one undo step.
+
 ## QA
+
+`python3 scripts/rack-integration-qa.py [--modes plain,prefix] [--only journey,persist,corrupt,user,cycles,closeups] [--shots DIR]`
+is the real-plug-in end-to-end pass (Chromium, 2700x1800 so every rear jack is on screen). It adds an HX-C and an HX-W from the
+**+ Unit** menu, loads every bundled catalogue entry, patches synth -> host -> mixer with real pointer drags on the REAR panel, plays
+through Audition / Bridge Play and MEASURES with an analyser tapped onto the context destination (the plug-in must pass the
+audio and audibly change it: gain, delay tail, three instruments that sound only while their MIDI cable is patched), changes
+parameters from the faceplate encoder (typed and dragged) and from the editor (parameter panel, Burns GUI, Signalsmith WebView),
+reloads, undoes / redoes plug-in load, replacement and unload, corrupts an asset hash (placeholder with reason, Retry, audio passes),
+supplies a WAM URL (confirm) and WCLAP files (hostile ones refused), runs 20 load / unload cycles per host with a forced-GC node
+count, opens the Piano Roll, Mixer, Effects and Recorder close-ups with a plug-in running, and exports a WAV. Plain
+(`scripts/serve.mjs`) and under `/d-w-b/` (`scripts/serve-prefix.mjs`, which ships the same files as the Pages archive).
+Known and recorded, not hidden: the Export unit renders the project (keys + drums), not rack plug-ins or rack effect units;
+Burns Synth-101 is `offlineRender:false` (silent in an OfflineAudioContext); a looping noise source inside Synth-101 outlives
+its unload (one source + one gain per load, third-party code the host cannot reach).
 
 `python3 scripts/rack-app-qa.py [--only boot,election,...] [--shots DIR] [--axe PATH]` drives the real page in Chromium:
 seven viewports (320x568 to 1920x1080), two-tab ownership election, the real plug-in path (Load key to running plug-in, state stored on flush/export/periodic refresh/close, restored after reload), a patchbay between two devices carrying audio with its lamps following the cables, the compressor's live gain reduction and keyed sidechain, no audio before a gesture, Play/Stop/tempo through the

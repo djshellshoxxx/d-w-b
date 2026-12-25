@@ -72,7 +72,7 @@ absolute, protocol-relative, `..`, backslash, control-character and over-200-cha
 - `createGui` shows the reason and a retry button.
 
 Codes: `bad-descriptor, not-found, unsupported, hash-mismatch, fetch-failed, too-large, bad-module, bad-bundle, untrusted, timeout, aborted, bad-state,
-failed, disposed, needs-isolation, unavailable`. Load deadline `LIMITS.loadTimeoutMs` (20 s, override with `timeoutMs`). `signal.abort()` rejects
+failed, disposed, needs-isolation, unavailable, user-plugin` (`user-plugin`: a saved `url:` / `file:` plugin, which the project cannot re-fetch). Load deadline `LIMITS.loadTimeoutMs` (20 s, override with `timeoutMs`). `signal.abort()` rejects
 with `AbortError` and releases everything created so far (nodes disconnected, workers terminated, blob URLs revoked).
 
 ## PluginInstance
@@ -155,7 +155,10 @@ init inspection 8 s; plugin-supplied strings 4096 bytes.
 - Burns synth101 produces silence on an `OfflineAudioContext` (registry `offlineRender:false`); it renders correctly on a realtime context.
 - Burns bundles are webpack `eval` builds. A future Content-Security-Policy would need `unsafe-eval` for them.
 - Burns bundles print "DelayNode constructor()" to the console (third-party noise).
-- Rack state v1 cannot store a user url/file plugin, and its 128 K base64 state cap is lower than the host's 1 MiB.
+- Rack state v1 cannot store a user url/file plugin (it keeps `url:<name>` / `file:<name>` and a hash, so after a reload the unit is a placeholder with code `user-plugin` until the URL or file is chosen again), and its 128 K base64 state cap is lower than the host's 1 MiB.
+- A WAM's own `destroy()` is plugin code: Burns synth101 never stops its oscillators. `WamInstance.release()` therefore stops and disconnects every Web Audio node the plugin object holds (`releasePluginNodes`); a node the plugin keeps in a closure (synth101's looping noise source and its gain) cannot be reached and stays alive: one source + one gain per load.
+- The rack's Export unit renders the PROJECT (`renderWav`: keys + drums tracks). Rack plug-in hosts and rack effect units are not in that render; the host's own offline path (`OfflineAudioContext`, `suspend(0)` recipe above) is exercised by `scripts/plugin-qa.py` and `scripts/rack-integration-qa.py`.
+- A `.wasm` / `.wclap` FILE chosen with the File key must hold one plugin (the descriptor cannot pick one of several: "The module contains 2 plugins; the descriptor must name one"). Bundled entries name theirs.
 
 ## What the shim should change (requests to the rack owner)
 

@@ -38,6 +38,8 @@ test('loadPlugin never throws into the caller for load failures: each becomes a 
     ['bad descriptor (no id)', { adapter: 'wclap' }, opts(diskFetch()), 'bad-descriptor'],
     ['no context', gainDesc(), { registry: registry(), fetch: diskFetch() }, 'unavailable'],
     ['unknown plugin', { adapter: 'wclap', pluginId: 'nobody.nothing' }, opts(diskFetch()), 'not-found'],
+    ['saved user URL plugin (the project keeps no address)', { adapter: 'wam', pluginId: 'url:Simple Delay', version: '1.0.0' }, opts(diskFetch()), 'user-plugin'],
+    ['saved user file plugin (the project keeps no bytes)', { adapter: 'wclap', pluginId: 'file:my.wasm', version: '1' }, opts(diskFetch()), 'user-plugin'],
     ['format mismatch', { adapter: 'wam', pluginId: 'org.rust-audio.clack.gain' }, opts(diskFetch()), 'bad-descriptor'],
     ['unsupported entry', { adapter: 'wclap', pluginId: 'uk.co.signalsmith-audio.plugins.example-note-plugin' }, opts(diskFetch()), 'unsupported'],
     ['saved with another build', gainDesc({ assetSha256: 'f'.repeat(64) }), opts(diskFetch()), 'hash-mismatch'],
@@ -285,6 +287,24 @@ test('WAM loadState: the parameter values are read again once the processor has 
   assert.equal(inst.getParam('gain'), 0.9, 'the later read picked up the restored value');
   assert.ok(events.includes(0.9), 'and announced it with a params event');
   await inst.dispose();
+});
+
+test('releasePluginNodes stops sources and disconnects every node a plugin object holds, without touching a context or recursing into nodes', async () => {
+  const { releasePluginNodes } = await import('../src/plugins/wam/wam-host.js');
+  const mk = (src = false) => { const n = { stopped: 0, cut: 0, started: false, connect() {}, disconnect() { this.cut++; } }; if (src) { n.start = () => { n.started = true; }; n.stop = () => { n.stopped++; }; } return n; };
+  const osc = mk(true), noise = mk(true), gain = mk(), filters = [mk(), mk()], nested = { lfo: mk(true) }, context = { destroyed: false, disconnect() { this.destroyed = true; } };
+  const inner = mk(); inner.child = mk(); // a node's own fields are not walked
+  const node = { osc, noise, gain, filters, nested, context, inner, label: 'x', gone: null, boom: null };
+  Object.defineProperty(node, 'hostile', { enumerable: true, get() { throw new Error('getter'); } });
+  osc.start(); noise.start(); nested.lfo.start();
+  const n = releasePluginNodes(node);
+  assert.equal(n, 7, 'osc, noise, gain, two filters, the nested lfo and the inner node');
+  for (const s of [osc, noise, nested.lfo]) assert.equal(s.stopped, 1, 'started sources are stopped');
+  for (const x of [osc, noise, gain, ...filters, nested.lfo, inner]) assert.equal(x.cut, 1, 'every node is disconnected once');
+  assert.equal(inner.child.cut, 0, 'no walking into a node');
+  assert.equal(context.destroyed, false, 'a context (not a plain object, not a node) is left alone');
+  assert.equal(releasePluginNodes(null), 0);
+  assert.equal(releasePluginNodes({}), 0);
 });
 
 test('WAM compensation delay is only a hint: seconds up to 1 s are converted, implausible values are ignored with a warning', async () => {

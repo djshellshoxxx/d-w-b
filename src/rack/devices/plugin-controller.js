@@ -20,6 +20,7 @@ import { bytesToBase64 } from '../audio/util.js';
 const MAX_DEVICES = 64;
 const MAX_PARAMS = 16;
 const MAX_STATE_CHARS = 128 * 1024;
+const STATE_SETTLE_MS = 600; // quiet time after a plugin's state changed before it is written into the rack state
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
 const UNSUPPORTED_CODES = new Set(['unsupported', 'needs-isolation', 'unavailable']);
 const FORMAT_LABEL = Object.freeze({ wclap: 'WebCLAP', wam: 'WAM 2' });
@@ -205,6 +206,23 @@ export class PluginController {
       const e = this.#entry(id);
       if (e && e.status.state === 'empty' && !e.watching) this.#watch(e);
     }
+    for (const e of this.#entries.values()) this.#follow(e);
+  }
+
+  /**
+   * Keep the published status in step with the runtime adapter that holds the plugin. A rack change that restores a plugin (undo, redo,
+   * import) builds a NEW adapter in the same paint that rebuilds the front, so whatever the controller looked at first can be the old,
+   * empty one; without this the faceplate stays on "loading" after the new adapter has long been ready.
+   */
+  #follow(e) {
+    const adapter = this.#adapter(e.id);
+    if (adapter === e.followed) return;
+    try { e.offAdapter?.(); } catch { /* ignore */ }
+    e.followed = adapter;
+    e.offAdapter = null;
+    if (typeof adapter?.on !== 'function') return;
+    const offs = ['status', 'instance'].map(type => adapter.on(type, () => { if (e.followed === adapter) this.#refresh(e); }));
+    e.offAdapter = () => { for (const off of offs) { try { off?.(); } catch { /* ignore */ } } };
   }
 
   // ------------------------------------------------------------------ views
@@ -444,7 +462,7 @@ export class PluginController {
       e = {
         id, epoch: 0, queue: Promise.resolve(), view: null, status: emptyStatus(FORMAT_LABEL[this.#adapterOf(id)] ?? ''), signature: '',
         instance: null, ownsInstance: false, offInstance: [], abort: null, prepared: new Map(), editor: 'closed', handle: null, container: null,
-        guiToken: 0, wantOpen: false, watching: false, released: new WeakSet(), poll: null
+        guiToken: 0, wantOpen: false, watching: false, released: new WeakSet(), poll: null, followed: null, offAdapter: null, saveTimer: null
       };
       this.#entries.set(id, e);
     }
@@ -512,7 +530,7 @@ export class PluginController {
     e.ownsInstance = own === true;
     if (typeof instance?.on === 'function') {
       for (const type of ['status', 'params', 'latency', 'state']) {
-        const off = instance.on(type, () => { if (e.instance === instance) this.#refresh(e); });
+        const off = instance.on(type, () => { if (e.instance !== instance) return; this.#refresh(e); if (type === 'state') this.#persistSoon(e); });
         if (typeof off === 'function') e.offInstance.push(off);
       }
     }
@@ -689,10 +707,18 @@ export class PluginController {
       if (stale()) { if (resolved.prepared) await resolved.prepared.dispose?.(); return false; }
       // store the old plugin's state first only when it is the same plugin being re-chosen; a replacement discards it
       const key = descriptorKey(resolved.descriptor);
+      const wasReady = e.status.state === 'ready';
       if (resolved.prepared) e.prepared.set(key, resolved.prepared);
       this.#patch(e, { state: 'loading', reason: '', code: '', name: resolved.info?.name ?? '', vendor: resolved.info?.vendor ?? '', version: resolved.info?.version ?? '', origin: resolved.origin, editor: 'closed', editorNote: '', params: [], retryable: false });
       try {
-        this.#dispatch({ type: 'setPlugin', id: e.id, plugin: resolved.descriptor }, { label: 'Load plugin' });
+        // Choosing the very plugin a failed or placeholder unit already names (a user URL / file the project cannot re-fetch, a plugin that
+        // failed to load) would not change the rack state, so nothing would rebuild the adapter that holds the failure and the plugin loaded
+        // ahead would never be used. Take the old one out first; both commands are one undo step.
+        if (device.plugin && !wasReady && descriptorKey(device.plugin) === key) {
+          this.#dispatch({ type: 'setPlugin', id: e.id, plugin: null }, { label: 'Load plugin', coalesce: `plugin-load:${e.id}` });
+          this.#applyRuntime();
+        }
+        this.#dispatch({ type: 'setPlugin', id: e.id, plugin: resolved.descriptor }, { label: 'Load plugin', coalesce: `plugin-load:${e.id}` });
       } catch (error) {
         e.prepared.delete(key);
         if (resolved.prepared) await resolved.prepared.dispose?.();
@@ -808,6 +834,18 @@ export class PluginController {
 
   #stopPoll(e) { if (e.poll !== null) { clearInterval(e.poll); e.poll = null; } }
 
+  /**
+   * A plugin announced that its state changed (a parameter turned on the faceplate, in the editor, by automation): store the new state
+   * in the rack state once it has been quiet for a moment, so a reload a second later restores it. Waiting for the periodic store or
+   * the page-hide handler loses up to ten seconds of edits, because the rack store's write is asynchronous and does not outlive a page.
+   * The store itself skips a device whose editor is open (the editor closing stores it).
+   */
+  #persistSoon(e) {
+    clearTimeout(e.saveTimer);
+    e.saveTimer = setTimeout(() => { e.saveTimer = null; if (!this.#gone(e)) this.#persist(e); }, STATE_SETTLE_MS);
+    e.saveTimer?.unref?.();
+  }
+
   /** Ask the plugin for its current state first (a plugin editor can change state on its own), then store it. */
   async #persistFresh(e) {
     try { await this.#instanceOf(e)?.refreshState?.(); } catch { /* the last known state is stored instead */ }
@@ -841,6 +879,11 @@ export class PluginController {
     e.epoch++;
     e.wantOpen = false;
     this.#stopPoll(e);
+    clearTimeout(e.saveTimer);
+    e.saveTimer = null;
+    try { e.offAdapter?.(); } catch { /* ignore */ }
+    e.offAdapter = null;
+    e.followed = null;
     this.#abortInflight(e);
     const adapter = this.#adapter(id);
     try { if (e.editor !== 'closed' || e.container) { if (adapter?.destroyGui) adapter.destroyGui(); else this.#instanceOf(e)?.destroyGui?.(); } } catch { /* ignore */ }

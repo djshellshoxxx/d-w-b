@@ -6,8 +6,10 @@
 //
 // Anything outside the prefix is a 404 (that is the point). COI=1 adds the
 // cross-origin-isolation headers; the default matches GitHub Pages (none).
-// A Pages-like "git archive" allowlist is applied: only the files the
-// qualification workflow ships (index.html, src/, routes/, LICENSE) are served.
+// A Pages-like "git archive" allowlist is applied: only what the qualification
+// workflow ships is served (index.html, src/, routes/, LICENSE, .nojekyll, the
+// bridge/ rack page and every tool route: studio, piano-roll, mixer, audio-editor,
+// effects, arranger, export, instruments, recorder).
 // Optional OVERLAY=dir:/abs/dir maps URL paths under a prefix to another
 // directory (used to serve tampered plugin copies). MIT.
 import http from 'node:http';

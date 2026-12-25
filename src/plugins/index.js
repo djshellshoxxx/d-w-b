@@ -79,6 +79,9 @@ export async function loadPlugin(descriptor, options = {}) {
     const registry = options.registry ?? await raceAbort(getRegistry(), guard.signal);
     const origin = descriptor.file ? 'user-file' : descriptor.url ? 'user-url' : 'bundled';
     if (origin === 'bundled') {
+      // A plugin the user brought (URL or file) is saved as `url:<name>` / `file:<name>`; the project keeps neither the address nor the bytes,
+      // so after a reload it cannot be found in the catalogue. Say that, instead of calling it "not part of this build".
+      if (/^(url|file):/.test(String(descriptor.pluginId))) throw new PluginError('user-plugin', `"${String(descriptor.pluginId).slice(0, 80)}" came from your own ${descriptor.pluginId.startsWith('url:') ? 'URL' : 'file'}, which the project does not keep. Load it again with the ${descriptor.pluginId.startsWith('url:') ? 'URL' : 'File'} key to use it; its saved settings are kept.`);
       entry = registry.get(descriptor.pluginId);
       if (!entry) throw new PluginError('not-found', `The plugin "${String(descriptor.pluginId).slice(0, 80)}" is not part of this build's plugin catalogue.`);
       if (entry.adapter !== descriptor.adapter) throw new PluginError('bad-descriptor', `The plugin "${entry.id}" is a ${entry.adapter} plugin, not ${descriptor.adapter}.`);

@@ -42,8 +42,81 @@ Without an audio device Firefox keeps its `AudioContext` suspended and the playb
 
 Open items found by the migrated checks, reported rather than relaxed:
 
-- With a mix attached, the Bridge's Loop key is not announced as disabled and its Attach lamp and MIX field stay dark. `src/rack/app.js` passes `attachedMix: Boolean(c.hasAttachedMix)`, but `src/rack/app/live.js` only accepts a string, so the Bridge front never sees the mix. Passing `c.hasAttachedMix ? 'Mix attached' : undefined` fixes it (verified on a copy); `check_bridge_portable_bundle` fails until then.
+- With a mix attached, the Bridge's Loop key was not announced as disabled and its Attach lamp and MIX field stayed dark: `src/rack/app.js` passed `attachedMix: Boolean(c.hasAttachedMix)`, but `src/rack/app/live.js` only accepts a string. Fixed in `25e6989` (a string reaches the Bridge front); `check_bridge_portable_bundle` passes on Chromium and WebKit again.
 - The rack pages (`/`, `/studio/`, `/bridge/`) have no Circuit Drift Labs home link. Every other page has one, and `pages-smoke.py` still requires it on every route.
+
+## Continuous integration (`.github/workflows/qualification.yml`)
+
+What a push or pull request runs, all jobs side by side on their own runners. Every job is listed because a job that is not listed is not a gate.
+
+| Job | What it runs | Runners |
+| --- | --- | --- |
+| `node` | `npm test` | 1 |
+| `browser` | `scripts/browser-smoke.py <browser> --shard K/N` | Chromium 1, Firefox 2 slices, WebKit 3 slices |
+| `rack-qa` | The Chromium suites of the rack, below | 5 legs |
+| `pages-package` | Stages the Pages package and runs `scripts/pages-smoke.py` against it | 1 |
+| `pages-deploy` | Publication, only for a manual run on `main` with `publish_pages` enabled; needs all four jobs above | 1 |
+
+The `rack-qa` legs and what each runs (a failing exit status, an unknown suite name, or any `SKIP` row in a suite's output fails the leg; every suite of a leg still runs):
+
+| Leg | Suites |
+| --- | --- |
+| ui | `scripts/rack-ui-qa.py` (layout, flip, move, patch, knobs, menus, close-ups, axe-core, frame times) |
+| devices | `scripts/rack-devices-qa.py` (the eight C1 device fronts) |
+| devices c2 and audio | `scripts/rack-devices-c2-qa.py` (the nine WS-C2 fronts), `scripts/rack-audio-qa.py` (offline renders and the live engine) |
+| app and sync | `scripts/rack-app-qa.py` (the rack page), `scripts/rack-sync-qa.py` (sync client and the Effects close-up) |
+| plugins | `scripts/plugin-qa.py --mode all` (every bundled plugin served plain at `/`, under `/d-w-b/` through `scripts/serve-prefix.mjs`, and cross-origin isolated) |
+
+`scripts/rack-integration-qa.py` (the real-plugin journeys inside the live rack) is not in the matrix yet: it took 317 s on the measuring machine and was still failing (the WebCLAP catalogue load and the plugin-editor checks) while it was being written. When it passes, add it as a sixth leg with `suites: 'integration'` and a `case` line in the `rack-qa` step (`scripts/rack-integration-qa.py --shots "$shots/integration"`); the step already rejects an unknown suite name instead of ignoring it. The accessibility scans need axe-core, so the job installs the exact version the suites were written against (`axe-core@4.14.1`, `--ignore-scripts`) and sets `AXE_CORE`; without it each suite would report SKIP and fail the leg.
+
+Run a suite on a workstation the way a leg does (install axe-core once, outside the checkout, then point the suites at it):
+
+```sh
+npm install --prefix "$TMPDIR/axe" --no-save --no-audit --no-fund --ignore-scripts axe-core@4.14.1
+export AXE_CORE="$TMPDIR/axe/node_modules/axe-core/axe.min.js"
+python scripts/rack-ui-qa.py --shots "$TMPDIR/shots"      # also rack-devices-qa, rack-devices-c2-qa, rack-app-qa, rack-sync-qa
+python scripts/rack-audio-qa.py
+python scripts/plugin-qa.py --mode all
+python scripts/browser-smoke.py webkit --shard 2/3          # one slice; run 1/3, 2/3 and 3/3 for the whole suite
+```
+
+How the checks are kept whole when they are split:
+
+- `browser-smoke.py --shard K/N` runs the K-th of N independent slices (default `1/1`, everything). Slice 1 also runs the journey that shares one page and the storage-denial check. The split is deterministic, uses the rough durations in `CHECK_SECONDS` only to balance the slices, and the script asserts before it starts that the N slices together run every check exactly once and that no `check_*` function is defined without being scheduled. Wrong weights cost time, never a check.
+- Every K of 1..N must be a matrix entry for its browser. Dropping an entry from the workflow drops that slice's checks; the script cannot see that, so review a matrix change as a coverage change.
+- `scripts/pages-smoke.py` also requires `LICENSE` and `THIRD-PARTY-NOTICES.md` in the package, so a package that forgot the notices fails.
+
+Skipped runs and cancellations: a change that touches only `docs/` (other than the Wiki pages, the screenshots and `PAGES_DEPLOYMENT.md` / `ROADMAP.md`, which `tests/documentation.test.js` reads) does not start the workflow, and a manual run always does. A newer push cancels the older run of the same pull request or of `main`; a manual run, including every publication, is never cancelled. If branch protection ever requires this workflow as a status check, a skipped docs-only pull request would wait for it forever, so make the job names the required checks only after dropping the path filter.
+
+Playwright's `--with-deps` runs `apt-get update`, which fails when any configured source fails. The runner image carries the Microsoft apt sources, which the browsers do not need and which answered 403 once. Each install step removes any apt source that mentions `packages.microsoft.com`, sets `Acquire::Retries "3"` and retries the install up to three times. It uses no third-party action; only `actions/*` are used.
+
+### Measured durations (and what is estimated)
+
+Measured on 2026-12-24 from the hosted runs of this repository (`gh api repos/djshellshoxxx/d-w-b/actions/runs/<id>/jobs`, Ubuntu 24.04 runners, the commits of that day, so not the current rack code). Job time is started to completed; the time a job waited for a runner is not included and varied from minutes to well over an hour that day, which the workflow cannot change.
+
+| Step | Time |
+| --- | --- |
+| `npm test` | 30 to 39 s |
+| `playwright install --with-deps` | 17 to 39 s, once 109 s while it downloaded packages from the Ubuntu mirror |
+| `browser-smoke.py chromium` | 124 to 144 s |
+| `browser-smoke.py firefox` | 285 to 327 s |
+| `browser-smoke.py webkit`, the one all-green run | 848 s (the job took 897 s against its 900 s limit) |
+| `pages-smoke.py` on the old package | 9 s plus 31 s browser install |
+
+The critical path was therefore the WebKit job (about 15 min) followed by the package job (about 1.5 min).
+
+Measured locally on four cores shared with other work (load average 2 to 8), Chromium from `/opt/pw-browsers` (the pinned build is missing), Firefox 144 and WebKit 26.0, current tree, whole script start to finish:
+
+| Run | Time |
+| --- | --- |
+| `browser-smoke.py chromium` | 125 s |
+| `browser-smoke.py firefox` | 186 s unsharded; 115 s and 131 s as two slices run at once |
+| `browser-smoke.py webkit` | 255 s as the sum of three slices run one after the other (105, 75, 75 s); 145 to 198 s as three slices run at once on this one shared box, at a load average above 12 |
+| `rack-ui-qa.py` / `rack-devices-qa.py` / `rack-devices-c2-qa.py` | 82 / 102 / 91 s |
+| `rack-app-qa.py` / `rack-sync-qa.py` / `rack-audio-qa.py` | 64 / 43 / 17 s |
+| `plugin-qa.py` plain, prefix, coi | 20, 21, 21 s as three runs; 65 s as `--mode all` (1002 checks, none skipped) |
+
+Estimate, not measured on CI: each runner spends about 45 to 70 s on checkout, Node, Python, Playwright and the browser install before its suites start. Splitting the browser matrix should put the slowest job at roughly 3 to 4 minutes (WebKit slice about 100 s plus setup, against about 15 min before), the slowest rack QA leg at about 3 minutes (about 110 s of suites plus setup), and the package job beside them. That is about 4 minutes, with the rack QA suites added and the Pages package no longer waiting for the other jobs. The next hosted run replaces these estimates; record it here.
 
 ## December 2 browser DAW
 

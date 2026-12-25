@@ -210,7 +210,9 @@ export class FakeRuntime {
     const rt = this;
     const a = {
       plugin, status: { state: 'loading', error: '' }, instance: null, handle: null, disposed: false,
-      settled: null,
+      settled: null, listeners: new Map(),
+      on(type, fn) { const set = a.listeners.get(type) ?? new Set(); set.add(fn); a.listeners.set(type, set); return () => set.delete(fn); },
+      emit(type, detail) { for (const fn of [...(a.listeners.get(type) ?? [])]) fn(detail); },
       whenSettled() { return a.settled; },
       saveState() { return a.instance?.saveState ? bytesToBase64(a.instance.saveState()) : null; },
       async createGui(container, size) { a.handle = await a.instance.createGui(container, size); return a.handle; },
@@ -224,8 +226,11 @@ export class FakeRuntime {
         if (a.disposed) { inst?.dispose?.(); return; }
         a.instance = inst;
         a.status = { state: 'ready', error: '' };
+        a.emit('status', a.status);
+        a.emit('instance', inst);
       } catch (error) {
         a.status = { state: 'failed', error: String(error?.message ?? error) };
+        a.emit('status', a.status);
       }
     })();
     return a;

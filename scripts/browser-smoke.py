@@ -3210,8 +3210,8 @@ def check_storage_denial(browser, origin):
 # profile. Slice 1 also runs the journey (one shared page) and the storage-denial check, so those run exactly once.
 # The split is a pure function of CHECKS and CHECK_SECONDS (longest check first onto the least loaded slice), and
 # run() asserts that the N slices together cover every check exactly once. Unsharded (the default) it is the old run.
-# CHECK_SECONDS are rough Chromium timings used only to balance the slices; a check missing from the table gets the
-# default weight, so a new check is always scheduled. Wrong weights make a slice slower, never skip a check.
+# CHECK_SECONDS are rough timings used only to balance the slices; a check missing from the table gets the default
+# weight, so a new check is always scheduled. Wrong weights make a slice slower, never skip a check.
 CHECKS = {
     'check_bridge_portable_bundle': check_bridge_portable_bundle,
     'check_bridge_recovery_rescue': check_bridge_recovery_rescue,
@@ -3239,9 +3239,18 @@ CHECKS = {
     'check_arranger': check_arranger,
     'check_arranger_preview_interruption': check_arranger_preview_interruption,
 }
-JOURNEY_SECONDS = 60  # run_rack_journey plus check_storage_denial, always in slice 1
+JOURNEY_SECONDS = 19  # run_rack_journey plus check_storage_denial, always in slice 1
 DEFAULT_CHECK_SECONDS = 12
-CHECK_SECONDS = {}
+CHECK_SECONDS = {  # rough seconds, the mean of a local Chromium run and a local WebKit run (four cores)
+    'check_bridge_portable_bundle': 28, 'check_bridge_recovery_rescue': 4, 'check_standalone_export': 1,
+    'check_standalone_instruments': 2, 'check_standalone_effects': 2, 'check_workstation_files': 4,
+    'check_live_media_engine': 2, 'check_attachment': 5, 'check_piano_export': 2, 'check_tool_startup_gate': 1,
+    'check_piano_live_history': 4, 'check_standalone_recovery_conflict': 5, 'check_standalone_navigation_guard': 5,
+    'check_media_mixer': 5, 'check_media_preview_timeout': 8, 'check_media_recovery': 5,
+    'check_media_keyboard_layout': 1, 'check_audio_editor': 6, 'check_editor_accessibility': 2,
+    'check_editor_recovery': 7, 'check_editor_effects': 5, 'check_recorder': 32,
+    'check_recorder_preview_interruption': 1, 'check_arranger': 30, 'check_arranger_preview_interruption': 2,
+}
 
 
 def plan_shard(index, total):
@@ -3268,6 +3277,10 @@ def run(browser_name, shard=(1, 1)):
     index, total = shard
     covered = [name for k in range(1, total + 1) for name in plan_shard(k, total)]
     assert sorted(covered) == sorted(CHECKS), f'{total} shards must cover every check exactly once'
+    # A check function that is defined but not scheduled would never run: refuse it instead of skipping it silently.
+    unscheduled = {name for name, value in globals().items() if name.startswith('check_') and callable(value)} \
+        - set(CHECKS) - {'check_rack_home', 'check_storage_denial'}  # these two run in slice 1 itself
+    assert not unscheduled, f'checks defined but not scheduled in CHECKS: {sorted(unscheduled)}'
     names = plan_shard(index, total)
     child, lines = serve()
     try:

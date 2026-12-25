@@ -41,6 +41,35 @@ export async function loadWamSdk(registry, { fetch: fetchImpl, signal, importer 
 }
 export function clearWamCaches() { sdkCache.clear(); }
 
+/**
+ * A WAM's own destroy() is plugin code, and not all of it stops the Web Audio nodes it started: the bundled Burns Synth-101 never stops its
+ * oscillators, noise source and constant source, so after "unload" they kept running (and kept their whole graph alive) for the life of the
+ * page, one more copy per load. Stop and disconnect every node the plugin object holds (own fields, arrays and plain objects, a few levels
+ * deep; duck-typed so it needs no AudioNode global). Never throws.
+ * @param {object} root the plugin's audio node (left alone itself: the caller destroys and disconnects it)
+ * @returns {number} how many nodes were released
+ */
+export function releasePluginNodes(root) {
+  const seen = new Set([root]);
+  let released = 0;
+  const isNode = v => v !== null && typeof v === 'object' && typeof v.connect === 'function' && typeof v.disconnect === 'function';
+  const visit = (value, depth) => {
+    if (value === null || typeof value !== 'object' || seen.has(value) || seen.size > 400) return;
+    seen.add(value);
+    if (isNode(value)) {
+      if (typeof value.start === 'function' && typeof value.stop === 'function') { try { value.stop(); } catch { /* never started, or already stopped */ } }
+      try { value.disconnect(); released++; } catch { /* not connected */ }
+      return; // do not walk into a node's own properties
+    }
+    if (depth >= 3) return;
+    const plain = Array.isArray(value) || Object.getPrototypeOf(value) === Object.prototype;
+    if (!plain) return; // a context, a view, a class instance the plugin owns: not ours to take apart
+    for (const key of Object.keys(value)) { let child; try { child = value[key]; } catch { continue; } visit(child, depth + 1); }
+  };
+  try { for (const key of Object.keys(root)) { let child; try { child = root[key]; } catch { continue; } visit(child, 1); } } catch { /* a hostile getter */ }
+  return released;
+}
+
 /** initializeWamHost(context) exactly once per context (concurrent callers share the result; a failure is retried next time). */
 export function ensureWamHost(context, sdk) {
   let promise = hostCache.get(context);
@@ -326,6 +355,7 @@ export class WamInstance extends BaseInstance {
     const node = this.#node;
     try { node.destroy?.(); } catch { /* ignore */ }
     try { node.disconnect(); } catch { /* not connected */ }
+    releasePluginNodes(node);
     this.inputs = Object.freeze({}); this.outputs = Object.freeze({});
     this.#node = null; this.node = null; this.#wam = null; this.#context = null; this.#future.length = 0;
   }

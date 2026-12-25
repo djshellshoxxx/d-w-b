@@ -565,3 +565,73 @@ test('the faceplate follows what the plugin does on its own: the state event and
   assert.equal(inst.log.filter(l => l === 'refreshParams').length, polled, 'no polling once the editor is closed');
   rig.controller.dispose();
 });
+
+test('undo brings a plugin back: the front attaches before the runtime has built the adapter, and the status still ends on ready', async () => {
+  const rig = rig0({ loaderOptions: { delay: 5 } });
+  const view = fakeView();
+  rig.controller.attach('wclap', view);
+  assert.equal(await rig.controller.load('wclap', { pluginId: 'fake-clap-reverb' }), true);
+  assert.equal(await rig.controller.unload('wclap'), true);
+  assert.equal(rig.controller.getStatus('wclap').state, 'empty');
+  assert.equal(rig.runtime.getAdapter('wclap'), null, 'the adapter went with the plugin');
+  // what the page does for an undo: rebuild the front (attach), then apply the state to the runtime, then tell the controller
+  assert.ok(rig.history.undo(), 'there is an undo step to take');
+  rig.controller.attach('wclap', view);
+  rig.runtime.apply(rig.state());
+  rig.controller.sync(rig.state());
+  await tick(80);
+  assert.equal(rig.controller.getStatus('wclap').state, 'ready', 'the faceplate must not stay on "loading" once the new adapter is ready');
+  assert.equal(rig.controller.getStatus('wclap').params.length, 1);
+  assert.equal(view.status.state, 'ready');
+  // and a replaced adapter (undo of a replacement) is followed the same way: status changes of the OLD adapter are ignored
+  const old = rig.runtime.getAdapter('wclap');
+  assert.equal(await rig.controller.load('wclap', { pluginId: 'fake-clap-synth' }), true);
+  assert.notEqual(rig.runtime.getAdapter('wclap'), old);
+  rig.controller.dispose();
+});
+
+test('a plugin whose state changed is stored in the rack state after a quiet moment (not only on the periodic store), and never while its editor is open', async () => {
+  const rig = rig0();
+  const view = fakeView();
+  rig.controller.attach('wclap', view);
+  assert.equal(await rig.controller.load('wclap', { pluginId: 'fake-clap-reverb' }), true);
+  const inst = rig.loader.instances[0];
+  const before = stateWrites(rig).length;
+  inst.stateBytes = new Uint8Array([9, 9, 9, 9]);
+  inst.emit('state', 4);
+  inst.emit('state', 4);
+  inst.emit('state', 4);
+  assert.equal(stateWrites(rig).length, before, 'not written at once: a knob drag fires many state events');
+  await tick(900);
+  assert.equal(stateWrites(rig).length, before + 1, 'one write after the quiet time, however many events came');
+  assert.equal(plugin(rig).state, 'CQkJCQ==');
+  // an open editor is left alone: its face must not be rebuilt under it
+  assert.equal(await rig.controller.openEditor('wclap'), true);
+  inst.stateBytes = new Uint8Array([7, 7]);
+  inst.emit('state', 2);
+  await tick(900);
+  assert.equal(plugin(rig).state, 'CQkJCQ==', 'unchanged while the editor is open');
+  rig.controller.dispose();
+});
+
+test('choosing again the plugin a failed unit already names loads it (an unchanged rack state must not leave the failure in place)', async () => {
+  const url = 'https://plugins.example/p.wasm';
+  const stored = { adapter: 'wclap', pluginId: 'url:Fake', version: '1.0.0', assetSha256: await sha256Of(new TextEncoder().encode(url)) };
+  // a saved project names a user plugin; the project keeps no address, so loading the stored descriptor fails
+  const rig = rig0({ loaderOptions: { fail: ['url:Fake'], failWith: 'the project keeps no address', make: () => new FakeInstance({ id: 'Fake' }) } });
+  const view = fakeView();
+  rig.controller.attach('wclap', view);
+  rig.history.apply({ type: 'setPlugin', id: 'wclap', plugin: stored });
+  rig.runtime.apply(rig.state());
+  rig.controller.sync(rig.state());
+  await tick(40);
+  assert.equal(rig.controller.getStatus('wclap').state, 'failed', 'the stored user plugin is a placeholder');
+  // the user enters the same URL again: the descriptor that results is identical to the stored one
+  assert.equal(await rig.controller.load('wclap', { url }), true, 'the plugin loaded ahead is used');
+  const st = rig.controller.getStatus('wclap');
+  assert.equal(st.state, 'ready');
+  assert.equal(st.origin, 'user-url');
+  assert.equal(rig.runtime.getAdapter('wclap').status.state, 'ready');
+  assert.deepEqual(plugin(rig), stored, 'the rack names the same plugin as before');
+  rig.controller.dispose();
+});
