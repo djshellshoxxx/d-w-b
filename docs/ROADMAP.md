@@ -2,6 +2,15 @@
 
 ## Interface and ergonomics round — 2026-12-26 Pacific
 
+The second local increment adds the single-clip inspector, Zoom to selection,
+imported-Mixer exact gain/pan/master and attached-stem exact controls. The
+combined local source `6815fd2` passed 1,441 Node tests and five new native
+Firefox scopes; original WAV bytes and existing history/authority contracts are
+retained. Independent audits caught retired-index and restored-focus tail
+defects and added failure-first regressions. This is local qualification,
+not integration or whole-feature/device completion. Exact receipts, failed
+hosted results and current merge gates remain in INTEGRATION_QUALIFICATION.md.
+
 Owner-authorized parallel work starts from correction #82 `b5755950f48a5ff13dcb39147b96ad7b5c405598`
 on successor #79, not the held predecessor PRs. The coordinator owns integration,
 this ledger and qualification records. Disjoint implementation claims: browser

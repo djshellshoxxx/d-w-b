@@ -2,6 +2,70 @@
 
 ## Interface tracker round — December 26, 2026 (Pacific)
 
+### Second combined interface increment — local qualification
+
+Local commit `6815fd2ee44590eeb8a7c3d0949d1480e68920da`, tree
+`96b8aa14fa945fdbb0867590096e357c9b3c6f4c`: full Node suite passed
+1,441/1,441 with zero failures/skips. Coordinator-native Firefox execution of
+all five new scopes passed sequentially against this combined tree:
+
+- `check_arranger_inspector`: one selected clip, original control nodes, keyboard
+  and clear-selection focus, 100 selection switches, stale retired-node and
+  held-event refusal, trim/split/history and byte-identical portable roundtrip
+  at 1280/320px. Before repair, old index-based controls edited a different clip;
+  a held gesture could also rebase after selection changed. Both failure-first
+  regressions now pass. Selection remains UI-only, single-clip and frame-based.
+- `check_arranger_zoom`: 80 native Zoom-to-selection actions, preserved focus,
+  selection, audio bytes and history, far offsets, one-frame clips and clear/
+  removal fallback to unchanged Fit arrangement. Three core cases include
+  10,000 bounded viewport calculations. Musical bar/beat display is separate.
+- `check_imported_mixer_exact`: whole-percent track/master gain and pan, resets,
+  Undo/Redo, rejection/cancellation, retired numeric/range/mute/remove events,
+  persistent-master focus tails, original WAV byte identity, portable reopen,
+  IndexedDB recovery and four viewport widths. Actual baseline callbacks could
+  address a different remaining track after removal; new identity/version/DOM
+  guards reject them. One thousand modeled control transitions are included.
+- `check_media_exact`: actual shared-view controls with bounded authority/
+  dispatch seams, typed values/reset, pending focus, rejection and successful-
+  acknowledgement focus tails, explicit fresh-key/paste retry and four widths.
+  This fixture is not Bridge or audio acceptance.
+- `check_media_exact_bridge`: real Bridge and connected Mixer commands for gain,
+  signed pan and submix, three Undo/Redo steps, portable roundtrip and every
+  original WAV byte preserved. This is not local live playback or physical audio.
+
+Independent reciprocal review found and repaired the numeric automatic-focus
+rearming cases before qualification. Peer revision, authority, epoch, pending,
+retired controls and ownership checks remain; no project/media schema or source
+audio-buffer copying was introduced. Actual render/gesture and source-byte tests
+remain distinct from synthetic stress and unavailable physical equipment.
+
+### Updated live-silence oracle and retained WebKit finding
+
+Run 51967725546 on `197e9bf` passed Node and Chromium 55/55. Firefox passed
+54/55: the click was actually off, playback and its AudioContext were running,
+but the analyser retained a peak of `1.7681436903063175e-16`. WebKit passed
+54/55, failing recording progress after a refused close-up; Pages was skipped.
+
+The proposed live-float oracle uses a finite peak <=1e-12 (-240 dBFS), explicit
+metronome-off state, the original >0.02 click-positive condition, playing state
+and an advancing running AudioContext. Existing offline/PCM assertions and
+runtime DSP are unchanged. Independent native Firefox Float32 fixtures passed
+13/13 controls, rejecting values just over the floor, 1e-11, 1e-10, a PCM16 LSB,
+click amplitude and nonfinite input. This establishes numerical silence, not
+literal zero bits or physical-output silence; the residue's exact DSP cause is
+not claimed. The close-up progress assertion and deadline remain unchanged;
+case/recording/input-context diagnostics were added to expose any recurrence.
+Both results must be confirmed by current-head hosted qualification.
+
+The numerical oracle now has a reproducible `check_live_silence_oracle` helper
+using the same TAP peak scanner and exported predicate as the live check.
+Coordinator and independent Firefox execution passed all 13 Float32 controls;
+the helper is included in every hosted browser. This raises the matrix to
+61 distinct check scopes while retaining all 55 original scopes. Independent
+combined-source review and 37 focused guard tests passed without a blocking
+finding; the prepared single-clip/zoom/imported/attached source remains locally
+qualified, not merged or physically accepted.
+
 ### Hosted candidate 96c6655 — failed qualification retained
 
 Run 51966451101: Node passed. Chromium passed 54/55; the faceplate check

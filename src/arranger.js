@@ -6,7 +6,8 @@ import { resumePreviewContext } from './core/media-preview.js';
 import { ArrangementRecoveryStore } from './core/arranger-recovery.js';
 import { isTransientRecoveryError, onFlushRequest } from './core/recovery-retry.js';
 import { ArrangementHistory } from './core/arrangement-history.js';
-import { timelineViewport, pcmRangePeaks, dragStartFrame } from './core/arrangement-view.js';
+import { timelineViewport, selectedClipViewport, pcmRangePeaks, dragStartFrame } from './core/arrangement-view.js';
+import { createClipSelection } from './arranger-selection.js';
 const history=new ArrangementHistory();
 
 const $=id=>document.getElementById(id);
@@ -19,6 +20,9 @@ let fileRevision=null;
 const inFile=()=>fileRevision===revision;
 let context=null,source=null,generation=0;
 let drag=null,currentView=null;
+const selection=createClipSelection(()=>({tracks:mix.tracks,revision,busy}));
+const clipViews=new Map();
+let renderEpoch=0;
 function feedback(message){$('arr-feedback').textContent=message;}
 function controls(){
   $('arr-controls').disabled=busy;
@@ -26,6 +30,73 @@ function controls(){
   $('arr-stop').disabled=!context;
   $('arr-undo').disabled=busy||!history.canUndo;
   $('arr-redo').disabled=busy||!history.canRedo;
+  $('arr-clear-selection').disabled=busy||selection.id===null;
+  $('arr-zoom-selection').disabled=busy||selection.id===null;
+  $('arr-view-selection').disabled=busy||selection.id===null;
+}
+function restoreClipDrafts(){
+  for(const view of clipViews.values())for(const restore of view.restores)restore();
+}
+function syncInspector(){
+  selection.reconcile();
+  const host=$('arr-inspector-controls');
+  for(const [id,view] of clipViews){
+    const selected=id===selection.id;
+    view.row.dataset.selected=String(selected);view.button.setAttribute('aria-pressed',String(selected));
+    const destination=selected?host:view.row;
+    for(const group of view.groups)if(group.parentElement!==destination)destination.append(group);
+  }
+  const index=mix.tracks.findIndex(track=>track.id===selection.id),track=mix.tracks[index];
+  $('arr-inspector-title').textContent=track?'Selected clip: '+track.name:'Clip inspector';
+  if(track){
+    const [from,to]=clipBounds(track),rate=track.audio.sampleRate;
+    $('arr-inspector-summary').textContent='Start '+starts[index]+' frames · length '+(to-from)+' frames ('+((to-from)/rate).toFixed(3)+' s). Source: '+track.audio.channels.length+' channel(s), '+rate+' Hz, '+track.audio.channels[0].length+' frames. Editing one clip only.';
+  }else $('arr-inspector-summary').textContent='No clip selected. Select a clip to inspect its source and edit its existing controls here. Single-clip selection; '+mix.tracks.length+' clip(s) in this arrangement.';
+  controls();
+}
+function selectClip(id){
+  if(busy||id===selection.id)return;
+  cancelDrag();restoreClipDrafts();
+  if(!selection.select(id))return;
+  syncInspector();
+  if($('arr-view').value==='selection')geometry();
+  feedback('Clip selection changed. Unapplied clip values restored; saved audio and history are unchanged.');
+}
+$('arr-clear-selection').onclick=()=>{
+  const previous=selection.id;selectClip(null);
+  (clipViews.get(previous)?.button??$('arr-import')).focus();
+};
+// A field's unfinished gesture belongs to its original clip, project revision
+// and selection. Retired DOM nodes can never edit a new clip at an old index.
+function clipIntent(control,id,created){
+  let origin=null,canceled=false;
+  const begin=()=>{origin=selection.capture(id);canceled=false;};
+  control.addEventListener('focus',()=>{if(!origin&&!canceled)begin();});
+  control.addEventListener('pointerdown',event=>{if(event.button===0&&event.isPrimary!==false)begin();});
+  for(const type of ['paste','cut'])control.addEventListener(type,begin);
+  control.addEventListener('keydown',event=>{
+    if(!event.repeat&&!event.isComposing&&!event.ctrlKey&&!event.metaKey&&!event.altKey&&
+      (/^[0-9.+-]$/.test(event.key)||['Backspace','Delete','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Home','End','PageUp','PageDown'].includes(event.key)||
+        control.tagName==='BUTTON'&&[' ','Enter'].includes(event.key)))begin();
+  });
+  control.addEventListener('input',()=>{
+    if(canceled||origin&&selection.resolve(origin)<0){canceled=true;restoreClipDrafts();return;}
+    origin??=selection.capture(id);
+  });
+  const take=()=>{
+    const intent=origin??selection.capture(id);
+    const index=!canceled&&created===renderEpoch?selection.resolve(intent):-1;
+    origin=intent;
+    if(index<0){canceled=true;restoreClipDrafts();feedback('Clip or selection changed. Stale edit refused; retry in the current clip.');}
+    return index;
+  };
+  // Refresh our own revision after a synchronous commit, while retaining the
+  // gesture's selection epoch. A trailing event cannot adopt a different one.
+  take.complete=()=>{
+    const current=selection.capture(id);
+    if(!canceled&&created===renderEpoch&&origin?.epoch===current.epoch)origin=current;
+  };
+  return take;
 }
 function stop(){
   generation++;
@@ -69,6 +140,7 @@ function changed(){
   dirty=true;revision++;stop();
   feedback('Arrangement updated. Keep a portable backup.');
   void checkpoint();
+  restoreClipDrafts();syncInspector();
 }
 async function restore(){
   controls();
@@ -109,9 +181,12 @@ function geometry(){
   const rate=mix.tracks[0]?.audio.sampleRate;
   const end=mix.tracks.reduce((n,t,i)=>{const [from,to]=clipBounds(t);return Math.max(n,starts[i]+to-from);},0);
   $('arr-info').textContent=rate?mix.tracks.length+' clip(s) · '+rate+' Hz · '+end+' frames · '+(end/rate).toFixed(3)+' s':'Import audio to begin.';
-  const mode=$('arr-view').value,pan=$('arr-view-start');
-  const view=currentView=timelineViewport(rate||8000,end,mode,Number(pan.value));
-  pan.max=String(view.maxOffsetSeconds);pan.disabled=mode==='fit'||view.maxOffsetSeconds===0;
+  let mode=$('arr-view').value;
+  const pan=$('arr-view-start'),selected=mix.tracks.findIndex(track=>track.id===selection.id);
+  if(mode==='selection'&&selected<0){mode='fit';$('arr-view').value='fit';}
+  const range=mode==='selection'?clipBounds(mix.tracks[selected]):null;
+  const view=currentView=range?selectedClipViewport(rate,starts[selected],starts[selected]+range[1]-range[0]):timelineViewport(rate||8000,end,mode,Number(pan.value));
+  pan.max=String(view.maxOffsetSeconds);pan.disabled=mode==='fit'||mode==='selection'||view.maxOffsetSeconds===0;
   pan.value=String(view.start/(rate||8000));
   $('arr-view-status').textContent='Visible timeline: '+(view.start/(rate||8000)).toFixed(3)+'–'+(view.end/(rate||8000)).toFixed(3)+' s';
   paintTimeline(view,rate||8000);
@@ -135,6 +210,10 @@ function waveform(track){
 }
 $('arr-view').addEventListener('change',geometry);
 $('arr-view-start').addEventListener('input',geometry);
+$('arr-zoom-selection').onclick=()=>{
+  if(busy||selection.id===null)return;
+  $('arr-view').value='selection';geometry();
+};
 // A pointer gesture previews geometry only. One successful release is one edit.
 function cancelDrag(){
   const d=drag;if(!d)return;
@@ -150,6 +229,7 @@ function setClipStart(i,value){
 function bindClipDrag(clip,track,input,i){
   clip.addEventListener('pointerdown',e=>{
     if(busy||drag||!e.isPrimary||e.button!==0||!currentView||track.clientWidth<=0)return;
+    if($('arr-clip-'+i)!==clip)return;
     // Preserve typed drafts: the numeric field remains the accessible alternative.
     if(input.valueAsNumber!==starts[i])return;
     try{clip.setPointerCapture(e.pointerId);}catch{return;}
@@ -185,13 +265,14 @@ window.addEventListener('resize',cancelDrag);
 window.addEventListener('keydown',e=>{
   if(e.key==='Escape'&&drag){e.preventDefault();cancelDrag();}
 });
-function clipMixControls(index, track) {
+function clipMixControls(index, track,created,restores) {
   const group = document.createElement('div');
   group.className = 'editor-row arr-mix';
   group.setAttribute('role', 'group');
   group.setAttribute('aria-label', 'Mix ' + track.name);
 
-  function edit(field, value) {
+  function edit(index,field, value) {
+    if(index<0)return;
     const current = mix.tracks[index];
     if (busy || current[field] === value) return;
     const tracks = [...mix.tracks];
@@ -223,7 +304,12 @@ function clipMixControls(index, track) {
     }
     showValue();
     slider.addEventListener('input', showValue);
-    slider.addEventListener('change', () => edit(field, slider.valueAsNumber / 100));
+    const take=clipIntent(slider,track.id,created);
+    restores.push(()=>{
+      const current=mix.tracks.find(t=>t.id===track.id);if(!current)return;
+      slider.value=String(Math.round(current[field]*100));showValue();
+    });
+    slider.addEventListener('change', () => {const value=slider.valueAsNumber/100;edit(take(),field,value);take.complete();});
     label.append(caption, slider);
     group.append(label);
   }
@@ -234,9 +320,12 @@ function clipMixControls(index, track) {
     button.id = 'arr-' + field + '-' + index;
     button.setAttribute('aria-label', name + ' ' + track.name);
     button.setAttribute('aria-pressed', String(track[field]));
+    const take=clipIntent(button,track.id,created);
+    restores.push(()=>{const current=mix.tracks.find(t=>t.id===track.id);if(current)button.setAttribute('aria-pressed',String(current[field]));});
     button.addEventListener('click', () => {
-      edit(field, !mix.tracks[index][field]);
-      button.setAttribute('aria-pressed', String(mix.tracks[index][field]));
+      const target=take();if(target<0)return;
+      edit(target,field, !mix.tracks[target][field]);
+      take.complete();
     });
     group.append(button);
   }
@@ -245,10 +334,19 @@ function clipMixControls(index, track) {
 
 function render(){
   cancelDrag();
+  renderEpoch++;const created=renderEpoch;
+  clipViews.clear();$('arr-inspector-controls').replaceChildren();selection.reconcile();
   $('arr-lanes').replaceChildren();
   for(const [i,t] of mix.tracks.entries()){
     const row=document.createElement('section');row.className='arr-lane';
-    const title=document.createElement('h3');title.textContent=t.name;
+    const title=document.createElement('h3');
+    const select=document.createElement('button');select.type='button';select.textContent=t.name;
+    select.id='arr-select-'+i;select.setAttribute('aria-label','Inspect '+t.name);select.setAttribute('aria-controls','arr-inspector');
+    select.onclick=()=>{
+      if(created!==renderEpoch||busy)return;
+      selectClip(t.id);$('arr-inspector-title').focus();
+    };
+    title.append(select);
     const track=document.createElement('div');track.className='arr-track';track.setAttribute('aria-hidden','true');
     const clip=document.createElement('div');clip.className='arr-clip';clip.id='arr-clip-'+i;clip.dataset.name=t.name;clip.append(waveform(t));track.append(clip);
     const group=document.createElement('div');group.className='editor-row arr-edit';
@@ -258,12 +356,15 @@ function render(){
     input.max=String(t.audio.sampleRate*MEDIA_LIMITS.maxSeconds-(to-from));input.value=String(starts[i]);input.id='arr-start-'+i;
     input.setAttribute('aria-label','Start frame for '+t.name);
     input.setAttribute('aria-describedby','arr-position-help');
+    const takeStart=clipIntent(input,t.id,created);
     input.addEventListener('change',()=>{
       const value=input.valueAsNumber;
+      const target=takeStart();if(target<0)return;
       if(!Number.isSafeInteger(value)||value<0||value>Number(input.max)){
         input.value=String(starts[i]);feedback('Invalid start frame; previous position preserved.');return;
       }
-      setClipStart(i,value);
+      setClipStart(target,value);
+      takeStart.complete();
     });
     label.append(input);
     bindClipDrag(clip,track,input,i);
@@ -276,12 +377,34 @@ function render(){
       field.append(control);return {field,control};
     };
     const first=rangeField('from',from),end=rangeField('to',to);
+    const restores=[()=>{
+      const index=mix.tracks.findIndex(track=>track.id===t.id);if(index<0)return;
+      const range=clipBounds(mix.tracks[index]);input.value=String(starts[index]);first.control.value=String(range[0]);end.control.value=String(range[1]);
+    }];
+    // Capture range input intent too: clicking Apply must not adopt a stale draft.
+    let rangeOrigin=null,rangeCanceled=false;
+    const beginRange=()=>{rangeOrigin=selection.capture(t.id);rangeCanceled=false;};
+    for(const control of [first.control,end.control]){
+      control.addEventListener('focus',()=>{if(!rangeOrigin&&!rangeCanceled)beginRange();});
+      control.addEventListener('pointerdown',event=>{if(event.button===0&&event.isPrimary!==false)beginRange();});
+      for(const type of ['paste','cut'])control.addEventListener(type,beginRange);
+      control.addEventListener('keydown',event=>{
+        if(!event.repeat&&!event.isComposing&&!event.ctrlKey&&!event.metaKey&&!event.altKey&&
+          (/^[0-9.+-]$/.test(event.key)||['Backspace','Delete','ArrowUp','ArrowDown','Home','End'].includes(event.key)))beginRange();
+      });
+      control.addEventListener('input',()=>{
+        if(rangeCanceled||rangeOrigin&&selection.resolve(rangeOrigin)<0){rangeCanceled=true;restoreClipDrafts();}
+        else rangeOrigin??=selection.capture(t.id);
+      });
+    }
     const apply=document.createElement('button');apply.type='button';apply.textContent='Apply trim';
     apply.id='arr-trim-apply-'+i;apply.setAttribute('aria-label','Apply trim to '+t.name);
     apply.onclick=()=>{
       if(busy)return;
+      const target=!rangeCanceled&&created===renderEpoch?selection.resolve(rangeOrigin??selection.capture(t.id)):-1;
+      if(target<0){rangeCanceled=true;restoreClipDrafts();feedback('Clip or selection changed. Stale trim refused; retry in the current clip.');return;}
       try{
-        const next=trimArrangementClip(mix,starts,i,first.control.valueAsNumber,end.control.valueAsNumber);
+        const next=trimArrangementClip(mix,starts,target,first.control.valueAsNumber,end.control.valueAsNumber);
         if(next===mix){feedback('Clip source range unchanged.');return;}
         history.record({mix,starts},{mix:next,starts});mix=next;changed();render();
         $('arr-trim-apply-'+i).focus();
@@ -296,23 +419,34 @@ function render(){
     split.id='arr-split-'+i;split.setAttribute('aria-label','Split '+t.name);
     split.disabled=to-from<2||mix.tracks.length>=MEDIA_LIMITS.maxTracks;
     splitAt.disabled=split.disabled;splitField.append(splitAt);
+    restores.push(()=>{
+      const current=mix.tracks.find(track=>track.id===t.id);if(!current)return;
+      const [a,b]=clipBounds(current);splitAt.value=String(Math.floor((a+b)/2));
+    });
+    const takeSplit=clipIntent(splitAt,t.id,created);
     split.onclick=()=>{
       if(busy)return;
+      const target=takeSplit();if(target<0)return;
       try{
-        const next=splitArrangementClip(mix,starts,i,splitAt.valueAsNumber);
+        const next=splitArrangementClip(mix,starts,target,splitAt.valueAsNumber);
         history.record({mix,starts},next);({mix,starts}=next);changed();render();
         $('arr-start-'+(i+1)).focus();
         feedback('Clip split. Both clips retain the original audio.');
       }catch(error){feedback(error.message+' Previous clip preserved.');}
     };
     const remove=document.createElement('button');remove.type='button';remove.textContent='Remove clip';remove.setAttribute('aria-label','Remove '+t.name);
+    remove.id='arr-remove-'+i;
+    const takeRemove=clipIntent(remove,t.id,created);
     remove.onclick=()=>{
-      const next={mix:{...mix,tracks:mix.tracks.filter((_,j)=>j!==i)},starts:starts.filter((_,j)=>j!==i)};
+      const target=takeRemove();if(target<0)return;
+      const next={mix:{...mix,tracks:mix.tracks.filter((_,j)=>j!==target)},starts:starts.filter((_,j)=>j!==target)};
       history.record({mix,starts},next);({mix,starts}=next);changed();render();$('arr-import').focus();
     };
-    group.append(label,first.field,end.field,apply,splitField,split,remove);row.append(title,track,clipMixControls(i,t),group);$('arr-lanes').append(row);
+    const mixGroup=clipMixControls(i,t,created,restores);
+    group.append(label,first.field,end.field,apply,splitField,split,remove);row.append(title,track,mixGroup,group);$('arr-lanes').append(row);
+    clipViews.set(t.id,{row,button:select,groups:[mixGroup,group],restores});
   }
-  geometry();controls();
+  geometry();syncInspector();
 }
 async function load(input,operation,replace){
   const files=[...input.files];input.value='';if(!files.length||busy)return;
@@ -323,6 +457,7 @@ async function load(input,operation,replace){
   try{
     const next=await operation(files);
     history.record({mix,starts},next);
+    if(replace)selection.select(null);
     mix=next.mix;starts=next.starts;
     dirty=true;revision++;if(replace)fileRevision=revision;void checkpoint();
     render();feedback(replace?'Portable arrangement opened.':'Audio imported. Save a portable arrangement to keep your work.');

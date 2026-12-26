@@ -49,6 +49,11 @@ from editor_interruption_checks import check_editor_interruption
 from mixer_exact_checks import check_exact_mixer
 from tool_history_checks import check_tool_history
 from sticky_transport_checks import check_sticky_transport
+from arranger_inspector_checks import check_arranger_inspector
+from arranger_zoom_checks import check_arranger_zoom
+from imported_mixer_exact_checks import check_imported_mixer_exact
+from media_exact_checks import check_media_exact, check_media_exact_bridge
+from live_silence_checks import check_live_silence_oracle
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -3303,6 +3308,12 @@ CHECKS = SLOW_CHECKS + (
     check_rack_controls,
     check_tool_history,
     check_sticky_transport,
+    check_arranger_inspector,
+    check_arranger_zoom,
+    check_imported_mixer_exact,
+    check_media_exact,
+    check_media_exact_bridge,
+    check_live_silence_oracle,
     check_rack_mix,
     check_closeup_guard,
     check_rack_ownership,

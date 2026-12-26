@@ -10,6 +10,19 @@ export function timelineViewport(rate,endFrame,mode,offsetSeconds=0){
   return {start,end:start+span,span,maxOffsetSeconds:mode==='fit'?0:maxStart/rate};
 }
 
+// A read-only frame viewport for one selected clip (or a point). Keep useful
+// margins without leaving the existing 60-second arrangement bounds.
+export function selectedClipViewport(rate,from,to){
+  if(!Number.isSafeInteger(rate)||rate<8000||rate>48000||
+    !Number.isSafeInteger(from)||!Number.isSafeInteger(to)||from<0||to<from||to>rate*60)
+    throw new RangeError('Invalid selected clip viewport.');
+  const limit=rate*60,length=to-from;
+  const padding=Math.max(1,Math.ceil(rate/40),Math.ceil(length/10));
+  const span=Math.min(limit,Math.max(Math.ceil(rate/10),length+2*padding));
+  const start=Math.max(0,Math.min(limit-span,Math.floor((from+to-span)/2)));
+  return {start,end:start+span,span,maxOffsetSeconds:(limit-span)/rate};
+}
+
 export function pcmRangePeaks(channels,from,to,columns=512){
   const length=channels?.[0]?.length;
   if(!Array.isArray(channels)||(channels.length!==1&&channels.length!==2)||

@@ -16,6 +16,7 @@ FAKE_INPUT = """() => {
   // On the prototype: WebKit may collect the navigator.mediaDevices object, and what was set on it is gone with it.
   Object.defineProperty(MediaDevices.prototype, 'getUserMedia', { configurable: true, value: async () => {
     const context = new AudioContext(), tone = context.createOscillator(), out = context.createMediaStreamDestination();
+    window.__closeupInputContext = context;
     tone.connect(out); tone.start(); await context.resume();
     return out.stream;
   } });
@@ -111,10 +112,21 @@ def check_running_take(context, page, origin, dialogs, answer):
         assert page.evaluate("document.querySelector('.dwb-closeup iframe').contentWindow.closeupGuardMark") == 1, f'{name} replaced the page'
         expect(frame.locator('#rec-state')).to_have_text('Recording')
         before = frames()
-        page.wait_for_function("""before => {
-          const doc = document.querySelector('.dwb-closeup iframe').contentDocument;
-          return parseInt(doc.querySelector('#rec-progress').textContent, 10) > before;
-        }""", arg=before, timeout=SLOW)
+        try:
+            page.wait_for_function("""before => {
+              const doc = document.querySelector('.dwb-closeup iframe').contentDocument;
+              return parseInt(doc.querySelector('#rec-progress').textContent, 10) > before;
+            }""", arg=before, timeout=SLOW)
+        except Exception:
+            print('Refused close-up recording diagnostics:', name, 'previous frames:', before,
+                  frame.locator('body').evaluate('''body => ({
+                    state: body.querySelector('#rec-state')?.textContent,
+                    progress: body.querySelector('#rec-progress')?.textContent,
+                    visibility: document.visibilityState,
+                    inputState: window.__closeupInputContext?.state,
+                    inputTime: window.__closeupInputContext?.currentTime,
+                  })'''), flush=True)
+            raise
         assert len(context.pages) == 1, 'a refused Pop out must not open a window'
         assert page.evaluate("window.__dawRack.tray.every(entry => entry.code !== 'closeup-failed')"), 'staying is not an error'
         assert [kind for kind, _ in dialogs] == ['confirm'], f'{name} asked again: {dialogs}'

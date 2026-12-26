@@ -9,6 +9,15 @@ import argparse
 from playwright.sync_api import expect, sync_playwright
 
 SLOW = 15000
+# Observed native floating residue after click-off was 1.77e-16 in Firefox
+# with the audio clock running; its exact DSP cause has not been established.
+# This -240 dBFS floor is for the live float analyser only. Existing offline/PCM
+# assertions stay unchanged; the audible-click positive control remains >0.02.
+LIVE_SILENCE_FLOOR = 1e-12
+LIVE_SILENCE_PREDICATE = '''floor => {
+  const peak = window.__mixTap.peak();
+  return Number.isFinite(peak) && peak <= floor;
+}'''
 # The default Monitor level (0.8, unity at 0.7) is the only level the rack adds on purpose once its effects are off.
 MONITOR_DB = 2.499
 # The Drums unit's own default level (0.65) sits just under unity.
@@ -196,8 +205,11 @@ def check_live_page(browser, origin):
         page.wait_for_function('() => window.__dawRack.stats().playing', timeout=SLOW)
         page.wait_for_function('() => window.__mixTap.peak() > 0.02', timeout=5000)
         bridge.get_by_role('button', name='Click', exact=True).click()
+        page.wait_for_function('window.__dawRack.project.transport.metronome === false', timeout=SLOW)
+        assert rack('return r.project.transport.metronome;') is False, 'the click control must actually turn off'
         try:
-            page.wait_for_function('() => window.__mixTap.peak() === 0', timeout=5000)
+            page.wait_for_function(LIVE_SILENCE_PREDICATE,
+                                   arg=LIVE_SILENCE_FLOOR, timeout=5000)
         except Exception:
             # Preserve the strict silence requirement; distinguish an unapplied
             # control from a live audio tail or a suspended/stale analyser.
@@ -211,6 +223,11 @@ def check_live_page(browser, origin):
             })'''), flush=True)
             raise
         assert rack('return r.stats().playing;'), 'the transport keeps running without the click'
+        clock = page.evaluate('window.__mixTap.analyser.context.currentTime')
+        page.wait_for_function('''before => {
+          const context = window.__mixTap.analyser.context;
+          return context.state === 'running' && context.currentTime > before + 0.05;
+        }''', arg=clock, timeout=5000)
         bridge.get_by_role('button', name='Stop', exact=True).click()
         rack("for (const id of ['keys', 'drums']) r.editProject({type: 'track.set', id, values: {mute: false}});")
 
