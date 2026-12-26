@@ -28,6 +28,11 @@ class LocalRecorder extends AudioWorkletProcessor {
     this.chunk??=input.map(()=>new Float32Array(2048));
     const n=Math.min(this.remaining,input[0].length);
     for(let i=0;i<n;i++){
+      // Validate the entire frame before copying any channel. Flush only the
+      // preceding finite prefix so one bad sample cannot poison a PCM chunk.
+      for(let c=0;c<input.length;c++){
+        if(!Number.isFinite(input[c][i])){this.end('invalid-sample');return false;}
+      }
       for(let c=0;c<input.length;c++)this.chunk[c][this.used]=input[c][i];
       this.used++; this.remaining--;
       if(this.used===2048)this.flush();

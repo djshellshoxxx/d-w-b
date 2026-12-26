@@ -1,0 +1,290 @@
+{
+  "date": "2026-12-19",
+  "main": "74bacf7958c1e147c1004768d86409b7893dad4f",
+  "branches": [
+    {
+      "name": "feature/dw031-media-loop",
+      "commit": {
+        "sha": "b3401d9272d3efc2b4beeb1e0f9a15bd152bf121",
+        "url": "https://api.github.com/repos/djshellshoxxx/d-w-b/commits/b3401d9272d3efc2b4beeb1e0f9a15bd152bf121"
+      },
+      "protected": false
+    },
+    {
+      "name": "feature/dw031-stem-controls",
+      "commit": {
+        "sha": "5db3a7f4f59018432e7dfdec9a3d2b96e87d59ce",
+        "url": "https://api.github.com/repos/djshellshoxxx/d-w-b/commits/5db3a7f4f59018432e7dfdec9a3d2b96e87d59ce"
+      },
+      "protected": false
+    },
+    {
+      "name": "fix/dw026-preset-slider-race",
+      "commit": {
+        "sha": "9bf90227119d484d2cca63462cdb93f3352aad4e",
+        "url": "https://api.github.com/repos/djshellshoxxx/d-w-b/commits/9bf90227119d484d2cca63462cdb93f3352aad4e"
+      },
+      "protected": false
+    },
+    {
+      "name": "fix/recorder-failed-finalization-draft",
+      "commit": {
+        "sha": "44dd699d476443a4cdcd75c08f263ac8ed88b8a6",
+        "url": "https://api.github.com/repos/djshellshoxxx/d-w-b/commits/44dd699d476443a4cdcd75c08f263ac8ed88b8a6"
+      },
+      "protected": false
+    },
+    {
+      "name": "main",
+      "commit": {
+        "sha": "74bacf7958c1e147c1004768d86409b7893dad4f",
+        "url": "https://api.github.com/repos/djshellshoxxx/d-w-b/commits/74bacf7958c1e147c1004768d86409b7893dad4f"
+      },
+      "protected": false
+    },
+    {
+      "name": "nodata/elegant-cannon-2gglxz",
+      "commit": {
+        "sha": "0a263b71eef44c2ed61a99be18ac2cbaaa2ff974",
+        "url": "https://api.github.com/repos/djshellshoxxx/d-w-b/commits/0a263b71eef44c2ed61a99be18ac2cbaaa2ff974"
+      },
+      "protected": false
+    },
+    {
+      "name": "test/dw012-dw024-hardware-acceptance",
+      "commit": {
+        "sha": "24f82544394ba8b83c01dd73596a8741a321d8ce",
+        "url": "https://api.github.com/repos/djshellshoxxx/d-w-b/commits/24f82544394ba8b83c01dd73596a8741a321d8ce"
+      },
+      "protected": false
+    },
+    {
+      "name": "test/dw024-worklet-stress",
+      "commit": {
+        "sha": "2ef93ba0745f4690ca2daf77e154e7ab5917482f",
+        "url": "https://api.github.com/repos/djshellshoxxx/d-w-b/commits/2ef93ba0745f4690ca2daf77e154e7ab5917482f"
+      },
+      "protected": false
+    }
+  ],
+  "prs": [
+    {
+      "number": 78,
+      "title": "Rack v2: full-screen hardware rack, rear-panel patching, WebCLAP/WAM 2 hosts",
+      "head": "0a263b71eef44c2ed61a99be18ac2cbaaa2ff974",
+      "branch": "nodata/elegant-cannon-2gglxz",
+      "base": "74bacf7958c1e147c1004768d86409b7893dad4f",
+      "draft": true,
+      "assignees": [],
+      "requestedReviewers": []
+    },
+    {
+      "number": 62,
+      "title": "Phase 1 cumulative integration — media, transport and project recovery",
+      "head": "24f82544394ba8b83c01dd73596a8741a321d8ce",
+      "branch": "test/dw012-dw024-hardware-acceptance",
+      "base": "74bacf7958c1e147c1004768d86409b7893dad4f",
+      "draft": true,
+      "assignees": [],
+      "requestedReviewers": []
+    },
+    {
+      "number": 61,
+      "title": "Add guarded attached-stem controls in Bridge and connected Mixer",
+      "head": "5db3a7f4f59018432e7dfdec9a3d2b96e87d59ce",
+      "branch": "feature/dw031-stem-controls",
+      "base": "74bacf7958c1e147c1004768d86409b7893dad4f",
+      "draft": true,
+      "assignees": [],
+      "requestedReviewers": []
+    },
+    {
+      "number": 60,
+      "title": "Complete Bridge media loops with atomic history and recovery",
+      "head": "b3401d9272d3efc2b4beeb1e0f9a15bd152bf121",
+      "branch": "feature/dw031-media-loop",
+      "base": "9e5a2863add2a88dde374a887c46422c5e2459f2",
+      "draft": false,
+      "assignees": [],
+      "requestedReviewers": []
+    }
+  ],
+  "reviews": {
+    "60": {
+      "submissions": [],
+      "threads": [],
+      "checks": [
+        {
+          "name": "Publish qualified main to Pages",
+          "conclusion": "skipped",
+          "url": "https://github.com/djshellshoxxx/d-w-b/actions/runs/47496404484/job/145601689976"
+        },
+        {
+          "name": "Pages package and project-path smoke",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/d-w-b/actions/runs/47496404484/job/145601516762"
+        },
+        {
+          "name": "Graphify Formal Verification",
+          "conclusion": "neutral",
+          "url": "https://github.com/djshellshoxxx/d-w-b/runs/145601501236"
+        },
+        {
+          "name": "browser (chromium)",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/d-w-b/actions/runs/47496404484/job/145600397846"
+        },
+        {
+          "name": "browser (webkit)",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/d-w-b/actions/runs/47496404484/job/145600397816"
+        },
+        {
+          "name": "browser (firefox)",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/d-w-b/actions/runs/47496404484/job/145600397787"
+        },
+        {
+          "name": "node",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/d-w-b/actions/runs/47496404484/job/145600397674"
+        }
+      ]
+    },
+    "61": {
+      "submissions": [],
+      "threads": [],
+      "checks": [
+        {
+          "name": "Publish qualified main to Pages",
+          "conclusion": "skipped",
+          "url": "https://github.com/djshellshoxxx/d-w-b/actions/runs/47516396825/job/145664597738"
+        },
+        {
+          "name": "Pages package and project-path smoke",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/d-w-b/actions/runs/47516396825/job/145664306986"
+        },
+        {
+          "name": "browser (webkit)",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/d-w-b/actions/runs/47516396825/job/145662796374"
+        },
+        {
+          "name": "browser (chromium)",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/d-w-b/actions/runs/47516396825/job/145662796321"
+        },
+        {
+          "name": "browser (firefox)",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/d-w-b/actions/runs/47516396825/job/145662796314"
+        },
+        {
+          "name": "node",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/d-w-b/actions/runs/47516396825/job/145662796023"
+        }
+      ]
+    },
+    "62": {
+      "submissions": [],
+      "threads": [],
+      "checks": [
+        {
+          "name": "Publish qualified main to Pages",
+          "conclusion": "skipped",
+          "url": "https://github.com/djshellshoxxx/d-w-b/actions/runs/48340342740/job/148448188024"
+        },
+        {
+          "name": "Pages package and project-path smoke",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/d-w-b/actions/runs/48340342740/job/148446808379"
+        },
+        {
+          "name": "browser (firefox)",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/d-w-b/actions/runs/48340342740/job/148432718223"
+        },
+        {
+          "name": "browser (webkit)",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/d-w-b/actions/runs/48340342740/job/148432718021"
+        },
+        {
+          "name": "browser (chromium)",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/d-w-b/actions/runs/48340342740/job/148432717990"
+        },
+        {
+          "name": "node",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/d-w-b/actions/runs/48340342740/job/148432717345"
+        }
+      ]
+    },
+    "78": {
+      "submissions": [],
+      "threads": [],
+      "checks": [
+        {
+          "name": "Publish qualified main to Pages",
+          "conclusion": "skipped",
+          "url": "https://github.com/djshellshoxxx/d-w-b/actions/runs/49805226360/job/153449518664"
+        },
+        {
+          "name": "Pages package and project-path smoke",
+          "conclusion": "skipped",
+          "url": "https://github.com/djshellshoxxx/d-w-b/actions/runs/49805226360/job/153449517611"
+        },
+        {
+          "name": "browser (firefox)",
+          "conclusion": "failure",
+          "url": "https://github.com/djshellshoxxx/d-w-b/actions/runs/49805226360/job/153447472315"
+        },
+        {
+          "name": "browser (chromium)",
+          "conclusion": "failure",
+          "url": "https://github.com/djshellshoxxx/d-w-b/actions/runs/49805226360/job/153447472010"
+        },
+        {
+          "name": "browser (webkit)",
+          "conclusion": "failure",
+          "url": "https://github.com/djshellshoxxx/d-w-b/actions/runs/49805226360/job/153447471921"
+        },
+        {
+          "name": "node",
+          "conclusion": "success",
+          "url": "https://github.com/djshellshoxxx/d-w-b/actions/runs/49805226360/job/153447471480"
+        }
+      ]
+    }
+  },
+  "policy": {
+    "branchListProtected": false,
+    "visibleRulesets": [],
+    "detailedProtection": "403 Resource not accessible by integration",
+    "productionPages": "manual workflow_dispatch publish_pages=true on exact main only"
+  },
+  "ownership": {
+    "coordinator": "integration, CI/package, browser-smoke",
+    "recovery": [
+      "src/audio-editor.js",
+      "src/recorder.js",
+      "src/core/editor-project.js",
+      "recovery-focused tests"
+    ],
+    "bridge": [
+      "Studio panels",
+      "Bridge device guards",
+      "session availability"
+    ],
+    "rack": [
+      "shared engine/controllers/session",
+      "Rack runtime",
+      "plugin host"
+    ],
+    "review": "independent product review and Pages test migration",
+    "acceptance": "donor #62 helper migration"
+  }
+}

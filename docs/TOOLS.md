@@ -6,7 +6,7 @@ Every implemented page has an independent workflow. The [usage guide](wiki/Usage
 | --- | --- | --- |
 | Bridge (`/bridge/`, alias `/studio/`) | Own transport, save and restore checkpoints, migrate recovery, attach a portable media mix, open/save complete bundles and render a composition with stems. | One owner per named session. Piano Roll and the built-in Mixer can connect to it. |
 | Piano Roll (`/piano-roll/`) | Compose, audition, undo, save and reopen notes, render WAV, and export a MIDI pattern. | Sends validated edits and receives snapshots from Bridge. |
-| Mixer (`/mixer/`) | Hear and balance the built-in synth and drums in strip or waveform views. | Shares composition, transport and edit state with Bridge when connected. |
+| Mixer (`/mixer/`) | Hear and balance the built-in synth and drums in strip or waveform views; control attached stem gain, pan, mute, solo and media submix level when connected. | Shares composition, transport and edit state with Bridge. Stem changes stop playback at zero; complete media backup, export and history remain in Bridge. |
 | Imported audio mixer (`/mixer/?media=1`) | Balance and preview PCM16 stems, undo edits, save/reopen an original-audio mix and render a stereo WAV. | Export the portable mix and attach it from Bridge. |
 | Audio Editor (`/audio-editor/`) | Trim, apply gain/fades, preview, undo, export and split while retaining the original source WAV. | Exchange exported audio with other workspaces. |
 | Arranger (`/arranger/`) | Place, split, trim, mix and preview clips on a sample-frame timeline. Keep source WAVs in the arrangement file or render a stereo mix. | Independent timeline with its own recovery and portable format. |

@@ -6,11 +6,12 @@ const HEADER = 12;
 const MAX_META_V1 = 16384, MAX_META = 131072;
 export const MAX_EDITOR_PROJECT_BYTES = HEADER + MAX_META + MEDIA_LIMITS.maxFileBytes;
 function requireProject(ok, message) { if (!ok) throw new TypeError(message); }
-function validName(name) {
+/** Whether a name can be stored unchanged in portable editor projects and recovery. */
+export function validEditorProjectName(name) {
   return typeof name === 'string' && name.length > 0 && name.length <= 512 && !/[\u0000-\u001f\u007f]/u.test(name);
 }
 export function encodeEditorProject(editor, name) {
-  requireProject(editor instanceof TrimEditor && validName(name), 'Invalid editor project name or state.');
+  requireProject(editor instanceof TrimEditor && validEditorProjectName(name), 'Invalid editor project name or state.');
   const wav = editor.originalBytes();
   const state=editor.snapshot();
   const advanced=[state.range,...state.undo,...state.redo].some(r=>r.effects?.length);
@@ -35,7 +36,7 @@ export function decodeEditorProject(bytes) {
   let meta;
   try { meta = JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(raw.subarray(HEADER,HEADER+length))); }
   catch { throw new TypeError('Invalid editor metadata.'); }
-  requireProject(meta && validName(meta.name) && Number.isSafeInteger(meta.wavBytes) &&
+  requireProject(meta && validEditorProjectName(meta.name) && Number.isSafeInteger(meta.wavBytes) &&
     meta.wavBytes === bytes.byteLength - HEADER - length && meta.wavBytes <= MEDIA_LIMITS.maxFileBytes, 'Invalid editor name or media length.');
   if(version===MAGIC_V1 && meta.state && Array.isArray(meta.state.undo) && Array.isArray(meta.state.redo))
     requireProject(![meta.state.range,...meta.state.undo,...meta.state.redo].some(r=>r && Object.hasOwn(r,'effects')), 'V1 editor project cannot contain effects.');

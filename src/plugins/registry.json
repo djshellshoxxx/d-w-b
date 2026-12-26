@@ -1,0 +1,468 @@
+{
+ "version": 1,
+ "note": "Bundled plugin catalogue. url values are relative to this file (prefix-safe under /d-w-b/). sha256 is verified with crypto.subtle before any asset is compiled or executed.",
+ "runtime": {
+  "wamSdk": {
+   "url": "assets/wam/sdk/index.js",
+   "sha256": "527634fd27db423c50dddb27bc2e901725a9e099f6538cb1551006352364d711",
+   "bytes": 59920,
+   "license": "MIT AND MPL-2.0",
+   "version": "0.0.12"
+  }
+ },
+ "plugins": [
+  {
+   "id": "app.daewaeb.gain",
+   "adapter": "wclap",
+   "kind": "effect",
+   "name": "d\u00e6w\u00e6b Gain",
+   "vendor": "d\u00e6w\u00e6b",
+   "version": "0.1.0",
+   "url": "assets/wclap/daewaeb-basics/basics.wclap.wasm",
+   "sha256": "a5bb17e03517817f55c5b35acc1ad7bb5ed4e94e2301052ed382b4c5d0412719",
+   "bytes": 15868,
+   "license": "MIT",
+   "licenseEvidence": "file",
+   "ports": {
+    "audioIn": 2,
+    "audioOut": 2,
+    "midiIn": false
+   },
+   "hasGui": false,
+   "source": {
+    "url": "src/plugins/sources/daewaeb-clap/",
+    "note": "built from source in this repository by build.sh (clang 18 wasm32, freestanding)"
+   },
+   "status": "ok",
+   "offlineRender": true
+  },
+  {
+   "id": "app.daewaeb.synth",
+   "adapter": "wclap",
+   "kind": "instrument",
+   "name": "d\u00e6w\u00e6b Synth",
+   "vendor": "d\u00e6w\u00e6b",
+   "version": "0.1.0",
+   "url": "assets/wclap/daewaeb-basics/basics.wclap.wasm",
+   "sha256": "a5bb17e03517817f55c5b35acc1ad7bb5ed4e94e2301052ed382b4c5d0412719",
+   "bytes": 15868,
+   "license": "MIT",
+   "licenseEvidence": "file",
+   "ports": {
+    "audioIn": 0,
+    "audioOut": 2,
+    "midiIn": true
+   },
+   "hasGui": false,
+   "source": {
+    "url": "src/plugins/sources/daewaeb-clap/",
+    "note": "built from source in this repository by build.sh (clang 18 wasm32, freestanding)"
+   },
+   "status": "ok",
+   "offlineRender": true
+  },
+  {
+   "id": "org.rust-audio.clack.gain",
+   "adapter": "wclap",
+   "kind": "effect",
+   "name": "Clack Gain",
+   "vendor": "Clack (prokopyl)",
+   "version": "0+dfb8220",
+   "url": "assets/wclap/clack/clack_plugin_gain.wasm",
+   "sha256": "a5a4fb24d5bd3a696e9c51dd683ce4fe0845b20e93703635d0982e9393aac008",
+   "bytes": 139210,
+   "license": "MIT OR Apache-2.0",
+   "licenseEvidence": "file",
+   "ports": {
+    "audioIn": 2,
+    "audioOut": 2,
+    "midiIn": false
+   },
+   "hasGui": false,
+   "source": {
+    "url": "https://github.com/WebCLAP/examples/tree/dfb8220af7ce45bb0ab46baf8a37235f946703b3/clack",
+    "commit": "dfb8220af7ce45bb0ab46baf8a37235f946703b3",
+    "note": "prebuilt Clack example (https://github.com/prokopyl/clack), vendored unmodified"
+   },
+   "status": "dev-only",
+   "offlineRender": true,
+   "reason": "Bundled redistribution is held pending complete license and embedded dependency notice evidence. Saved state is retained in a placeholder."
+  },
+  {
+   "id": "org.rust-audio.clack.polysynth",
+   "adapter": "wclap",
+   "kind": "instrument",
+   "name": "Clack PolySynth",
+   "vendor": "Clack (prokopyl)",
+   "version": "0+dfb8220",
+   "url": "assets/wclap/clack/clack_plugin_polysynth.wasm",
+   "sha256": "73bc777b3e481c163b0557012936387e218f6387bceb7ece30026aecd7d62fe1",
+   "bytes": 155856,
+   "license": "MIT OR Apache-2.0",
+   "licenseEvidence": "file",
+   "ports": {
+    "audioIn": 0,
+    "audioOut": 1,
+    "midiIn": true
+   },
+   "hasGui": false,
+   "source": {
+    "url": "https://github.com/WebCLAP/examples/tree/dfb8220af7ce45bb0ab46baf8a37235f946703b3/clack",
+    "commit": "dfb8220af7ce45bb0ab46baf8a37235f946703b3",
+    "note": "prebuilt Clack example (https://github.com/prokopyl/clack), vendored unmodified"
+   },
+   "status": "dev-only",
+   "offlineRender": true,
+   "reason": "Bundled redistribution is held pending complete license and embedded dependency notice evidence. Saved state is retained in a placeholder."
+  },
+  {
+   "id": "uk.co.signalsmith.basics.chorus",
+   "adapter": "wclap",
+   "kind": "effect",
+   "name": "Signalsmith Basics Chorus",
+   "vendor": "Signalsmith Audio",
+   "version": "1.0.0",
+   "url": "assets/wclap/signalsmith-basics/basics.wclap.tar.gz",
+   "sha256": "79fff879aca3aff7042344fff1ae905230a63e7bc30a2faac8cea72b640ff9a2",
+   "bytes": 217167,
+   "license": "MIT",
+   "licenseEvidence": "file",
+   "ports": {
+    "audioIn": 2,
+    "audioOut": 2,
+    "midiIn": false
+   },
+   "hasGui": true,
+   "source": {
+    "url": "https://github.com/WebCLAP/examples/tree/dfb8220af7ce45bb0ab46baf8a37235f946703b3/signalsmith-basics",
+    "commit": "dfb8220af7ce45bb0ab46baf8a37235f946703b3",
+    "note": "Signalsmith Basics custom build with webview UIs (https://github.com/Signalsmith-Audio/basics)"
+   },
+   "status": "dev-only",
+   "offlineRender": true,
+   "reason": "Bundled redistribution is held pending complete license and embedded dependency notice evidence. Saved state is retained in a placeholder."
+  },
+  {
+   "id": "uk.co.signalsmith.basics.crunch",
+   "adapter": "wclap",
+   "kind": "effect",
+   "name": "Signalsmith Basics Crunch",
+   "vendor": "Signalsmith Audio",
+   "version": "1.0.0",
+   "url": "assets/wclap/signalsmith-basics/basics.wclap.tar.gz",
+   "sha256": "79fff879aca3aff7042344fff1ae905230a63e7bc30a2faac8cea72b640ff9a2",
+   "bytes": 217167,
+   "license": "MIT",
+   "licenseEvidence": "file",
+   "ports": {
+    "audioIn": 2,
+    "audioOut": 2,
+    "midiIn": false
+   },
+   "hasGui": true,
+   "source": {
+    "url": "https://github.com/WebCLAP/examples/tree/dfb8220af7ce45bb0ab46baf8a37235f946703b3/signalsmith-basics",
+    "commit": "dfb8220af7ce45bb0ab46baf8a37235f946703b3",
+    "note": "Signalsmith Basics custom build with webview UIs (https://github.com/Signalsmith-Audio/basics)"
+   },
+   "status": "dev-only",
+   "offlineRender": true,
+   "reason": "Bundled redistribution is held pending complete license and embedded dependency notice evidence. Saved state is retained in a placeholder."
+  },
+  {
+   "id": "uk.co.signalsmith.basics.freq-shifter",
+   "adapter": "wclap",
+   "kind": "effect",
+   "name": "Signalsmith Basics Frequency Shifter",
+   "vendor": "Signalsmith Audio",
+   "version": "1.0.0",
+   "url": "assets/wclap/signalsmith-basics/basics.wclap.tar.gz",
+   "sha256": "79fff879aca3aff7042344fff1ae905230a63e7bc30a2faac8cea72b640ff9a2",
+   "bytes": 217167,
+   "license": "MIT",
+   "licenseEvidence": "file",
+   "ports": {
+    "audioIn": 2,
+    "audioOut": 2,
+    "midiIn": false
+   },
+   "hasGui": true,
+   "source": {
+    "url": "https://github.com/WebCLAP/examples/tree/dfb8220af7ce45bb0ab46baf8a37235f946703b3/signalsmith-basics",
+    "commit": "dfb8220af7ce45bb0ab46baf8a37235f946703b3",
+    "note": "Signalsmith Basics custom build with webview UIs (https://github.com/Signalsmith-Audio/basics)"
+   },
+   "status": "dev-only",
+   "offlineRender": true,
+   "reason": "Bundled redistribution is held pending complete license and embedded dependency notice evidence. Saved state is retained in a placeholder."
+  },
+  {
+   "id": "uk.co.signalsmith.basics.limiter",
+   "adapter": "wclap",
+   "kind": "effect",
+   "name": "Signalsmith Basics Limiter",
+   "vendor": "Signalsmith Audio",
+   "version": "1.0.0",
+   "url": "assets/wclap/signalsmith-basics/basics.wclap.tar.gz",
+   "sha256": "79fff879aca3aff7042344fff1ae905230a63e7bc30a2faac8cea72b640ff9a2",
+   "bytes": 217167,
+   "license": "MIT",
+   "licenseEvidence": "file",
+   "ports": {
+    "audioIn": 2,
+    "audioOut": 2,
+    "midiIn": false
+   },
+   "hasGui": true,
+   "source": {
+    "url": "https://github.com/WebCLAP/examples/tree/dfb8220af7ce45bb0ab46baf8a37235f946703b3/signalsmith-basics",
+    "commit": "dfb8220af7ce45bb0ab46baf8a37235f946703b3",
+    "note": "Signalsmith Basics custom build with webview UIs (https://github.com/Signalsmith-Audio/basics)"
+   },
+   "status": "dev-only",
+   "offlineRender": true,
+   "reason": "Bundled redistribution is held pending complete license and embedded dependency notice evidence. Saved state is retained in a placeholder."
+  },
+  {
+   "id": "uk.co.signalsmith.basics.reverb",
+   "adapter": "wclap",
+   "kind": "effect",
+   "name": "Signalsmith Basics Reverb",
+   "vendor": "Signalsmith Audio",
+   "version": "1.0.0",
+   "url": "assets/wclap/signalsmith-basics/basics.wclap.tar.gz",
+   "sha256": "79fff879aca3aff7042344fff1ae905230a63e7bc30a2faac8cea72b640ff9a2",
+   "bytes": 217167,
+   "license": "MIT",
+   "licenseEvidence": "file",
+   "ports": {
+    "audioIn": 2,
+    "audioOut": 2,
+    "midiIn": false
+   },
+   "hasGui": true,
+   "source": {
+    "url": "https://github.com/WebCLAP/examples/tree/dfb8220af7ce45bb0ab46baf8a37235f946703b3/signalsmith-basics",
+    "commit": "dfb8220af7ce45bb0ab46baf8a37235f946703b3",
+    "note": "Signalsmith Basics custom build with webview UIs (https://github.com/Signalsmith-Audio/basics)"
+   },
+   "status": "dev-only",
+   "offlineRender": true,
+   "reason": "Bundled redistribution is held pending complete license and embedded dependency notice evidence. Saved state is retained in a placeholder."
+  },
+  {
+   "id": "uk.co.signalsmith.basics.analyser",
+   "adapter": "wclap",
+   "kind": "effect",
+   "name": "Signalsmith Basics Analyser",
+   "vendor": "Signalsmith Audio",
+   "version": "1.0.0",
+   "url": "assets/wclap/signalsmith-basics/basics.wclap.tar.gz",
+   "sha256": "79fff879aca3aff7042344fff1ae905230a63e7bc30a2faac8cea72b640ff9a2",
+   "bytes": 217167,
+   "license": "MIT",
+   "licenseEvidence": "file",
+   "ports": {
+    "audioIn": 2,
+    "audioOut": 2,
+    "midiIn": false
+   },
+   "hasGui": true,
+   "source": {
+    "url": "https://github.com/WebCLAP/examples/tree/dfb8220af7ce45bb0ab46baf8a37235f946703b3/signalsmith-basics",
+    "commit": "dfb8220af7ce45bb0ab46baf8a37235f946703b3",
+    "note": "Signalsmith Basics custom build with webview UIs (https://github.com/Signalsmith-Audio/basics)"
+   },
+   "status": "dev-only",
+   "offlineRender": true,
+   "reason": "Bundled redistribution is held pending complete license and embedded dependency notice evidence. Saved state is retained in a placeholder."
+  },
+  {
+   "id": "uk.co.signalsmith-audio.plugins.example-audio-plugin",
+   "adapter": "wclap",
+   "kind": "effect",
+   "name": "Signalsmith C++ Example Chorus",
+   "vendor": "Signalsmith Audio",
+   "version": "1.0.0",
+   "url": "assets/wclap/signalsmith-clap-cpp/example-plugins.wclap.tar.gz",
+   "sha256": "0d783de56bd311a84c05976b60c04100a4d1f630d37ff15ae7313ec51c8798ac",
+   "bytes": 116191,
+   "license": "BSL-1.0",
+   "licenseEvidence": "file",
+   "ports": {
+    "audioIn": 2,
+    "audioOut": 2,
+    "midiIn": false
+   },
+   "hasGui": false,
+   "source": {
+    "url": "https://github.com/WebCLAP/examples/tree/dfb8220af7ce45bb0ab46baf8a37235f946703b3/signalsmith-clap-cpp",
+    "commit": "dfb8220af7ce45bb0ab46baf8a37235f946703b3",
+    "note": "https://github.com/geraintluff/signalsmith-clap-cpp example plugins"
+   },
+   "status": "dev-only",
+   "offlineRender": true,
+   "reason": "Bundled redistribution is held pending complete license and embedded dependency notice evidence. Saved state is retained in a placeholder."
+  },
+  {
+   "id": "uk.co.signalsmith-audio.plugins.example-synth",
+   "adapter": "wclap",
+   "kind": "instrument",
+   "name": "Signalsmith C++ Example Synth",
+   "vendor": "Signalsmith Audio",
+   "version": "1.0.0",
+   "url": "assets/wclap/signalsmith-clap-cpp/example-plugins.wclap.tar.gz",
+   "sha256": "0d783de56bd311a84c05976b60c04100a4d1f630d37ff15ae7313ec51c8798ac",
+   "bytes": 116191,
+   "license": "BSL-1.0",
+   "licenseEvidence": "file",
+   "ports": {
+    "audioIn": 0,
+    "audioOut": 2,
+    "midiIn": true
+   },
+   "hasGui": false,
+   "source": {
+    "url": "https://github.com/WebCLAP/examples/tree/dfb8220af7ce45bb0ab46baf8a37235f946703b3/signalsmith-clap-cpp",
+    "commit": "dfb8220af7ce45bb0ab46baf8a37235f946703b3",
+    "note": "https://github.com/geraintluff/signalsmith-clap-cpp example plugins"
+   },
+   "status": "dev-only",
+   "offlineRender": true,
+   "reason": "Bundled redistribution is held pending complete license and embedded dependency notice evidence. Saved state is retained in a placeholder."
+  },
+  {
+   "id": "uk.co.signalsmith-audio.plugins.example-note-plugin",
+   "adapter": "wclap",
+   "kind": "effect",
+   "name": "Signalsmith C++ Example Note Plugin",
+   "vendor": "Signalsmith Audio",
+   "version": "1.0.0",
+   "url": "assets/wclap/signalsmith-clap-cpp/example-plugins.wclap.tar.gz",
+   "sha256": "0d783de56bd311a84c05976b60c04100a4d1f630d37ff15ae7313ec51c8798ac",
+   "bytes": 116191,
+   "license": "BSL-1.0",
+   "licenseEvidence": "file",
+   "ports": {
+    "audioIn": 0,
+    "audioOut": 0,
+    "midiIn": true
+   },
+   "hasGui": true,
+   "source": {
+    "url": "https://github.com/WebCLAP/examples/tree/dfb8220af7ce45bb0ab46baf8a37235f946703b3/signalsmith-clap-cpp",
+    "commit": "dfb8220af7ce45bb0ab46baf8a37235f946703b3",
+    "note": "https://github.com/geraintluff/signalsmith-clap-cpp example plugins"
+   },
+   "status": "unsupported",
+   "offlineRender": true,
+   "reason": "Note-effect plugin: no audio ports and it emits note events that the rack cannot route (a MIDI-out port does not exist yet)."
+  },
+  {
+   "id": "uk.co.signalsmith-audio.plugins.example-keyboard",
+   "adapter": "wclap",
+   "kind": "effect",
+   "name": "Signalsmith C++ Example Virtual Keyboard",
+   "vendor": "Signalsmith Audio",
+   "version": "1.0.0",
+   "url": "assets/wclap/signalsmith-clap-cpp/example-plugins.wclap.tar.gz",
+   "sha256": "0d783de56bd311a84c05976b60c04100a4d1f630d37ff15ae7313ec51c8798ac",
+   "bytes": 116191,
+   "license": "BSL-1.0",
+   "licenseEvidence": "file",
+   "ports": {
+    "audioIn": 0,
+    "audioOut": 0,
+    "midiIn": true
+   },
+   "hasGui": true,
+   "source": {
+    "url": "https://github.com/WebCLAP/examples/tree/dfb8220af7ce45bb0ab46baf8a37235f946703b3/signalsmith-clap-cpp",
+    "commit": "dfb8220af7ce45bb0ab46baf8a37235f946703b3",
+    "note": "https://github.com/geraintluff/signalsmith-clap-cpp example plugins"
+   },
+   "status": "unsupported",
+   "offlineRender": true,
+   "reason": "Note-effect plugin: no audio ports and it emits note events that the rack cannot route (a MIDI-out port does not exist yet)."
+  },
+  {
+   "id": "com.sequencerParty.simpleDelay",
+   "adapter": "wam",
+   "kind": "effect",
+   "name": "Burns Simple Delay",
+   "vendor": "Sequencer Party (Tom Burns)",
+   "version": "1.0.0",
+   "url": "assets/wam/burns-delay/index.js",
+   "sha256": "a1504e26e0591e3795b248cf42c9897f694558ca541f85e168e2a2664eef3457",
+   "bytes": 170605,
+   "license": "MIT",
+   "licenseEvidence": "package-metadata",
+   "ports": {
+    "audioIn": 2,
+    "audioOut": 2,
+    "midiIn": false
+   },
+   "hasGui": true,
+   "source": {
+    "url": "https://github.com/boourns/burns-audio-wam",
+    "commit": "30869512b1efe5743576cb43e124f62c14b43018",
+    "note": "npm burns-audio-wam@0.2.54 dist/plugins/*, vendored unmodified"
+   },
+   "status": "dev-only",
+   "offlineRender": true,
+   "files": [
+    {
+     "path": "descriptor.json",
+     "sha256": "179fd4c0a60af4a8647e935e53bb6a61f652991058a849f392ffd735ef661435",
+     "bytes": 468
+    }
+   ],
+   "reason": "Bundled redistribution is held pending complete license and embedded dependency notice evidence. Saved state is retained in a placeholder."
+  },
+  {
+   "id": "com.sequencerParty.synth101",
+   "adapter": "wam",
+   "kind": "instrument",
+   "name": "Burns Synth-101",
+   "vendor": "Sequencer Party (Tom Burns)",
+   "version": "1.0.0",
+   "url": "assets/wam/burns-synth101/index.js",
+   "sha256": "2ee9527cfb835a52651bd93f85db88f8e3cc56cf5c3dfcbee81a6c5437cb24b8",
+   "bytes": 201805,
+   "license": "MIT",
+   "licenseEvidence": "package-metadata",
+   "ports": {
+    "audioIn": 0,
+    "audioOut": 2,
+    "midiIn": true
+   },
+   "hasGui": true,
+   "source": {
+    "url": "https://github.com/boourns/burns-audio-wam",
+    "commit": "30869512b1efe5743576cb43e124f62c14b43018",
+    "note": "npm burns-audio-wam@0.2.54 dist/plugins/*, vendored unmodified"
+   },
+   "status": "dev-only",
+   "offlineRender": false,
+   "offlineReason": "Notes are scheduled against the live context clock by the plugin; an OfflineAudioContext render is silent (verified in Chromium 158).",
+   "files": [
+    {
+     "path": "descriptor.json",
+     "sha256": "8bbf7df2629f269d055fdf3c89a9ad82596db80df3363a8180c096d899543577",
+     "bytes": 500
+    },
+    {
+     "path": "EnvelopeGeneratorProcessor.js",
+     "sha256": "b553b9f79f7edfbe287dd35fab40f93df5e8b2a57c37f3c71ee3188ffeec9180",
+     "bytes": 6522
+    },
+    {
+     "path": "SlewProcessor.js",
+     "sha256": "184e5841ff46e0f8213d1c9016f9e8cf6ae74df7eb4a7e5a82abcf1a9ad10042",
+     "bytes": 2529
+    }
+   ],
+   "reason": "Bundled redistribution is held pending complete license and embedded dependency notice evidence. Saved state is retained in a placeholder."
+  }
+ ]
+}
