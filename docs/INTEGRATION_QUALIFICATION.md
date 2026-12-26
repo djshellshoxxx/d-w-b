@@ -417,3 +417,78 @@ was clear. Thirty ordinary Firefox startup/import cycles passed (maximum import
 0.207s); the deterministic injected race, rather than a generic slow decode,
 supports the corrected readiness target. These local receipts do not replace
 hosted final-head qualification or physical-device acceptance.
+
+## Post-merge muted-startup audit — December 26, 2026
+
+PR79 merged after run51974659144 passed Node, all63 browser scopes on each
+engine and Pages packaging. Main2db9cb5 has the identical d83d240 tree.
+Automatic main run51975957985 subsequently passed Node/Chromium/WebKit but
+Firefox62/63 failed live click-off silence: peak2.5345799677806147e-12
+exceeded the1e-12 bound while metronomefalse, playingtrue and audio running.
+Pages packaging was skipped. This remains a failed result; no rerun or floor
+increase was used to relabel it.
+
+Two independent live Firefox investigations used a task-local loopback virtual
+audio sink. A simple constant-source0.5-to0 control drained to exactzero.
+The real default nonempty project, with both mutes accepted before Play,
+produced a repeating0.35/420ms delay tail in raw audio frames and analyser data.
+Removing only notes/drums in an in-memory control, or bypassing effects, removed
+that tail. The nonempty production fixture is retained in the repaired test.
+
+A separate held-command probe demonstrated a fixture setup race: the old
+positive peak check could pass on instruments before mute/metronome commands
+completed. Setup must await accepted edits and verify actual state. That change
+alone did not remove the startup tail.
+
+Causal tracing found the graph initialized while suspended after the first mute,
+with drums still at0.65. A subsequent accepted drums mute scheduled a smooth
+transition at the same suspended clock time. When audio first ran, that decay
+leaked into the delay. Capturing and holding current AudioParam values alone did
+not fix this case. Applying mix changes immediately while suspended did: the unchanged nonempty
+live Rack had click peak0.0968857 and exactzero raw/analyser output from1.289s
+through6.391s after click-off, with no page errors. Native controls linked the transient to a scheduled pre-play transition.
+The final repair preserves existing running-context smoothing unchanged; broader
+retarget automation changes and a simulated running-clock helper were excluded.
+
+The1e-12 silence bound, original positive click, negative leakage/nonfinite
+controls and offline/PCM oracles stay unchanged. This is synthetic native
+virtual-output evidence, not physical speaker/device qualification. Fresh
+current-head CI and normal expected-head follow-up integration remain required.
+
+Separate Wiki run51975957899 could not clone d-w-b.wiki.git (repository not
+found). The workflow recommends first-page initialization; that result alone
+does not distinguish uninitialized Wiki from access/configuration. No Wiki
+publication success or production Pages deployment is claimed.
+
+Final repair also settles the authoritative mix at transport Start, inside the
+existing guarded reanchor/failure-retirement boundary before scheduling voices.
+This covers browsers whose context is already running before Play. Seek and
+tempo reanchors retain their prior behavior; running mix-target smoothing is
+unchanged. The fixture now awaits both accepted mute/unmute edits and actual
+metronome-on state, retaining the original nonempty notes/effects and all
+silence/positive/leakage assertions.
+
+Two native browser regressions are mandatory in the hosted matrix:
+- `check_mix_automation`: routed and ordinary native PCM,1,000 pre-render edits
+  each, exact-zero muted startup plus configured nonunity gain/signed pan.
+  Baseline failure had muted peak0.707106769; repaired output is zero.
+- `check_engine_start_mix`: actual running AudioContext and raw worklet frame
+  observations, immediate accepted mute followed by Start with no settling wait,
+  finite advancing frames, exact-zero silence and unmuted positive control.
+  Disabling only start settlement failed Firefox at0.00671424 and WebKit at
+  0.00618502; actual source passed exactzero in both with positive peak above0.19
+  and more than104 observed blocks. There is no simulated running clock.
+
+Final full Node:1,460/1,460. Complete native Firefox144.0.2 and task-local
+WebKit26.0 Rack mix checks passed with original strict1e-12 silence and original
+offline/export/solo/attached-mix/second-mixer oracles. Independent source review
+and counterfactual native verification found no blocker in the repair. A new
+startup-settlement failure test verifies graph retirement, stopped state and
+context cleanup. The shared rollback fault fixture still injects adoption then
+rollback failure and keeps all original retirement assertions.
+
+Coordinator independently passed both new native regressions plus the complete
+original Rack mix journey on task-local WebKit26.0 after integration:112 silent
+blocks with peak0,104 positive blocks with peak0.202463582, finite advancing
+frames; both suspended PCM graphs peak0 with expected signed-pan values.
+The final hosted matrix now contains65 scopes per browser, retaining all prior63.

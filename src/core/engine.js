@@ -443,7 +443,7 @@ export class AudioEngine extends EventTarget {
     this._voices.add(voice);
   }
 
-  _reanchor(position) {
+  _reanchor(position, settleMix = false) {
     const context = this.context;
     const operation = this._operation;
     this._cancelVoices();
@@ -460,6 +460,9 @@ export class AudioEngine extends EventTarget {
     this._anchorTime = this.context.currentTime + 0.025;
     let mediaFailureContained = false;
     try {
+      // Play begins with the accepted mix, even if a pre-play mute was still
+      // fading on an already-running context. Seek/tempo reanchors keep smoothing.
+      if (settleMix) updateMix(context, this.graph, this.project, false);
       this._scheduleMedia(() => { mediaFailureContained = true; });
       this._tick(false);
     } catch (error) {
@@ -483,7 +486,7 @@ export class AudioEngine extends EventTarget {
     await this._runningContext();
     if (operation !== this._operation || this._closed) return;
     this.playing = true;
-    try { this._reanchor(this._position); }
+    try { this._reanchor(this._position, true); }
     finally { emit(this, 'statechange', this.getStats()); }
   }
 
