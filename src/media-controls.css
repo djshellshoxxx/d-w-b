@@ -25,9 +25,9 @@
 .media-stem-buttons { display: flex; gap: 6px; }
 .media-controls .button { min-height: 38px; }
 .media-control-group { min-width: 0; }
-.media-exact-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.media-controls .media-exact-row input[type=number] { width: 6ch; flex: 1 1 6ch; min-width: 0; min-height: 44px; }
-.media-controls .media-exact-row .button { flex: 0 0 auto; min-height: 44px; }
+.media-exact-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.media-controls .media-exact-row input[type=number] { width: 6ch; flex: 1 1 6ch; min-width: 45px; min-height: 45px; }
+.media-controls .media-exact-row .button { flex: 1 1 64px; min-width: 45px; min-height: 45px; }
 @media (max-width: 800px) {
   .media-stem { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 10px 16px; }
   .media-stem h3 { grid-column: 1 / -1; }

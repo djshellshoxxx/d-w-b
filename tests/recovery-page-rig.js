@@ -68,13 +68,17 @@ export async function openPage(file, { overrides = {}, expose = [] } = {}) {
   const byId = id => {
     const made = created.findLast(node => node.id === id);
     if (made) return made;
-    if (!nodes.has(id)) nodes.set(id, new Element());
+    if (!nodes.has(id)) { const node=new Element();node.ownerDocument=document;nodes.set(id,node); }
     return nodes.get(id);
   };
-  const make = () => { const node = new Element(); created.push(node); return node; };
-  const document = { getElementById: byId, querySelector: byId, createElement: make, createElementNS: make, body: new Element(), documentElement: new Element() };
+  const make = () => { const node = new Element();node.ownerDocument=document;created.push(node);return node; };
+  const document = Object.assign(new Element(),{ getElementById: byId, querySelector: byId, createElement: make, createElementNS: make, body: new Element(), documentElement: new Element() });
+  // Ordinary browser identity/DOM ownership, not a replacement for the real
+  // sample browser module. The page still mounts and binds its production UI.
+  window.parent=window;
+  window.location=new URL('https://daw.test/'+file.replace(/\.js$/, '/'));
   const globals = {
-    document, window, navigator: {}, confirm: () => true, ResizeObserver: class { observe() {} },
+    document, window, location:window.location, navigator: {}, confirm: () => true, ResizeObserver: class { observe() {} },
     requestAnimationFrame: () => 0, getComputedStyle: () => ({ getPropertyValue: () => '' }), ...imported, ...overrides
   };
   window.confirm = globals.confirm;

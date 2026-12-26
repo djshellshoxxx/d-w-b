@@ -85,7 +85,7 @@ def check_sticky_transport(browser, origin, playback=True):
                 }""")
                 assert page.evaluate('document.activeElement.closest("dialog") !== null')
                 page.keyboard.press('Escape')
-                assert page.locator('dialog[open]').count() == 0
+                expect(page.locator('dialog[open]')).to_have_count(0)
                 assert not errors, errors
             finally:
                 context.close()

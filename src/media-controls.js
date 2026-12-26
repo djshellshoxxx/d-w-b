@@ -138,7 +138,14 @@ export class MediaControlsView {
     const begin = () => { if (!this.gestures.has(entry)) this.begin(entry); };
     // Settled asynchronous commits may restore native focus. That is not a
     // fresh user gesture and must not admit an old key/pointer tail.
-    control.addEventListener('focus', () => { if (!this.canceled.has(entry)) begin(); });
+    control.addEventListener('focus', () => {
+      if (this.canceled.has(entry)) return;
+      // Tab may leave a canceled range for this companion field. Merely
+      // focusing it captures context, but must not erase the drag warning.
+      const message = this.message;
+      begin();
+      this.message = message;
+    });
     control.addEventListener('pointerdown', begin);
     control.addEventListener('paste', begin);
     control.addEventListener('keydown', event => {

@@ -130,7 +130,7 @@ def check_media_exact(browser, origin):
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'),width
             for selector in ['#media-track-0-gain-exact','#media-track-0-pan-exact','#media-master-gain-exact','#media-track-0-gain-reset']:
                 box=page.locator(selector).bounding_box()
-                assert box and box['height']>=44 and box['width']>=40,(width,selector,box)
+                assert box and box['height']>=44 and box['width']>=44,(width,selector,box)
         assert not errors,errors
         print('Native attached exact controls VIEW FIXTURE: typed gain/signed-pan/submix, no-op/invalid/Escape/reset, focus pending/abandon, stale-repeat refusal and 4 widths passed; Bridge/audio/WAV bytes not exercised',flush=True)
     finally:

@@ -1,8 +1,9 @@
-import { appendMediaFiles } from './core/media-import.js';
 import { MEDIA_LIMITS } from './core/media.js';
-import { renderArrangement, encodeArrangement, readArrangement, clipBounds, trimArrangementClip, splitArrangementClip, uniqueArrangementAssets } from './core/arrangement.js';
+import { prepareArrangementImport } from './core/arrangement-import.js';
+import { MediaPreviewPlayer } from './core/media-preview-player.js';
+import { mountSampleBrowser, sampleAuditionAllowed } from './sample-browser.js';
+import { renderArrangement, encodeArrangement, readArrangement, clipBounds, trimArrangementClip, splitArrangementClip } from './core/arrangement.js';
 import { encodeWav } from './core/synthesis.js';
-import { resumePreviewContext } from './core/media-preview.js';
 import { ArrangementRecoveryStore } from './core/arranger-recovery.js';
 import { isTransientRecoveryError, onFlushRequest } from './core/recovery-retry.js';
 import { ArrangementHistory } from './core/arrangement-history.js';
@@ -18,7 +19,12 @@ let recoveryToken=null,knownBaseline=false,saving=null,revision=0;
 // changes too: opening another file drops what redo still holds.
 let fileRevision=null;
 const inFile=()=>fileRevision===revision;
-let context=null,source=null,generation=0;
+let samples=null,disposed=false;
+const player=new MediaPreviewPlayer({
+  onState:state=>{$('arr-state').textContent=state;controls();},
+  onError:error=>{samples?.fail(error);feedback(error.message);},
+  onEnded:()=>samples?.ended(),
+});
 let drag=null,currentView=null;
 const selection=createClipSelection(()=>({tracks:mix.tracks,revision,busy}));
 const clipViews=new Map();
@@ -27,7 +33,8 @@ function feedback(message){$('arr-feedback').textContent=message;}
 function controls(){
   $('arr-controls').disabled=busy;
   for(const id of ['arr-save','arr-export','arr-play'])$(id).disabled=busy||!mix.tracks.length;
-  $('arr-stop').disabled=!context;
+  $('arr-stop').disabled=!player.active;
+  samples?.refresh();
   $('arr-undo').disabled=busy||!history.canUndo;
   $('arr-redo').disabled=busy||!history.canRedo;
   $('arr-clear-selection').disabled=busy||selection.id===null;
@@ -98,13 +105,7 @@ function clipIntent(control,id,created){
   };
   return take;
 }
-function stop(){
-  generation++;
-  if(source){source.onended=null;try{source.stop();}catch{}source.disconnect();source=null;}
-  const old=context;context=null;
-  if(old){old.onstatechange=null;old.close().catch(()=>{});}
-  $('arr-state').textContent='Stopped';controls();
-}
+function stop(){player.stop();}
 function recoveryStatus(message){$('arr-recovery').textContent=message;}
 function checkpoint(){
   if(saving||!dirty)return saving;
@@ -136,6 +137,7 @@ async function flushRecovery(){
   if(knownBaseline)await checkpoint();
 }
 function changed(){
+  if(!samples?.placing)samples?.stop();
   cancelDrag();
   dirty=true;revision++;stop();
   feedback('Arrangement updated. Keep a portable backup.');
@@ -453,9 +455,11 @@ async function load(input,operation,replace){
   // Saved local recovery is no reason to skip the question: it holds the current arrangement only. An empty arrangement
   // still has work to lose while redo holds some; undo survives the opening.
   if(replace&&(mix.tracks.length||history.canRedo)&&(!inFile()||hasDraft())&&!confirm('Replace current arrangement? Save a portable backup first.'))return;
-  cancelDrag();stop();busy=true;controls();
+  samples?.stop();cancelDrag();stop();busy=true;controls();
+  const expected=revision;
   try{
     const next=await operation(files);
+    if(disposed||revision!==expected)throw new Error('Arrangement changed while importing. Retry the import.');
     history.record({mix,starts},next);
     if(replace)selection.select(null);
     mix=next.mix;starts=next.starts;
@@ -464,21 +468,7 @@ async function load(input,operation,replace){
   }catch(error){feedback(error.message+' Current arrangement preserved.');}
   finally{busy=false;controls();}
 }
-$('arr-import').onchange=e=>load(e.target,async files=>{
-  if(mix.tracks.length+files.length>MEDIA_LIMITS.maxTracks)throw new TypeError('Maximum eight clips.');
-  const assets=uniqueArrangementAssets(mix.tracks);
-  const next=await appendMediaFiles({...mix,tracks:assets},files);
-  // Existing clip IDs/ranges and shared buffer identity survive import.
-  const ids=new Set(mix.tracks.map(t=>t.id));let n=1;
-  const added=next.tracks.slice(assets.length).map(t=>{
-    while(ids.has('part-'+n))n++;
-    const id='part-'+n++;ids.add(id);return {...t,id};
-  });
-  const result={mix:{...mix,tracks:[...mix.tracks,...added]},starts:[...starts,...Array(added.length).fill(0)]};
-  // Validate aggregate visible PCM as well as unique source limits.
-  encodeArrangement(result.mix,result.starts);
-  return result;
-},false);
+$('arr-import').onchange=e=>load(e.target,files=>prepareArrangementImport({mix,starts},files),false);
 $('arr-open').onchange=e=>load(e.target,async files=>readArrangement(files[0]),true);
 function download(blob,name){
   const a=document.createElement('a'),url=URL.createObjectURL(blob);a.href=url;a.download=name;
@@ -487,31 +477,12 @@ function download(blob,name){
 $('arr-save').onclick=()=>{try{download(new Blob([encodeArrangement(mix,starts)]),'song.daewaeb-arrangement');fileRevision=revision;feedback('Portable backup download requested. Verify it before leaving.');}catch(error){feedback(error.message);}};
 $('arr-export').onclick=()=>{try{download(encodeWav(renderArrangement(mix,starts)),'arrangement.wav');feedback('WAV export requested.');}catch(error){feedback(error.message);}};
 $('arr-play').onclick=async()=>{
-  stop();const token=generation;
-  try{
-    const audio=renderArrangement(mix,starts),Audio=globalThis.AudioContext||globalThis.webkitAudioContext;
-    if(!Audio)throw new Error('AudioContext unavailable.');
-    const c=context=new Audio();controls();$('arr-state').textContent='Starting preview…';
-    await resumePreviewContext(c);
-    if(token!==generation)return;
-    const buffer=c.createBuffer(2,audio.length,audio.sampleRate);
-    for(let i=0;i<2;i++){
-      const channel=audio.getChannelData(i);
-      for(let j=0;j<channel.length;j++)channel[j]=Math.max(-1,Math.min(1,channel[j]));
-      buffer.copyToChannel(channel,i);
-    }
-    const node=source=c.createBufferSource();node.buffer=buffer;node.connect(c.destination);
-    node.onended=()=>{if(token===generation)stop();};
-    const checkPreviewContext=()=>{
-      if(token!==generation||context!==c||c.state==='running')return;
-      stop();feedback('Audio preview interrupted. Press Play again when the device is available.');
-    };
-    c.onstatechange=checkPreviewContext;
-    node.start();$('arr-state').textContent='Playing';
-    checkPreviewContext();
-  }catch(error){if(token===generation){stop();feedback(error.message);}}
+  if(busy||disposed)return;
+  samples?.stop();
+  try{await player.play(()=>renderArrangement(mix,starts));}
+  catch(error){feedback(error.message);}
 };
-$('arr-stop').onclick=stop;
+$('arr-stop').onclick=()=>{samples?.stop();stop();};
 function navigateHistory(direction){
   if(busy)return;
   const next=history[direction]({mix,starts});
@@ -549,5 +520,24 @@ function guarded(byRack){
   return dirty&&(again?!inFile():knownBaseline)||(again?unfinished():unsaved());
 }
 window.addEventListener('beforeunload',e=>{if(guarded(!e.isTrusted)){e.preventDefault();e.returnValue='';}});
-window.addEventListener('pagehide',()=>{cancelDrag();stop();});
+samples=mountSampleBrowser($('arr-samples'),{
+  allowed:sampleAuditionAllowed({search:location.search,framed:window.parent!==window}),
+  play:(load,options)=>player.play(load,options),stop,
+  getRevision:()=>revision,getBusy:()=>busy,
+  place:async(file,frame,origin)=>{
+    if(busy||disposed||revision!==origin.revision||!origin.valid())throw new Error('Arrangement or selected file changed. Retry placement.');
+    cancelDrag();stop();busy=true;controls();
+    try{
+      const next=await prepareArrangementImport({mix,starts},[file],frame);
+      if(disposed||revision!==origin.revision||!origin.valid())throw new Error('Arrangement or selected file changed. Retry placement.');
+      history.record({mix,starts},next);({mix,starts}=next);changed();render();
+      feedback('Selected sample placed at frame '+frame+'. Original WAV preserved; Undo removes this placement.');
+    }finally{busy=false;controls();}
+  },
+});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)samples.stop();});
+window.addEventListener('pagehide',()=>{disposed=true;samples.close();cancelDrag();stop();});
+// The file browser and preview were disposed on pagehide. A BFCache return
+// reopens the durable arrangement rather than retaining dead page handlers.
+window.addEventListener('pageshow',event=>{if(event.persisted)location.reload();});
 void restore();

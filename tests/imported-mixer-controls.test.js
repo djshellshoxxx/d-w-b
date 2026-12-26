@@ -170,3 +170,24 @@ test('Persistent master range draft cannot rebase after append, blur and automat
   assert.equal(page.api.snapshot().mix.masterGain,.4);
   await fire(page.window,'pagehide');
 });
+
+test('Removing a track focuses the remaining Remove button rather than newly inserted Reset controls',async t=>{
+  const page=await loaded(t),first=page.$('media-tracks').children[0];
+  const prototype=Object.getPrototypeOf(first),previousQuery=prototype.querySelector,previousFocus=prototype.focus;
+  let focused=null;
+  prototype.focus=function(){focused=this;};
+  prototype.querySelector=function(selector){
+    const buttons=descendants(this).filter(node=>node?.type==='button');
+    if(selector==='button')return buttons[0]??null;
+    if(selector==='button[data-media-remove]')return buttons.find(node=>Object.hasOwn(node.dataset,'mediaRemove'))??null;
+    return previousQuery.call(this,selector);
+  };
+  t.after(()=>{prototype.querySelector=previousQuery;prototype.focus=previousFocus;});
+  await fire(first.children.at(-1),'click');
+  const remaining=page.$('media-tracks').children[0];
+  const remove=descendants(remaining).find(node=>node?.textContent==='Remove track');
+  assert.equal(focused,remove,'the next Remove action must stay reachable by keyboard after row rebuild');
+  await fire(remove,'click');
+  assert.equal(focused,page.$('media-import'),'empty bay returns focus to import');
+  await fire(page.window,'pagehide');
+});

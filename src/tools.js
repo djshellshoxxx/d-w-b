@@ -388,6 +388,18 @@ function syncProject() {
   syncStatus();
 }
 
+function pianoPosition(step) {
+  return formatPosition(Number(step) / 4, controller.project.transport.beatsPerBar);
+}
+function syncPianoRuler() {
+  for (const cell of $('piano-grid').querySelectorAll('.piano-ruler [data-ruler-step]')) {
+    const position = pianoPosition(cell.dataset.rulerStep);
+    const [bar, beat] = position.split('.');
+    cell.textContent = `${Number(bar)}.${beat}`;
+    cell.title = position;
+  }
+}
+
 function buildPianoGrid() {
   const grid = $('piano-grid');
   // Keep the roving target across a rebuild: same pitch (clamped to the new range) and step.
@@ -400,12 +412,13 @@ function buildPianoGrid() {
   ruler.className = 'piano-ruler';
   ruler.setAttribute('aria-hidden', 'true');
   const label = document.createElement('span');
-  label.textContent = 'Beat';
+  label.textContent = 'Bar.beat';
   ruler.append(label);
-  for (let step = 0; step < 32; step++) {
+  for (let step = 0; step < 32; step += 4) {
     const cell = document.createElement('span');
-    cell.textContent = step % 4 === 0 ? String(step / 4 + 1) : '·';
-    if (step % 4 === 0) cell.className = 'beat-start';
+    cell.dataset.rulerStep = String(step);
+    cell.className = 'beat-start';
+    cell.style.gridColumn = 'span 4';
     ruler.append(cell);
   }
   grid.append(ruler);
@@ -436,7 +449,7 @@ function buildPianoGrid() {
       cell.tabIndex = -1;
       cell.setAttribute('role', 'gridcell');
       cell.setAttribute('aria-selected', 'false');
-      cell.setAttribute('aria-label', `${noteName(pitch)}, beat ${(step / 4 + 1).toFixed(2)}, empty`);
+      cell.setAttribute('aria-label', `${noteName(pitch)}, position ${pianoPosition(step)}, empty`);
       row.append(cell);
     }
     grid.append(row);
@@ -511,6 +524,7 @@ function centerPianoRows() {
 
 function syncNotes() {
   if (!controller.project) return;
+  syncPianoRuler();
   const notes = controller.project.notes;
   $('note-count').textContent = `${notes.length} notes`;
   for (const cell of $('piano-grid').querySelectorAll('.note-cell')) {
@@ -522,7 +536,15 @@ function syncNotes() {
     cell.classList.toggle('sustain', sustain);
     if (onset) cell.style.setProperty('--vel', String(onset.velocity));
     cell.setAttribute('aria-selected', String(Boolean(onset)));
-    cell.setAttribute('aria-label', `${noteName(pitch)}, beat ${(beat + 1).toFixed(2)}, ${onset ? `${onset.duration} beat note, velocity ${Math.round(onset.velocity * 100)} percent` : sustain ? 'sustaining note' : 'empty'}`);
+    cell.setAttribute('aria-label', `${noteName(pitch)}, position ${pianoPosition(cell.dataset.step)}, ${onset ? `${onset.duration} beat note, velocity ${Math.round(onset.velocity * 100)} percent` : sustain ? 'sustaining note' : 'empty'}`);
+  }
+  const menu = $('piano-note-menu');
+  if (menuCell && !menu.hidden) {
+    const title = menu.querySelector('.piano-menu-title');
+    if (title) {
+      title.textContent = `${noteName(Number(menuCell.dataset.pitch))} · ${pianoPosition(menuCell.dataset.step)}`;
+      menu.setAttribute('aria-label', `Note actions, ${title.textContent}`);
+    }
   }
 }
 
@@ -636,7 +658,7 @@ function openNoteMenu(cell) {
   const title = document.createElement('div');
   title.className = 'piano-menu-title';
   title.setAttribute('role', 'presentation');
-  title.textContent = `${noteName(pitch)} · beat ${(step / 4 + 1).toFixed(2)}`;
+  title.textContent = `${noteName(pitch)} · ${pianoPosition(step)}`;
   menu.setAttribute('aria-label', `Note actions, ${title.textContent}`);
   menu.append(title, item('Audition', 'audition'), item(note ? 'Remove note' : 'Add note', 'toggle'));
   if (note) for (const [duration, label] of lengthNames) menu.append(item(`Length ${label}`, 'length', { checked: note.duration === duration, duration }));

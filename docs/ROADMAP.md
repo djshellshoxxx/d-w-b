@@ -2,6 +2,14 @@
 
 ## Interface and ergonomics round — 2026-12-26 Pacific
 
+Final locally qualified core-interface tree includes the local sample browser,
+shared single-voice preview/guarded placement, metered Piano position labels and
+the integration repairs found by hosted regression checks. Combined Node
+1,459/1,459 and coordinator native WebKit scope checks passed. The 63-scope
+hosted matrix and Pages gate remain required before merge; exact source and
+receipts are in INTEGRATION_QUALIFICATION.md. No physical-device or full-feature
+completion is inferred, and Arranger musical-time mapping remains separate.
+
 The second local increment adds the single-clip inspector, Zoom to selection,
 imported-Mixer exact gain/pan/master and attached-stem exact controls. The
 combined local source `6815fd2` passed 1,441 Node tests and five new native

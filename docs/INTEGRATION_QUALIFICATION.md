@@ -2,6 +2,60 @@
 
 ## Interface tracker round — December 26, 2026 (Pacific)
 
+### Final local core-interface candidate
+
+Local `1c1a512ea5cb989e905d5b07010802f26c254ebb`, tree
+`30ed0be76e1eb91ec87335d253ad649b43b2fa56`: full Node suite passed
+1,459/1,459, zero failures/skips (34.14s, Node 24.24.0). New native checks are
+wired into a 63-scope hosted matrix; all original checks remain present.
+
+The local sample browser uses only selected WAV files, keyboard navigation,
+continuous selected-file audition and explicit frame placement. One shared
+MediaPreviewPlayer serves both Arranger and audition; generation checks retire
+old sources/callbacks, one reader/cache coalesces navigation, and placement pins
+file identity plus project revision before adopting one undo step. No new
+session owner, backend, route or serialized project format is introduced.
+Linked/framed/session-tagged audition is disabled with an explanation. Audits
+repaired persisted-page restoration and retained every existing assertion.
+
+Coordinator task-local WebKit 26.0 passed the strict sample journey (ten switches,
+one context/one live source, stale-end refusal, explicit placement, original
+WAV/portable Undo/Redo), the full existing Arranger native suite, preview
+interruption/restart and exact output. Model stress includes 1,000 coalesced
+selections and 1,000 single-source switches. Physical audio/touch and owner-
+mediated embedded audition remain unqualified.
+
+Piano ruler, note ARIA positions and open context-menu labels now use the same
+validated project meter/formatPosition as transport. Eight bar.beat labels span
+the existing 32 steps without changing the 825 controls. The combined WebKit
+position and unchanged full focus/audition checks passed; Firefox position
+checks passed separately. Three new failure-first tests cover the prior beat5
+versus bar2.beat1 mismatch and all 160 meter/step combinations. Meter loads
+update labels in place without project/history writes or focus loss. Arranger
+remains frame/seconds based; adding a tempo/meter mapping is a separate decision.
+
+### Retained 112eb15 failures and verified local repairs
+
+Run 51969526704 passed Node; Chromium 59/61, Firefox 59/61 and WebKit 57/61 left
+Pages skipped. Newly caught regressions are retained, not relabeled as passes:
+numeric focus erased a canceled-stem warning, Remove focused a new Reset button,
+exact fields compressed on mobile, and a native dialog-close assertion ran
+before its asynchronous default action completed.
+
+Failure-first production-view tests now preserve cancellation feedback and reject
+the old pointer tail while allowing a fresh numerical edit. A stable removal
+marker restores the remaining Remove button (or import when empty). Exact rows
+wrap with 45px minima and the width assertion is strengthened from 40 to 44px.
+The native dialog test polls the unchanged closed-state condition.
+
+Coordinator task-local WebKit passed the complete original Bridge stem journey
+(PCM, bytes, peer history, stale gestures/recovery), original imported-Mixer
+keyboard/removal focus, strengthened exact-field layout and strict sticky
+Play/Stop. Existing close-up recording/refusal/quick-close/restoration checks
+also passed locally. This launcher uses the pinned Playwright 1.57 Debian WebKit
+bundle with prepared local libraries; it is not the hosted Ubuntu browser
+environment, and a current-head hosted pass is still mandatory before merging.
+
 ### Second combined interface increment — local qualification
 
 Local commit `6815fd2ee44590eeb8a7c3d0949d1480e68920da`, tree

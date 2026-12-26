@@ -32,6 +32,22 @@ function setup(t, respond = async () => {}) {
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 const gain='media-track-0-gain-exact', pan='media-track-0-pan-exact', master='media-master-gain-exact';
 
+test('focusing a numerical companion preserves the canceled-drag warning until a real edit',async t=>{
+  const ui=setup(t);
+  ui.draft('media-track-0-gain','0.5');
+  ui.state.revision++;
+  ui.view.render();
+  assert.match(ui.control('media-controls-status').textContent,/unfinished stem edit was canceled/);
+  ui.emit('media-track-0-gain','blur');
+  ui.emit(gain,'focus');
+  ui.control('media-track-0-gain').value='0.9';
+  ui.emit('media-track-0-gain','input');ui.emit('media-track-0-gain','change');await flush();
+  assert.equal(ui.calls.length,0,'the canceled pointer tail still cannot write');
+  assert.match(ui.control('media-controls-status').textContent,/unfinished stem edit was canceled/);
+  ui.emit(gain,'keydown',{key:'5',repeat:false});ui.control(gain).value='53';ui.emit(gain,'input');ui.emit(gain,'change');await flush();
+  assert.equal(ui.calls.length,1,'a fresh explicit numerical edit remains usable');
+});
+
 test('attached exact gain, signed pan and submix preserve one revision-pinned command per commit',async t=>{
   const ui=setup(t,async(command,state)=>{if(command.id)Object.assign(state.media.tracks[0],command.values);else state.media.masterGain=command.values.gain;state.revision++;});
   for(const [id,value,expected] of [[gain,'53',{gain:.53}],[pan,'-32',{pan:-.32}],[master,'64',{gain:.64}]]) {

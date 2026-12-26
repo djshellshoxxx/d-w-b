@@ -315,6 +315,7 @@ function render() {
     const remove = document.createElement('button');
     remove.className = 'button';
     remove.type = 'button';
+    remove.dataset.mediaRemove = '';
     remove.textContent = 'Remove track';
     remove.setAttribute('aria-label', 'Remove ' + track.name);
     remove.addEventListener('click', () => {
@@ -326,7 +327,7 @@ function render() {
       // Rendering replaces the strips; restore a useful keyboard focus position.
       const strips = $('media-tracks').children;
       const next = strips[Math.min(target, strips.length - 1)];
-      (next?.querySelector('button') || $('media-import')).focus();
+      (next?.querySelector('button[data-media-remove]') || $('media-import')).focus();
     });
     strip.append(remove);
     $('media-tracks').append(strip);
