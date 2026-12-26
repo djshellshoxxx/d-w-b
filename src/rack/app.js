@@ -8,12 +8,13 @@ import { BridgeController } from '../core/controller.js';
 import { safeSession } from '../core/session.js';
 import { openWorkspace, workspaceTarget } from '../workspace-navigation.js';
 import { scheduleDrum, voiceBus } from '../core/synthesis.js';
-import { RackStore, downloadRackFile } from './store.js';
+import { RackStore, downloadRackFile, rackBackupDownload } from './store.js';
 import { RackView } from './ui/chassis.js';
 import { CloseupManager } from './ui/closeup.js';
 import { h } from './ui/kit.js';
+import { setProp, setText } from './ui/dom.js';
 import { renderFront, preloadFronts } from './devices/index.js';
-import { RackModel, chooseDomain, focusDomain } from './app/rack-model.js';
+import { RackModel, chooseDomain, focusDomain, RACK_HELD_MESSAGE } from './app/rack-model.js';
 import { SessionHost } from './app/session-host.js';
 import { AudioHost } from './app/audio-host.js';
 import { TrayModel, StatusTray } from './app/status-tray.js';
@@ -27,6 +28,9 @@ import { getKind } from './core/device-kinds.js';
 const POLL_MS = 100;
 const SEQUENCE_STEP_MS = 140;
 const INFO_MS = 8000;
+const RACK_WAIT_NOTICE_MS = 1500;
+const RACK_RETRY_MS = 2000;
+const BLOCKED_MESSAGE = 'This page is read-only because the saved project of its session was not opened. Claim control to try again.';
 const MODIFIERS = ['shiftKey', 'metaKey', 'ctrlKey', 'altKey'];
 
 /** localStorage when the browser allows it (it can throw), else null. */
@@ -35,8 +39,8 @@ function safeLocalStorage(win) {
 }
 
 /** Offer text as a download. */
-function downloadText(doc, text, filename) {
-  const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+function downloadText(doc, { text, filename, type }) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
   const link = h('a', { href: url, download: filename, hidden: '' });
   doc.body.append(link);
   link.click();
@@ -63,6 +67,12 @@ export async function bootRack(options = {}) {
   // ------------------------------------------------------------------ models
   const tray = new TrayModel();
   const store = new RackStore({ session: sessionId, legacyStorage: safeLocalStorage(win) });
+  let saving = false;
+  store.addEventListener('status', event => {
+    const { state } = event.detail;
+    if (saving && (state === 'ready' || state === 'dirty')) for (const code of ['save-failed', 'rack-unsaved']) tray.clear(code); // a save went through
+    saving = state === 'saving';
+  });
   store.addEventListener('warning', event => tray.post({ code: event.detail.code, severity: event.detail.severity, message: event.detail.message }));
   const model = new RackModel({ store });
   const session = new SessionHost({ session: sessionId, create: id => new BridgeController(id) });
@@ -83,7 +93,14 @@ export async function bootRack(options = {}) {
   let queued = false;
   let timer = 0;
   let sequenceTimer = 0;
-  let reloading = false;
+  // Rack write access follows session ownership. Without Web Locks there is nothing to follow.
+  const locks = Boolean(win.navigator?.locks);
+  let taking = null;
+  let slowTake = false;
+  let releasing = false;
+  let handingBack = false;
+  let retryTimer = 0;
+  let unreadTimer = 0;
   let popOutKey = false;
   let noticeTimer = 0;
   const standing = { viewer: false };
@@ -108,8 +125,8 @@ export async function bootRack(options = {}) {
   const rackWritable = () => model.writable;
   const post = (message, severity = 'info', code = 'notice') => {
     tray.post({ code, slot: code === 'notice' ? 'notice' : undefined, severity, message });
+    if (code === 'notice') win.clearTimeout(noticeTimer); // it ran for the message that this one replaces
     if (code === 'notice' && severity === 'info') {
-      win.clearTimeout(noticeTimer);
       noticeTimer = win.setTimeout(() => tray.clear('notice'), INFO_MS);
     }
   };
@@ -160,21 +177,20 @@ export async function bootRack(options = {}) {
 
   function chrome() {
     const can = session.can();
-    undoButton.disabled = undoState('undo') === null;
-    redoButton.disabled = undoState('redo') === null;
-    studioButton.disabled = false;
-    const label = !session.ready ? 'Starting' : owner() ? 'Session owner' : 'Viewer (read-only)';
-    if (ownerBadge.textContent !== label) ownerBadge.textContent = label;
-    mount.dataset.owner = owner() ? '1' : '0';
-    mount.dataset.readonly = session.ready && !(owner() && rackWritable()) ? '1' : '0';
-    mount.dataset.night = uiState.nightMode ? '1' : '0';
+    setProp(undoButton, 'disabled', undoState('undo') === null);
+    setProp(redoButton, 'disabled', undoState('redo') === null);
+    // An owner is not ready until its rack is, except when the wait is long enough to be reported.
+    setText(ownerBadge, !session.ready || (owner() && taking && !slowTake) ? 'Starting' : owner() ? 'Session owner' : 'Viewer (read-only)');
+    setProp(mount.dataset, 'owner', owner() ? '1' : '0');
+    setProp(mount.dataset, 'readonly', session.ready && !(owner() && rackWritable()) ? '1' : '0');
+    setProp(mount.dataset, 'night', uiState.nightMode ? '1' : '0');
     const target = workspaceTarget('bridge', sessionId);
-    if (owner()) win.name = target; else if (win.name === target) win.name = '';
-    const viewer = session.ready && !owner();
+    if (owner()) setProp(win, 'name', target); else if (win.name === target) win.name = '';
+    const viewer = session.ready && !owner() && (session.controller.recoveryBlocked ? 'blocked' : 'viewer');
     if (viewer !== standing.viewer) {
       standing.viewer = viewer;
-      if (viewer) tray.post({ code: 'read-only', severity: 'warning', message: `Another Bridge page owns session "${sessionId}". This page is read-only.`, action: { id: 'claim', label: 'Claim control' } });
-      else tray.clear('read-only');
+      tray.clear('read-only');
+      if (viewer) tray.post({ code: 'read-only', severity: 'warning', message: `${viewer === 'blocked' ? `The saved project of session "${sessionId}" was not opened.` : `Another Bridge page owns session "${sessionId}".`} This page is read-only.`, action: { id: 'claim', label: 'Claim control' } });
     }
     studio?.render();
     return can;
@@ -198,6 +214,7 @@ export async function bootRack(options = {}) {
   }
 
   async function undoRedo(which) {
+    if (plugins?.unsaved) await plugins.persistAll({ includeOpen: true }); // an edit still on its way into the rack is the newest one
     const domain = undoState(which);
     const verb = which === 'undo' ? 'Undid' : 'Redid';
     if (!domain) { announce(`Nothing to ${which}.`); return false; }
@@ -218,11 +235,12 @@ export async function bootRack(options = {}) {
   function dispatch(command, meta = {}) {
     if (!view && !model.state) throw new Error('The rack is not ready yet.');
     const transient = isTransientCommand(command);
-    const route = routeCommand(command, model.state, owner() ? session.project : null);
+    // While starting, the values shown for the project are not the project's yet, so changes to those controls have to wait.
+    const route = routeCommand(command, model.state, owner() || model.starting ? session.project : null);
     try {
       if (route.project.length) {
         if (!owner()) {
-          const error = new Error('This page is read-only: another Bridge page owns this session. Claim control to edit.');
+          const error = new Error(session.ready ? 'This page is read-only: another Bridge page owns this session. Claim control to edit.' : 'The session is still starting, so this control cannot be changed yet. Try again in a moment.');
           error.code = 'read-only';
           throw error;
         }
@@ -234,6 +252,7 @@ export async function bootRack(options = {}) {
         if (applied.changed && !applied.transient) lastDomain = 'rack';
       }
     } catch (error) {
+      if (error?.code === 'read-only' && session.controller.recoveryBlocked) error.message = BLOCKED_MESSAGE; // no other page is the reason
       if (error?.code === 'read-only') post(error.message, 'warning', 'read-only-edit');
       paint({ force: true });
       throw error;
@@ -258,7 +277,7 @@ export async function bootRack(options = {}) {
     })
   });
   audio.addEventListener('change', () => {
-    if (audio.phase === 'ready' && plugins?.setRuntime) plugins.setRuntime(audio.runtime);
+    plugins?.setRuntime?.(audio.phase === 'ready' ? audio.runtime : null);
     schedulePaint({ poll: true });
   });
   audio.addEventListener('error', event => post(`Audio could not start: ${event.detail?.message ?? 'unknown error'}`, 'error', 'audio-failed'));
@@ -330,25 +349,38 @@ export async function bootRack(options = {}) {
     popOutRequested: () => popOutKey
   });
 
+  /** Report an import or reset, and the backup only when there is one. */
+  function replaced(done, { saved, backup }) {
+    if (saved) post(backup ? `${done} The previous rack was kept as a backup.` : done, 'info');
+    else post(`${done} It is not saved yet and there is no backup of the previous rack. Undo brings that rack back.`, 'warning', 'rack-unsaved');
+  }
+
   const rackTools = {
     writable: rackWritable,
-    exportFile: () => { downloadRackFile(model.state); post('Rack file downloaded.', 'info'); },
-    importFile: async file => {
-      const { migrated } = await model.importFile(file);
-      post(migrated ? 'Rack imported and migrated. The previous rack was kept as a backup.' : 'Rack imported. The previous rack was kept as a backup.', 'info');
+    // Plugins keep their settings to themselves until asked: bring the rack up to date before it is written out or replaced.
+    exportFile: async () => {
+      await plugins?.persistAll({ includeOpen: true });
+      downloadRackFile(model.state);
+      if (plugins?.unsaved) post('Rack file downloaded without the latest plug-in changes: audio is suspended, or the plug-in state is too large to store.', 'warning');
+      else post('Rack file downloaded.', 'info');
     },
-    reset: () => {
+    importFile: async file => {
+      await plugins?.persistAll({ includeOpen: true });
+      const result = await model.importFile(file);
+      replaced(result.migrated ? 'Rack imported and migrated.' : 'Rack imported.', result);
+    },
+    reset: async () => {
       if (!win.confirm('Reset the rack to the default layout? The current rack is kept as a backup and Undo brings it back.')) return;
-      model.resetToDefault();
-      post('Rack reset to the default layout.', 'info');
+      await plugins?.persistAll({ includeOpen: true });
+      replaced('Rack reset to the default layout.', await model.resetToDefault());
     },
     backups: () => store.listBackups(),
     downloadBackup: async slot => {
       const backup = await store.readBackup(slot);
       if (!backup) throw new Error('That backup is no longer available.');
-      downloadText(doc, backup.text, `daewaeb-rack-backup-${slot + 1}.txt`);
+      downloadText(doc, rackBackupDownload(slot, backup.text));
     },
-    status: () => `${store.status.state}${rackWritable() ? '' : ' (read-only)'}`,
+    status: () => (model.starting ? 'starting' : `${store.status.state}${rackWritable() ? '' : ' (read-only)'}`),
     syncStats: () => ({ running: Boolean(sync?.running), ...(sync?.stats ?? { peers: 0, commands: 0 }) })
   };
 
@@ -359,30 +391,78 @@ export async function bootRack(options = {}) {
   }
 
   async function afterOwnership() {
-    if (!owner()) return;
-    if (!rackWritable() && !reloading) {
-      reloading = true;
-      try { await model.reload(); } catch (error) { post(error?.message ?? 'The rack could not be reloaded.', 'error', 'rack-reload'); } finally { reloading = false; }
-    }
+    if (!owner()) { handRackBack(); return; }
+    if (!rackWritable()) await takeRack();
+    if (owner() && rackWritable()) for (const code of ['read-only-edit', 'rack-release']) tray.clear(code); // no longer true
+    readAgain();
     if (win.navigator?.userActivation?.hasBeenActive) gesture();
     paint({ poll: true });
   }
 
+  /** Wait for the rack lock and load what its previous holder saved. Concurrent callers share one wait. */
+  function takeRack() {
+    if (taking) return taking;
+    releasing = false; // taking over supersedes a handover that is still saving
+    const notice = win.setTimeout(() => {
+      slowTake = true;
+      post(RACK_HELD_MESSAGE, 'warning', 'rack-wait');
+      schedulePaint();
+    }, RACK_WAIT_NOTICE_MS);
+    const attempt = taking = model.takeOver()
+      .catch(error => { if (!destroyed) post(error?.message ?? 'The rack could not be reloaded.', 'error', 'rack-reload'); })
+      .finally(() => {
+        win.clearTimeout(notice);
+        tray.clear('rack-wait');
+        slowTake = false;
+        if (taking === attempt) taking = null;
+      });
+    return attempt;
+  }
+
+  /**
+   * A page that does not own the session must not keep the rack lock: the owner is waiting for it. A page that has just
+   * started as a viewer never had it, and only stops taking edits.
+   */
+  function handRackBack() {
+    if (!locks || !session.ready || destroyed || releasing || !(store.writer || taking || model.starting)) return;
+    releasing = true;
+    taking = null;
+    // The last thing each plugin reported goes into the rack while this page can still write it.
+    handingBack = true;
+    try { plugins?.persistNow(); } finally { handingBack = false; }
+    model.release()
+      .then(() => { tray.clear('rack-release'); }, error => {
+        if (owner()) return; // taken back meanwhile: nothing is being handed over
+        if (error?.code === 'conflict') {
+          tray.clear('rack-release');
+          post('Another page saved a newer rack, so the last rack changes of this page are not saved. Export the rack file here to keep them; Claim control replaces them with the newer rack.', 'error', 'rack-release');
+          return;
+        }
+        post(`${error?.message ?? 'The rack could not be saved.'} The rack has not been handed over.`, 'error', 'rack-release');
+        win.clearTimeout(retryTimer);
+        retryTimer = win.setTimeout(() => { if (!owner()) handRackBack(); }, RACK_RETRY_MS);
+      })
+      .finally(() => { releasing = false; });
+  }
+
   // ------------------------------------------------------------------ boot sequence
   const ready = (async () => {
-    await Promise.all([model.load(), preloadFronts().catch(() => {})]);
+    // Read only: the lock is taken after the session lock is won, so two pages cannot split the two.
+    await Promise.all([model.load({ write: !locks }), preloadFronts().catch(() => {})]);
     try {
       const host = await import('./devices/plugin-controller.js');
       plugins = new host.PluginController({
-        runtime: null, getState: () => model.state, dispatch: (command, meta) => dispatch(command, meta),
-        services: { confirm: async message => win.confirm(String(message)) }
+        // While the rack is handed back nothing may paint: that ends the audio, and with it what the next plugin still holds.
+        runtime: null, getState: () => model.state, dispatch: (command, meta) => (handingBack ? model.apply(command, meta) : dispatch(command, meta)),
+        services: { confirm: async message => win.confirm(String(message)), canStore: () => (owner() || handingBack) && rackWritable(), applyRack: () => paint(), onStored: () => { model.flush().catch(() => {}); } }
       });
       plugins.on?.('status', () => schedulePaint({ poll: true }));
     } catch {
       plugins = null;
       post('Plug-in hosting is not available in this build.', 'info', 'plugins-missing');
     }
-    closeup = new CloseupManager({ root: mount, background: shell, session: sessionId });
+    closeup = new CloseupManager({ root: mount, background: shell, session: sessionId,
+      onBlocked: title => post(`The browser blocked the pop-out window of ${title}. Open it from the rack and choose Pop out again.`, 'warning') });
     studio = new StudioDialog({ root: mount, session, getStats: () => (owner() ? session.stats() : null), rack: rackTools });
     view = new RackView(rackEl, {
       getState: () => current ?? shown(),
@@ -403,14 +483,37 @@ export async function bootRack(options = {}) {
     paint({ poll: true });
     studio.render();
     await session.start();
+    tray.clear('read-only-edit'); // until here it said that the session is still starting
     await afterOwnership();
     paint({ poll: true });
   })();
 
   // ------------------------------------------------------------------ wiring
-  model.addEventListener('change', () => schedulePaint());
+  model.addEventListener('change', event => {
+    // The rack on screen is the stored one again, or is being saved: none of these is true any more.
+    if (event.detail.reason === 'load' && !model.unread) {
+      for (const code of ['storage-unavailable', 'save-failed', 'rack-unsaved']) tray.clear(code);
+      // While there was none to read, the old Effects layout may have taken its place.
+      for (const code of ['legacy-migrated', 'legacy-invalid', 'legacy-unreadable']) if (!model.loaded.warnings.some(item => item.code === code)) tray.clear(code);
+    }
+    readAgain();
+    schedulePaint();
+  });
+  /**
+   * While the stored rack cannot be read, edits stay in this page only: keep trying, so that they get saved. Also before
+   * the first one, because the rack on screen may not be the stored one.
+   */
+  function readAgain() {
+    if (unreadTimer || destroyed || !model.unread || !rackWritable()) return;
+    unreadTimer = win.setTimeout(() => {
+      unreadTimer = 0;
+      if (rackWritable() && !destroyed) model.takeOver().catch(() => {}).finally(readAgain);
+    }, RACK_RETRY_MS);
+  }
   model.addEventListener('save-error', event => post(event.detail?.message ?? 'The rack could not be saved.', 'error', 'save-failed'));
-  session.addEventListener('change', () => { audio.checkOwnership(); schedulePaint({ poll: true }); afterOwnership().catch(() => {}); });
+  model.addEventListener('discarded', event => post(event.detail, 'warning', 'rack-discarded'));
+  // The rack first: a page that lost the session stores what its plugins hold, and ending the audio drops that.
+  session.addEventListener('change', () => { afterOwnership().catch(() => {}); audio.checkOwnership(); schedulePaint({ poll: true }); });
   session.addEventListener('peers', () => schedulePaint({ poll: true }));
   session.addEventListener('midi', () => studio?.render());
   session.addEventListener('busy', () => schedulePaint());
@@ -439,20 +542,31 @@ export async function bootRack(options = {}) {
 
   const startPolling = () => { win.clearInterval(timer); timer = win.setInterval(() => { paint({ poll: true }); }, POLL_MS); };
   const onVisibility = () => {
-    if (doc.visibilityState === 'hidden') { win.clearInterval(timer); timer = 0; model.flush().catch(() => {}); } else { startPolling(); paint({ poll: true }); }
+    if (doc.visibilityState !== 'hidden') { startPolling(); paint({ poll: true }); return; }
+    win.clearInterval(timer);
+    timer = 0;
+    // The last moment a mobile page is sure to get: store what the plugins last reported at once, then what they answer now.
+    plugins?.persistNow();
+    model.flush().catch(() => {});
+    plugins?.persistAll({ includeOpen: true }).catch(() => {});
   };
   doc.addEventListener('visibilitychange', onVisibility);
   if (doc.visibilityState !== 'hidden') startPolling();
 
   win.addEventListener('beforeunload', event => {
-    if (session.hasUnsavedWork() || model.dirty) { event.preventDefault(); event.returnValue = ''; }
+    plugins?.persistNow();
+    // A write that has started is not safe yet: leaving now would abort it, although nothing is pending any more.
+    if (session.hasUnsavedWork() || model.dirty || store.status.state === 'saving' || plugins?.unsaved) { event.preventDefault(); event.returnValue = ''; }
   });
   win.addEventListener('pagehide', () => {
     destroyed = true;
     win.clearInterval(timer);
     win.clearInterval(sequenceTimer);
+    win.clearTimeout(retryTimer);
+    win.clearTimeout(unreadTimer);
     sync?.stop();
     closeup?.destroy();
+    plugins?.dispose(); // stores the plugin settings, so before the audio, the session and the rack store go
     audio.dispose();
     session.dispose();
     model.close();

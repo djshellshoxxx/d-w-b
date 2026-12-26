@@ -8,6 +8,7 @@ import {
   panel, wireLifecycle, ensureDeviceStyles, h, ladder, lcd, chip, linkStatus, tintPanel, sectionItems, control, register, decorateKnob, scaleMarks, jack
 } from './draw/parts.js';
 import { lcdRow } from './draw/format.js';
+import { setProp, setText } from '../ui/dom.js';
 
 /** Kind id. */
 export const KIND = 'monitor';
@@ -97,8 +98,8 @@ export function front(ctx) {
   const paint = (dev, t, m) => {
     const split = typeof t?.peakL === 'number' || typeof t?.peakR === 'number';
     const mono = typeof t?.peak === 'number' ? t.peak : typeof m?.peak === 'number' ? m.peak : 0;
-    tagL.textContent = split ? 'L' : 'MIX';
-    lineR.hidden = !split;
+    setText(tagL, split ? 'L' : 'MIX');
+    setProp(lineR, 'hidden', !split);
     rowL.set(split ? (t.peakL ?? 0) : mono);
     rowR.set(split ? (t.peakR ?? 0) : 0);
     display.set(readoutText(dev.params?.level ?? descriptor.params.level.initial, t, m));

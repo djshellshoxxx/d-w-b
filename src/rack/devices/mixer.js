@@ -8,6 +8,7 @@ import {
   panel, wireLifecycle, makeAction, ensureDeviceStyles, h, ladder, chip, linkStatus, tintPanel, sectionItems, control, register, rail,
   decorateKnob, scaleMarks, jack, button, onInput, subpanel
 } from './draw/parts.js';
+import { setProp, setText } from '../ui/dom.js';
 
 /** Kind id. */
 export const KIND = 'mixer';
@@ -131,9 +132,8 @@ export function front(ctx) {
 
   const paint = (_dev, t, m) => {
     strips.forEach((s, i) => {
-      const nm = stripName(i, t);
-      if (s.name.textContent !== nm) s.name.textContent = nm;
-      s.name.title = t?.channels?.[i]?.id ? `Channel ${i + 1}: ${t.channels[i].id}` : `Channel ${i + 1}`;
+      setText(s.name, stripName(i, t));
+      setProp(s.name, 'title', t?.channels?.[i]?.id ? `Channel ${i + 1}: ${t.channels[i].id}` : `Channel ${i + 1}`);
       s.meter.set(t?.channels?.[i]?.peak ?? 0);
     });
     masterMeter.set(typeof t?.master === 'number' ? t.master : typeof m?.peak === 'number' ? m.peak : 0);

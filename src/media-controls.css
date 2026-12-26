@@ -14,7 +14,7 @@
 .media-controls-help { margin-top: 5px; }
 .media-controls-status { min-height: 20px; margin-top: 12px; }
 .media-submix { display: flex; align-items: center; gap: 24px; border-bottom: 1px solid #69776b77; padding-bottom: 14px; }
-.media-submix > label { flex: 0 1 280px; }
+.media-submix > .media-control-group { flex: 0 1 280px; }
 .media-submix p { flex: 1; }
 .media-stem { display: grid; grid-template-columns: minmax(120px, 1.1fr) minmax(100px, 1fr) minmax(100px, 1fr) auto; gap: 18px; align-items: center; padding: 14px 0; border-bottom: 1px solid #69776b44; }
 .media-stem h3 { margin: 0; overflow-wrap: anywhere; font-size: 13px; }
@@ -24,6 +24,10 @@
 .media-controls input:disabled { opacity: .5; cursor: not-allowed; }
 .media-stem-buttons { display: flex; gap: 6px; }
 .media-controls .button { min-height: 38px; }
+.media-control-group { min-width: 0; }
+.media-exact-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.media-controls .media-exact-row input[type=number] { width: 6ch; flex: 1 1 6ch; min-width: 45px; min-height: 45px; }
+.media-controls .media-exact-row .button { flex: 1 1 64px; min-width: 45px; min-height: 45px; }
 @media (max-width: 800px) {
   .media-stem { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 10px 16px; }
   .media-stem h3 { grid-column: 1 / -1; }
@@ -31,7 +35,7 @@
 @media (max-width: 500px) {
   .media-controls.panel, .tool-shell .media-controls.panel { padding: 18px 14px; }
   .media-submix { flex-direction: column; align-items: stretch; gap: 8px; }
-  .media-submix > label { flex-basis: auto; }
+  .media-submix > .media-control-group { flex-basis: auto; }
   .media-stem { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .media-stem-buttons { grid-column: 1 / -1; }
   .media-stem-buttons .button { flex: 1; }

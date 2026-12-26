@@ -2,7 +2,7 @@
 // bar.beat.tick, tempo, signature, project name, save and session state; transport keys (Play, Pause, Stop,
 // Loop, Click, Panic); tempo data encoder; master level; project keys (New, Open, Save, Undo, Redo,
 // Checkpoints, Attach mix, Export); twelve session LEDs (lit only for a peer whose handshake completed);
-// phones jack + level on the front. Keys emit actions, the app implements them. Params: tempo, level,
+// phones jack + level on the front (no feed yet, so the level knob is disabled). Keys emit actions, the app implements them. Params: tempo, level,
 // hp-level. Telemetry: see live-contract `bridge`. Missing readings show an em dash. MIT licence.
 import {
   panel, wireLifecycle, makeAction, ensureDeviceStyles, ledRow, h, tintPanel, sectionItems, stateKey, button, keyGlyph, setKeyDisabled,
@@ -10,6 +10,7 @@ import {
 } from './draw/parts.js';
 import { formatBbt, formatClock, formatBpm } from './draw/format.js';
 import { EM_DASH } from './draw/scene.js';
+import { setAttr, setText } from '../ui/dom.js';
 
 /** Kind id. */
 export const KIND = 'bridge';
@@ -61,14 +62,14 @@ export function spec(device, descriptor) {
     units: descriptor.units, name: device.name ?? descriptor.name, model: descriptor.model, deviceId: device.id,
     theme: { finish: 'black', accent: '#ffb000', legend: '#ffb000' },
     sections: [
-      { caption: 'Time', grow: 2, items: [{ type: 'screen', id: 'display', w: 98, h: 58, kind: 'vfd', tint: 'amber', label: 'Bridge display' }] },
+      { caption: 'Time', grow: 2, items: [{ type: 'screen', id: 'display', w: 184, h: 62, kind: 'vfd', tint: 'amber', label: 'Bridge display' }] },
       { caption: 'Transport', items: [{ type: 'spacer', w: 44, h: 28 }] },
       { caption: 'Tempo', items: [
         { type: 'knob', param: 'tempo', label: 'Tempo', style: 'encoder', size: 22, min: descriptor.params.tempo.min, max: descriptor.params.tempo.max, step: 1, initial: descriptor.params.tempo.initial, unit: ' BPM', value: v('tempo') }] },
       { caption: 'Output', items: [
         { type: 'knob', param: 'level', label: 'Master', style: 'skirt', size: 16, cap: 'silver', min: 0, max: 1, step: 0.01, initial: descriptor.params.level.initial, value: v('level') },
-        { type: 'knob', param: 'hp-level', label: 'Level', size: 10, cap: 'silver', min: 0, max: 1, step: 0.01, initial: descriptor.params['hp-level'].initial, value: v('hp-level') },
-        { type: 'jack', param: 'headphone', portType: 'audio', dir: 'out', shape: 'trs', label: 'Phones' }] },
+        { type: 'knob', param: 'hp-level', label: 'Level', disabled: 'The Bridge has no headphone feed yet', size: 10, cap: 'silver', min: 0, max: 1, step: 0.01, initial: descriptor.params['hp-level'].initial, value: v('hp-level') },
+        { type: 'jack', param: 'headphone', portType: 'audio', dir: 'out', shape: 'trs', label: 'Phones', title: 'No feed: nothing is sent to this output' }] },
       { caption: 'Project', items: [{ type: 'spacer', w: 80, h: 40 }] }
     ]
   };
@@ -95,12 +96,13 @@ export function front(ctx) {
   const rowOf = (attrs, ...kids) => h('div', { class: 'dwb-dev-vfdrow', ...attrs }, ...kids);
   const sp = (key, text = '') => h('span', { 'data-k': key, text });
   const refs = { elapsed: sp('elapsed'), bpm: sp('bpm'), sig: sp('sig'), project: sp('project'), save: sp('save'), session: sp('session'), mix: sp('mix'), linked: sp('linked') };
-  const field = (label, ref) => h('span', {}, h('span', { class: 'dim', text: `${label} ` }), ref);
+  refs.project.classList.add('name');
+  const field = (label, ref, attrs = {}) => h('span', attrs, h('span', { class: 'dim', text: `${label} ` }), ref);
   const grid = h('div', { class: 'dwb-dev-vfdgrid', style: { 'grid-template-columns': '1fr' } },
     seg.el,
-    rowOf({ 'data-split': '1' }, field('ELAPSED', refs.elapsed), field('TEMPO', refs.bpm), field('SIG', refs.sig)),
+    rowOf({ 'data-split': '1' }, field('ELAPSED', refs.elapsed, { 'data-wide': '1' }), field('TEMPO', refs.bpm), field('SIG', refs.sig)),
     rowOf({ 'data-split': '1', 'data-rule': '1' }, refs.project, refs.save),
-    rowOf({ 'data-split': '1' }, h('span', {}, refs.session), h('span', {}, h('span', { class: 'dim', text: 'LINKS ' }), refs.linked, h('span', { class: 'dim', text: '  MIX ' }), refs.mix)));
+    rowOf({ 'data-split': '1' }, h('span', {}, refs.session), h('span', {}, h('span', { class: 'dim', text: 'LINKS ' }), refs.linked, h('span', { 'data-wide': '1' }, h('span', { class: 'dim', text: '  MIX ' }), refs.mix))));
   el.dwb.byId.get('display').mount(grid);
 
   // --- transport
@@ -141,10 +143,9 @@ export function front(ctx) {
   const paint = (dev, t) => {
     const d = displayModel(t);
     seg.set(d.bbt);
-    refs.elapsed.textContent = d.elapsed; refs.bpm.textContent = d.bpm; refs.sig.textContent = d.sig; refs.project.textContent = d.project;
-    refs.save.textContent = d.save; refs.save.className = d.saveState === 'on' ? '' : d.saveState === 'bad' ? 'bad' : d.saveState === 'warn' ? 'warn' : 'dim';
-    refs.session.textContent = d.session; refs.session.className = d.sessionState === 'on' ? '' : d.sessionState === 'warn' ? 'warn' : 'dim';
-    refs.linked.textContent = d.linked; refs.mix.textContent = d.mix;
+    for (const key of ['elapsed', 'bpm', 'sig', 'project', 'save', 'session', 'linked', 'mix']) setText(refs[key], d[key]);
+    setAttr(refs.save, 'class', d.saveState === 'on' ? '' : d.saveState === 'bad' ? 'bad' : d.saveState === 'warn' ? 'warn' : 'dim');
+    setAttr(refs.session, 'class', d.sessionState === 'on' ? '' : d.sessionState === 'warn' ? 'warn' : 'dim');
     play.setLamp(t?.playing === true);
     pause.setLamp(t?.paused === true);
     stop.setLamp(t !== null && t?.playing === false && t?.paused !== true);

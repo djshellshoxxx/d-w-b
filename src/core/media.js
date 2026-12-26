@@ -17,22 +17,24 @@ function validRate(rate) {
   return Number.isInteger(rate) && rate >= MEDIA_LIMITS.minSampleRate && rate <= MEDIA_LIMITS.maxSampleRate;
 }
 
-export function decodePcm16Wav(bytes) {
+// Every check decodePcm16Wav makes, without reading a sample: any 16-bit code is a valid sample, so the chunk layout
+// alone decides whether a file is accepted. The optional range inspects one WAV in place inside a larger package.
+export function inspectPcm16Wav(bytes, byteOffset = 0, byteLength = bytes?.byteLength) {
   requireMedia(bytes instanceof ArrayBuffer, 'Select a WAV byte buffer.');
-  requireMedia(bytes.byteLength >= 44 && bytes.byteLength <= MEDIA_LIMITS.maxFileBytes, 'WAV file size is outside supported limits.');
-  const view = new DataView(bytes);
+  requireMedia(byteLength >= 44 && byteLength <= MEDIA_LIMITS.maxFileBytes, 'WAV file size is outside supported limits.');
+  const view = new DataView(bytes, byteOffset, byteLength);
   // FourCCs are byte sequences; big-endian reads avoid per-chunk string/array allocations.
   requireMedia(view.getUint32(0) === 0x52494646 && view.getUint32(8) === 0x57415645 &&
-    view.getUint32(4, true) === bytes.byteLength - 8, 'Invalid RIFF/WAVE size or header.');
+    view.getUint32(4, true) === byteLength - 8, 'Invalid RIFF/WAVE size or header.');
   let format = null;
   let data = null;
   let offset = 12;
-  while (offset < bytes.byteLength) {
-    requireMedia(bytes.byteLength - offset >= 8, 'Truncated WAV chunk header.');
+  while (offset < byteLength) {
+    requireMedia(byteLength - offset >= 8, 'Truncated WAV chunk header.');
     const length = view.getUint32(offset + 4, true);
     const start = offset + 8;
     const next = start + length + (length % 2);
-    requireMedia(next <= bytes.byteLength, 'Truncated WAV chunk.');
+    requireMedia(next <= byteLength, 'Truncated WAV chunk.');
     const tag = view.getUint32(offset);
     if (tag === 0x666d7420) { // 'fmt '
       requireMedia(!format && length >= 16, 'Invalid or duplicate WAV format chunk.');
@@ -54,13 +56,19 @@ export function decodePcm16Wav(bytes) {
   requireMedia(format && data && data.length > 0 && data.length % format.align === 0, 'Missing or incomplete PCM audio.');
   const frames = data.length / format.align;
   requireMedia(frames <= format.sampleRate * MEDIA_LIMITS.maxSeconds, 'WAV exceeds the 60 second import limit.');
-  const channels = Array.from({ length: format.channels }, () => new Float32Array(frames));
+  return { sampleRate: format.sampleRate, channelCount: format.channels, frames, start: data.start, align: format.align };
+}
+
+export function decodePcm16Wav(bytes) {
+  const { sampleRate, channelCount, frames, start, align } = inspectPcm16Wav(bytes);
+  const view = new DataView(bytes);
+  const channels = Array.from({ length: channelCount }, () => new Float32Array(frames));
   for (let frame = 0; frame < frames; frame++) {
     for (let channel = 0; channel < channels.length; channel++) {
-      channels[channel][frame] = view.getInt16(data.start + frame * format.align + channel * 2, true) / 32768;
+      channels[channel][frame] = view.getInt16(start + frame * align + channel * 2, true) / 32768;
     }
   }
-  return { sampleRate: format.sampleRate, channels };
+  return { sampleRate, channels };
 }
 
 export async function readPcm16Wav(file) {

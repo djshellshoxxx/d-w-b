@@ -12,6 +12,11 @@ on:
         default: false
 permissions:
   contents: read
+# A newer pull request push replaces the run it supersedes. Main and manual
+# publication runs each get their own group, so they are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   node:
     runs-on: ubuntu-latest
@@ -68,7 +73,7 @@ jobs:
           pactl set-default-sink daewaeb_ci
           pactl list short sinks
           echo 'PULSE_SINK=daewaeb_ci' >> "$GITHUB_ENV"
-      - run: python scripts/browser-smoke.py ${{ matrix.browser }}
+      - run: python scripts/browser-smoke.py ${{ matrix.browser }} --jobs 3
   pages-package:
     name: Pages package and project-path smoke
     needs: [node, browser]

@@ -3,14 +3,14 @@
 // time per control, an exclusive "replacing" state for whole-project changes, error notices, MIDI statistics,
 // coalesced project edits (one undo step per knob gesture) and the unload guard. Takes the controller as a seam, so
 // the logic runs in node against a fake. MIT licence.
+import { GESTURE_MS } from '../core/history.js';
 import { RateCounter } from './live.js';
 
 /** Messages the controller reports that mean something went wrong (same rule as the old Bridge page). */
 export const ERROR_STATUS = /failed|unavailable|did not respond|invalid/i;
 
 const MIDI_LOG = 8;
-/** Edits of one control closer together than this are one gesture (one project undo step). */
-export const GESTURE_MS = 600;
+export { GESTURE_MS }; // one gesture = one project undo step
 const hex = byte => byte.toString(16).padStart(2, '0').toUpperCase();
 
 /**
@@ -41,7 +41,7 @@ export function availability(controller, { ready, pending = new Set(), replacing
     claim: Boolean(ready && controller && !controller.migrating) && idle('claim'),
     renderBundle: Boolean(ready) && idle('renderBundle'),
     migrate: editable && Boolean(controller?.canMigrateRecovery?.()) && idle('migrate'),
-    restore: editable && Boolean(controller?.snapshots?.previous) && idle('restore'),
+    restore: editable && Boolean(controller?.snapshots?.previous ?? controller?.snapshots?.damagedPrevious) && idle('restore'),
     // Cancellation changes no recovery data and must remain reachable while
     // the active owner is migrating or replacing a project (#62 contract).
     panic: writable && Boolean(controller?.host?.active) && !controller.bridgeClosed,
@@ -209,6 +209,7 @@ export class SessionHost extends EventTarget {
     if (this.#disposed || (name && this.#pending.has(name)) || (exclusive && this.#replacing)) return false;
     if (name) this.#pending.add(name);
     if (exclusive) this.#replacing = true;
+    if (name === 'claim') this.#lastStatus = ''; // whoever asks again gets an answer, also when it is the same one
     this.#emit('busy');
     let ok = false;
     try {
@@ -245,21 +246,25 @@ export class SessionHost extends EventTarget {
       if (continuing) await c.undo();
       const before = c.revision;
       await c.dispatch(command);
-      this.#gesture = { key: c.revision === before ? g.key : key || null, revision: c.revision, at: this.#now() };
+      // Back at the start value the undo above removed the gesture's own step and the command changed nothing. The
+      // gesture ends here, or its next move would undo the edit made before it.
+      this.#gesture = c.revision === before
+        ? { key: null, revision: -1, at: 0 }
+        : { key: key || null, revision: c.revision, at: this.#now() };
     }));
     this.#chain = run.catch(() => false);
     return run;
   }
 
   /**
-   * Whether closing the page would lose work: unsaved project changes, an action still running or a recovery
-   * migration in flight.
+   * Whether closing the page would lose work: unsaved project changes, an attached mix that the browser has lost and
+   * only this page still holds, an action still running or a recovery migration in flight.
    * @returns {boolean}
    */
   hasUnsavedWork() {
     const c = this.#controller;
     if (this.#disposed || !this.#ready) return false;
-    return Boolean(c.dirty && c.writable) || this.busy || Boolean(c.migrating);
+    return Boolean(c.writable && (c.dirty || c.store?.needsRewrite)) || this.busy || Boolean(c.migrating);
   }
 
   /**

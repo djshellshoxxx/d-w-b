@@ -1,5 +1,78 @@
 # Roadmap and engineering ledger
 
+## Interface and ergonomics round — 2026-12-26 Pacific
+
+Final locally qualified core-interface tree includes the local sample browser,
+shared single-voice preview/guarded placement, metered Piano position labels and
+the integration repairs found by hosted regression checks. Combined Node
+1,459/1,459 and coordinator native WebKit scope checks passed. The 63-scope
+hosted matrix and Pages gate remain required before merge; exact source and
+receipts are in INTEGRATION_QUALIFICATION.md. No physical-device or full-feature
+completion is inferred, and Arranger musical-time mapping remains separate.
+
+The second local increment adds the single-clip inspector, Zoom to selection,
+imported-Mixer exact gain/pan/master and attached-stem exact controls. The
+combined local source `6815fd2` passed 1,441 Node tests and five new native
+Firefox scopes; original WAV bytes and existing history/authority contracts are
+retained. Independent audits caught retired-index and restored-focus tail
+defects and added failure-first regressions. This is local qualification,
+not integration or whole-feature/device completion. Exact receipts, failed
+hosted results and current merge gates remain in INTEGRATION_QUALIFICATION.md.
+
+Owner-authorized parallel work starts from correction #82 `b5755950f48a5ff13dcb39147b96ad7b5c405598`
+on successor #79, not the held predecessor PRs. The coordinator owns integration,
+this ledger and qualification records. Disjoint implementation claims: browser
+qualification scripts (`browser_qa`); built-in Mixer exact inputs/history and
+focused tests (`interface_audit`); Audio Editor interruption and scoped standalone
+sticky transport (`ergonomics_audit`). Each uses an isolated local worktree;
+source reviewers exchange the bounded changes before integration.
+
+Acceptance: preserve existing authority/history/media safeguards; demonstrate
+failure-first fixes, meaningful Node/browser regressions and bounded stress;
+require current-head Node/Chromium/Firefox/WebKit/Pages gates before a guarded
+merge. Preserve main-only manual Pages publication and acknowledge existing Wiki
+sync on cumulative guide integration. Evidence and limitations are recorded in
+`INTEGRATION_QUALIFICATION.md` and the Interface, Ergonomics and QA Tracker Page.
+
+Whole-feature acceptance remains open. Selection-aware inspector, continuous
+sample audition/navigation/placement, consistent musical position plus Zoom to
+Selection, imported-media/attached-stem exact fields, physical touch/audio,
+screen-reader and sustained device-load acceptance require distinct evidence.
+An adjacent existing control or automated viewport test does not close them.
+
+## Corrections on top of the successor — 2026-12-24
+
+[Draft #82](https://github.com/djshellshoxxx/d-w-b/pull/82) targets #79 and
+holds every correction found since; there is no other open correction branch.
+
+- #62 recovery checks that the Rack merge had replaced with older ones are back.
+- #66: the Piano Roll grid is one Tab stop and its audition column is reachable.
+- #77: Drift delay repeats at the exact set time, offline and live.
+- Rack faceplates fit at desktop and phone widths; a knob gesture is one undo
+  step; controls that had no effect are off and say why.
+- Close-ups ask before they drop a running take or an unsaved edit, and save a
+  pending edit first.
+- Browser recovery resumes after a failed write; an interrupted take is never
+  reported as complete.
+- Quick clicks, clock steps, background tabs and a failed migration no longer
+  undo other edits, refuse Play or silence the Bridge.
+- The live Rack mix has the balance of the WAV export (Keys and Drums are about
+  3 dB quieter live than before; exports are unchanged), one Mixer plays the
+  project, and the metronome is audible.
+- Plugin settings are kept without pressing Store. A plugin's held notes end on
+  Stop, Panic, bypass and a pulled cable, each MIDI jack plays its own part, and
+  notes start on their sample while the page is not blocked for longer than
+  about 40 ms.
+- Session and Rack control stay together in one tab, Rack backups import, and a
+  Rack that storage cannot deliver stays on screen as unsaved work.
+- The tools ask before a file or a new take replaces work that no file holds.
+- A Rack at rest writes nothing to the page.
+- Project edits no longer decode, copy or store an attached mix again. When the
+  browser loses a stored mix, the intact project is offered without it and
+  nothing is written over.
+
+Evidence and limits are in [qualification evidence](INTEGRATION_QUALIFICATION.md).
+
 ## Reviewed recovery and Rack successor — 2026-12-19
 
 [Draft #79](https://github.com/djshellshoxxx/d-w-b/pull/79) consolidates #62/#78
@@ -11,8 +84,8 @@ and [independent review](INTEGRATION_REVIEW.md). This supersedes the historical
 source-work freeze for the authorized successor, while keeping the old heads
 intact. The milestone's full Node suite passed 1,006 tests; native recovery and
 Rack cable behavior were demonstrated on explicitly identified cached browsers.
-Mandatory pinned browser/Pages gates and #77 delay correction remain pre-merge
-requirements. No main merge or production publication is claimed.
+Mandatory pinned browser/Pages gates and #77 delay correction (now in #82) remain
+pre-merge requirements. No main merge or production publication is claimed.
 
 ## Release inventory
 

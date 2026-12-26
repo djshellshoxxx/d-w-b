@@ -173,24 +173,25 @@ def check_bridge_media_loop(browser, origin):
         page.on('console', lambda message: collect_trace('owner', message))
         page.on('pageerror', lambda error: errors.append(str(error)))
         open_rack(page, origin, session='media-loop-ui')
-        # Observe actual position renders, not a fixed sleep that could pass without ticking.
+        # Count actual renders, not a fixed sleep that could pass without ticking. A stopped rack writes nothing, so a
+        # render shows only in the readings it took; twelve are more than a second, in which every unit is painted again.
         label_stability = page.evaluate("""() => new Promise(resolve => {
             const bridge = document.querySelector('.dwb-unit[data-device="bridge"]');
             const label = bridge.querySelector('.dwb-cell:has(> .dwb-btn[data-action="play"]) .dwb-legend');
-            const position = bridge.querySelector('[aria-label="Bar, beat, tick"] .dwb-sr');
             const node = label.firstChild;
-            let ticks = 0;
-            const observer = new MutationObserver(() => {
-                if (++ticks >= 3) finish();
-            });
+            let ticks = 0, live = window.__dawRack.live;
             const finish = () => {
-                observer.disconnect(); clearTimeout(timer);
+                clearInterval(watch); clearTimeout(timer);
                 resolve({ticks, stable: node !== null && label.firstChild === node});
             };
-            const timer = setTimeout(finish, 5000);
-            observer.observe(position, {childList:true});
+            const watch = setInterval(() => {
+                if (window.__dawRack.live === live) return;
+                live = window.__dawRack.live;
+                if (++ticks >= 12) finish();
+            }, 10);
+            const timer = setTimeout(finish, 10000);
         })""")
-        assert label_stability['ticks'] >= 3, 'Bridge stats timer did not tick three times'
+        assert label_stability['ticks'] >= 12, 'Bridge stats timer did not tick twelve times'
         assert label_stability['stable'], 'Unchanged Play label replaced its text node during stats rendering'
         fixture = page.evaluate("""async () => {
             const {createProject} = await import('/src/core/project.js');

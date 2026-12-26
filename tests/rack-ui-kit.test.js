@@ -2,7 +2,7 @@
 // postMessage gatekeepers. No DOM needed: kit.js and closeup.js only touch `document` inside functions. MIT licence.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lcdDots, segmentCells, ladderLit } from '../src/rack/ui/kit.js';
+import { lcdDots, segmentCells, ladderLit, setControlDisabled } from '../src/rack/ui/kit.js';
 import { buildEmbedUrl, buildPopoutUrl, parseEmbedMessage, EMBED_MESSAGES } from '../src/rack/ui/closeup.js';
 
 const ORIGIN = 'https://daewaeb.example';
@@ -83,4 +83,39 @@ test('parseEmbedMessage: origin, source and shape are all checked', () => {
   assert.equal(parseEmbedMessage(null, { origin: ORIGIN, source: win }), null);
   assert.equal(parseEmbedMessage({ origin: ORIGIN, source: null, data: { source: 'dwb-embed', type: 'ready' } }, { origin: ORIGIN, source: null }), null, 'no live iframe');
   assert.deepEqual([...EMBED_MESSAGES], ['ready', 'close', 'title']);
+});
+
+// Just enough of an element: capture listeners run before the control's own bubble listeners, as in browsers.
+const fakeControl = () => {
+  const attrs = {}, listeners = [];
+  return {
+    dataset: {}, title: '', attrs,
+    setAttribute(k, v) { attrs[k] = v; }, getAttribute: k => attrs[k] ?? null, removeAttribute(k) { delete attrs[k]; if (k === 'title') this.title = ''; },
+    addEventListener(type, fn, capture) { listeners.push({ type, fn, capture: capture === true || capture?.capture === true }); },
+    dispatch(type, extra = {}) {
+      let stopped = false;
+      const e = { type, ...extra, defaultPrevented: false, preventDefault() { e.defaultPrevented = true; }, stopImmediatePropagation() { stopped = true; } };
+      let reached = false;
+      for (const l of [...listeners.filter(x => x.capture), { type, fn: () => { reached = true; } }]) if (l.type === type && !stopped) l.fn(e);
+      return { reached, prevented: e.defaultPrevented };
+    }
+  };
+};
+
+test('setControlDisabled: no pointer, wheel, key or double-click effect, and says why', () => {
+  const control = fakeControl();
+  setControlDisabled({ control }, true, 'Not connected');
+  assert.equal(control.attrs['aria-disabled'], 'true');
+  assert.equal(control.dataset.disabled, '1');
+  assert.equal(control.title, 'Not connected');
+  for (const type of ['pointerdown', 'click', 'dblclick']) assert.equal(control.dispatch(type).reached, false, type);
+  assert.deepEqual(control.dispatch('wheel', { deltaY: 1 }), { reached: false, prevented: false }, 'the page may still scroll');
+  for (const key of ['Enter', ' ', 'F2', 'Delete', 'Backspace', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End']) {
+    assert.equal(control.dispatch('keydown', { key }).reached, false, key);
+  }
+  assert.deepEqual(control.dispatch('keydown', { key: 'Tab' }), { reached: true, prevented: false }, 'focus is not trapped');
+  setControlDisabled({ control }, false);
+  assert.equal(control.attrs['aria-disabled'], 'false');
+  assert.equal(control.title, '');
+  assert.equal(control.dispatch('pointerdown').reached, true);
 });

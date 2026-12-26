@@ -144,7 +144,7 @@ function nodeClass() {
       });
     }
 
-    /** Events carry absolute AudioContext-clock seconds in `time` (null/past = next block): { type:'note_on'|'note_off'|'param'|'midi', time, key, velocity, channel, id, value, bytes }. */
+    /** Events carry absolute AudioContext-clock seconds in `time` (null/past = next block): { type:'note_on'|'note_off'|'param'|'midi', time, key, velocity, channel, id, value, bytes }. { type:'cancel', time, channel|null } takes back the notes waiting for `time` or later. */
     schedule(...events) {
       if (this.disposed || this.failed || !events.length) return 0;
       const room = LIMITS.maxEventsInFlight - (this.#sent - this.#consumed - this.#dropped);

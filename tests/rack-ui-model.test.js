@@ -3,14 +3,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  paramDef, valueToNorm, snapValue, normToValue, formatValue, parseValue, dragNorm, keyNorm, wheelNorm,
+  paramDef, valueToNorm, snapValue, normToValue, formatValue, parseValue, dragNorm, keyNorm, wheelNorm, nudgeValue,
   FINISHES, ITEM_TYPES, SPEC_LIMITS, itemFootprint, normalizeSpec,
   COMPACT_DESIGN_MM, cheekPx, planRack, earPx, effectiveSide, cabinetAtX, insertionFor, keyboardMove, moveStops, stepMove,
   jackShape, CABLE_COLORS, hashSeed, cableColor, cableKind, groupRearPorts, indexCables, jackName, portPhrase, connectionRows, portOptions, decodePortValue,
   sagDrop, cableCurve, cubicPoint, curvePathD, plugAngle, clampToRect, keyedDiff, describeRemoval
 } from '../src/rack/ui/model.js';
 import { createDefaultRack, previewRemove } from '../src/rack/core/rack-state.js';
-import { getKind } from '../src/rack/core/device-kinds.js';
+import { getKind, DEVICE_KINDS } from '../src/rack/core/device-kinds.js';
 import { computeLayout, U_MM, RACK_WIDTH_MM } from '../src/rack/core/geometry.js';
 
 const near = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps, `${a} vs ${b}`);
@@ -383,4 +383,54 @@ test('describeRemoval turns previewRemove into dialog text', () => {
   assert.equal(empty.summary, 'Remove X. It has no cables.');
   assert.equal(empty.canReconnect, false);
   assert.match(describeRemoval({ name: 'Y', removed: [plan.removed[0]], simple: false, replacements: [] }, phrase).summary, /1 cable will/);
+});
+
+const byKey = (value, key, def, shift = false) => nudgeValue(value, keyNorm(key, { norm: valueToNorm(value, def), def, shift }), def);
+const byWheel = (value, deltaY, def, fine = false) => nudgeValue(value, wheelNorm({ norm: valueToNorm(value, def), deltaY, def, fine }), def);
+
+test('nudgeValue: a log curve near its minimum still moves by one step (synth attack and release)', () => {
+  const attack = paramDef(getKind('synth').params.attack);
+  assert.equal(byKey(0.01, 'ArrowUp', attack), 0.015);
+  assert.equal(byKey(0.01, 'ArrowDown', attack), 0.005);
+  assert.equal(byWheel(0.01, -100, attack), 0.015);
+  assert.equal(byKey(0.005, 'ArrowDown', attack), 0.005, 'the ends stay put');
+  const release = paramDef(getKind('synth').params.release);
+  let v = release.max;
+  for (let i = 0; i < 1000 && v > release.min; i++) v = byKey(v, 'ArrowDown', release);
+  assert.equal(v, release.min);
+});
+
+test('nudgeValue: fine adjust never does nothing, and never goes the wrong way', () => {
+  const tempo = paramDef(getKind('bridge').params.tempo);
+  assert.equal(byKey(120, 'ArrowUp', tempo, true), 121);
+  assert.equal(byWheel(120, 100, tempo, true), 119);
+  const unit = paramDef({ min: 0, max: 1, step: 0.01 });
+  assert.equal(byKey(0.5, 'ArrowDown', unit, true), 0.49);
+  assert.ok(byKey(0.503, 'ArrowUp', unit, true) > 0.503, 'an off-grid value moves in the requested direction');
+  assert.equal(nudgeValue(0.5, valueToNorm(0.5, unit), unit), 0.5, 'no requested move, no change');
+});
+
+test('nudgeValue: every rack parameter responds to arrows, Shift and the fine wheel', () => {
+  const stuck = [];
+  for (const kind of Object.keys(DEVICE_KINDS)) {
+    for (const [name, raw] of Object.entries(getKind(kind).params)) {
+      const def = paramDef(raw);
+      for (const v of [def.min, def.initial, def.max]) {
+        for (const up of [true, false]) {
+          if (up ? v === def.max : v === def.min) continue;
+          for (const next of [byKey(v, up ? 'ArrowUp' : 'ArrowDown', def), byKey(v, up ? 'ArrowUp' : 'ArrowDown', def, true), byWheel(v, up ? -1 : 1, def, true)]) {
+            if (up ? !(next > v) : !(next < v)) stuck.push(`${kind}.${name} ${v} ${up ? 'up' : 'down'}`);
+          }
+        }
+      }
+    }
+  }
+  assert.deepEqual(stuck, []);
+});
+
+test('a spec item keeps the reason it is disabled', () => {
+  const spec = { units: 1, sections: [{ items: [{ type: 'knob', disabled: 'Not available' }, { type: 'knob' }] }] };
+  const [a, b] = normalizeSpec(spec).sections[0].items;
+  assert.equal(a.disabled, 'Not available');
+  assert.equal(b.disabled, undefined);
 });

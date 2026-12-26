@@ -119,7 +119,8 @@ def run_case(browser, origin, kind, field, before, source):
     finally:
         context.close()
 
-def check_text_authority_probe(browser, origin):
+def check_text_authority(browser, origin):
+    """R236: typed project names and tempos."""
     source = (ROOT / 'src/tools.js').read_bytes()
     count = 0
     for kind in ('mixer', 'piano-roll'):
@@ -129,11 +130,21 @@ def check_text_authority_probe(browser, origin):
                 count += 1
     assert count == 8
     print('R236: 8/8 native production text-authority regressions passed', flush=True)
+
+
+def check_held_range_authority(browser, origin):
+    """R242 and R246: a held knob, overlapping keys and focus re-entry."""
+    source = (ROOT / 'src/tools.js').read_bytes()
     for kind in ('mixer', 'piano-roll'):
         check_held_range_case(browser, origin, kind, source)
     for kind in ('mixer', 'piano-roll'):
         for variant in ('overlap', 'refocus'):
             check_keyboard_boundary_case(browser, origin, kind, source, variant)
+
+
+def check_pointer_authority(browser, origin):
+    """R249: a drag across attach and detach."""
+    source = (ROOT / 'src/tools.js').read_bytes()
     for kind in ('mixer', 'piano-roll'):
         for transition in ('attach', 'detach'):
             for mixed in (False, True):

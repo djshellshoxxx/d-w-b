@@ -10,6 +10,7 @@
 import { getKind } from '../core/device-kinds.js';
 import { h, knob, led, lcd } from '../ui/kit.js';
 import { EM_DASH, buildFront, fillSpacer, registerControls, makeKnob, mountScreen, readLive, ensureStyles, decorateKnob, marksFor } from './c2-common.js';
+import { setAttr, setProp, setText } from '../ui/dom.js';
 
 /** Actions the plugin host fronts can emit (the PluginController handles all of them). */
 export const HOST_ACTIONS = Object.freeze([
@@ -46,7 +47,7 @@ const HOST_CSS = `
 .c2-box { position: relative; display: flex; flex-direction: column; gap: calc(1.2 * var(--mm)); padding: calc(1.4 * var(--mm)) calc(1.8 * var(--mm)) calc(1.8 * var(--mm)); border: 1px solid rgba(var(--ink-rgb), .3); border-radius: calc(1 * var(--mm)); background: rgba(0,0,0,.18); }
 .c2-box > .c2-title { margin: 0; }
 .c2-row { display: flex; align-items: stretch; gap: calc(1.2 * var(--mm)); min-width: 0; }
-.c2-row > .dwb-lcd { flex: 0 0 auto; }
+.c2-row > .dwb-lcd { flex: 0 1 auto; min-width: 0; }
 .c2-enc__slot .dwb-legend { font-size: max(8px, calc(2.1 * var(--mm))); letter-spacing: 0; }
 .c2-select, .c2-url { box-sizing: border-box; flex: 1.8 1 0; min-width: 0; min-height: max(24px, calc(6.4 * var(--mm))); padding: 2px 4px; font: 700 max(10px, calc(2.6 * var(--mm)))/1.2 var(--font); color: #e9f3ff; background: #0b0d10; border: 1px solid rgba(255,255,255,.35); border-radius: 3px; letter-spacing: .03em; text-overflow: ellipsis; }
 .c2-select:focus-visible, .c2-url:focus-visible { outline: 2px solid var(--select); outline-offset: 1px; }
@@ -141,18 +142,21 @@ export function viewModel(status, device, o = {}) {
       break;
     }
     default:
-      story = { ...base, mode: 'empty', title: 'No plugin loaded', sub: format, body: format === 'WAM 2' ? 'Choose a bundled plugin on the right, or paste a module URL.' : 'Choose a bundled plugin on the right, or load a .wasm / .wclap file.' };
+      // A stored plugin that is not running (no audio yet) is not "no plugin": say why, and let it be removed.
+      if (st?.reason) story = { ...base, mode: 'empty', title: 'Plugin not started', sub: format, body: st.reason };
+      else story = { ...base, mode: 'empty', title: 'No plugin loaded', sub: format, body: format === 'WAM 2' ? 'Choose a bundled plugin on the right, or paste a module URL.' : 'Choose a bundled plugin on the right, or load a .wasm / .wclap file.' };
   }
   if (st?.audio === 'suspended' && (running || state === 'loading')) { story.banner = 'Audio suspended'; story.bannerAction = 'resume'; }
   else if (bypassed && running) story.banner = 'Bypassed: the plugin is not processing audio';
+  else if (st?.notice && !editorVisible) story.banner = String(st.notice);
   const lamps = {
     plugin: state === 'ready' ? { text: 'Plugin running', color: 'green', lit: true } : state === 'loading' ? { text: 'Plugin loading', color: 'amber', lit: true }
-      : state === 'failed' ? { text: 'Plugin failed', color: 'red', lit: true } : state === 'unsupported' ? { text: 'Unsupported', color: 'amber', lit: true } : { text: 'No plugin', color: 'green', lit: false },
+      : state === 'failed' ? { text: 'Plugin failed', color: 'red', lit: true } : state === 'unsupported' ? { text: 'Unsupported', color: 'amber', lit: true } : { text: st?.reason ? 'Not started' : 'No plugin', color: 'green', lit: false },
     engine: st?.audio === 'running' ? { text: 'Audio running', color: 'green', lit: true } : st?.audio === 'suspended' ? { text: 'Audio suspended', color: 'amber', lit: true } : { text: `Audio ${EM_DASH}`, color: 'green', lit: false },
     bypass: bypassed ? { text: 'Bypassed', color: 'amber', lit: true } : { text: 'In circuit', color: 'green', lit: false }
   };
   const loaded = state === 'ready';
-  const hasPlugin = state !== 'empty';
+  const hasPlugin = state !== 'empty' || Boolean(st?.reason);
   const bytes = st?.stateBytes;
   return {
     ...story, editorVisible, lamps,
@@ -291,7 +295,7 @@ export function buildHostFront(ctx, cfg) {
     b.addEventListener('click', () => { if (!disabled) onPress(); });
     const api = {
       el: b,
-      setDisabled(on, why) { disabled = on === true; if (disabled) { b.setAttribute('aria-disabled', 'true'); if (why) b.title = why; } else { b.removeAttribute('aria-disabled'); b.title = title; } }
+      setDisabled(on, why) { disabled = on === true; setAttr(b, 'aria-disabled', disabled ? 'true' : null); if (!disabled || why) setAttr(b, 'title', disabled ? why : title); }
     };
     keys.push(api);
     return api;
@@ -331,7 +335,7 @@ export function buildHostFront(ctx, cfg) {
 
   // ---- preset / state
   const display = lcd({ cols: 12, rows: 2, tint: 'amber', label: 'Plugin and preset', text: 'NO PLUGIN   \n----        ' });
-  const storeKey = key('Store', () => fire('plugin-save'), 'Store the plugin state in the rack so it is restored with the project');
+  const storeKey = key('Store', () => fire('plugin-save'), 'Store the plugin state in the rack now. Changes are also stored on their own a moment after you make them.');
   storeKey.el.classList.add('c2-key--fit');
   const presetBox = h('div', { class: 'c2-box', role: 'group', 'aria-label': 'Preset and state' }, h('span', { class: 'c2-title', 'aria-hidden': 'true', text: 'PRESET / STATE' }), h('div', { class: 'c2-row' }, display.el, storeKey.el));
 
@@ -411,24 +415,24 @@ export function buildHostFront(ctx, cfg) {
     const sig = JSON.stringify([vm, encs.map(e => [e.id, e.value]), catalogue.length]);
     if (sig === lastSignature) return;
     lastSignature = sig;
-    root.dataset.mode = vm.mode;
-    title.textContent = vm.title;
-    sub.textContent = vm.sub; sub.hidden = !vm.sub;
-    body.textContent = vm.body;
-    meta.textContent = vm.meta; meta.hidden = !vm.meta;
-    acts.hidden = !(vm.mode === 'failed' || vm.mode === 'unsupported');
-    retryBtn.hidden = !vm.can.retry;
-    banner.hidden = !vm.banner;
-    bannerText.textContent = vm.banner;
-    resume.hidden = vm.bannerAction !== 'resume';
-    if (!vm.editorVisible) { msg.hidden = false; if (!mount.firstChild) mount.hidden = true; }
+    setProp(root.dataset, 'mode', vm.mode);
+    setText(title, vm.title);
+    setText(sub, vm.sub); setProp(sub, 'hidden', !vm.sub);
+    setText(body, vm.body);
+    setText(meta, vm.meta); setProp(meta, 'hidden', !vm.meta);
+    setProp(acts, 'hidden', !(vm.mode === 'failed' || vm.mode === 'unsupported'));
+    setProp(retryBtn, 'hidden', !vm.can.retry);
+    setProp(banner, 'hidden', !vm.banner);
+    setText(bannerText, vm.banner);
+    setProp(resume, 'hidden', vm.bannerAction !== 'resume');
+    if (!vm.editorVisible) { setProp(msg, 'hidden', false); if (!mount.firstChild) setProp(mount, 'hidden', true); }
     for (const [key, node] of Object.entries(lampNodes)) {
       const lamp = vm.lamps[key];
-      node.l.el.dataset.color = lamp.color;
+      setProp(node.l.el.dataset, 'color', lamp.color);
       node.l.set(lamp.lit);
-      node.text.textContent = lamp.text;
+      setText(node.text, lamp.text);
     }
-    stateBox.setAttribute('aria-label', `Host status: ${vm.lamps.plugin.text}, ${vm.lamps.engine.text}, ${vm.lamps.bypass.text}`);
+    setAttr(stateBox, 'aria-label', `Host status: ${vm.lamps.plugin.text}, ${vm.lamps.engine.text}, ${vm.lamps.bypass.text}`);
     openKey.setDisabled(!vm.can.open, 'There is no closed editor to open');
     closeKey.setDisabled(!vm.can.close, 'The editor is not open');
     unloadKey.setDisabled(!vm.can.unload, 'No plugin is loaded');
@@ -443,7 +447,7 @@ export function buildHostFront(ctx, cfg) {
       const d = encs.find(x => x.id === enc.id);
       if (d && enc.knob.control.dataset.active !== '1') enc.knob.set(d.value, { silent: true });
     }
-    screenApi.root.dataset.state = vm.mode;
+    setProp(screenApi.root.dataset, 'state', vm.mode);
   }
 
   const baseDestroy = el.dwb.destroy;

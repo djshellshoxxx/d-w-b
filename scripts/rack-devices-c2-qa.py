@@ -30,6 +30,7 @@ import queue
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 
 from playwright.sync_api import sync_playwright
@@ -40,9 +41,8 @@ VIEWPORTS = {'compact': (390, 844), 'rack': (1440, 900)}
 AXE_CANDIDATES = [
     os.environ.get('AXE_CORE', ''),
     str(ROOT / 'node_modules/axe-core/axe.min.js'),
-    '/tmp/claude-0/s/754520404339/scratchpad/qa/node_modules/axe-core/axe.min.js',
 ]
-DEFAULT_SHOTS = '/tmp/claude-0/s/754520404339/scratchpad/shots/devices'
+DEFAULT_SHOTS = str(Path(tempfile.gettempdir()) / 'dwb-qa-shots' / 'devices-c2')
 
 # unit id -> (device kind, descriptor params reachable on the front, knob that is also dragged)
 UNITS = {

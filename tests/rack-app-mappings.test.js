@@ -1,11 +1,11 @@
 // Rack app: parameter mapping, overlay and command routing (src/rack/app/mappings.js). MIT licence.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createDefaultRack, RackHistory } from '../src/rack/core/rack-state.js';
+import { applyCommand as applyRack, createDefaultRack, RackHistory } from '../src/rack/core/rack-state.js';
 import { createProject, applyCommand as applyProject } from '../src/core/project.js';
 import {
   mappingOf, isProjectParam, projectValue, paramCommand, coalesceKey, overlayProject, createOverlayCache, routeCommand,
-  isTransientCommand, freshState, WAVEFORMS
+  isTransientCommand, freshState, ownsProject, WAVEFORMS
 } from '../src/rack/app/mappings.js';
 
 const project = () => createProject();
@@ -87,6 +87,31 @@ test('routeCommand sends mapped knob moves to the project and plain ones to the 
   const unknown = routeCommand({ type: 'setParam', id: 'nope', param: 'tempo', value: 1 }, state, p);
   assert.ok(unknown.rack, 'unknown devices are left to the rack core to reject');
   assert.deepEqual(routeCommand(null, state, p), { rack: null, project: [] });
+});
+
+test('only the first mixer in device order stands for the project; further mixers are plain rack units', () => {
+  const p = applyProject(project(), { type: 'track.set', id: project().tracks[0].id, values: { gain: 0.42 } });
+  const two = applyRack(rack(), { type: 'duplicate', id: 'mixer', routing: 'none' }).state;
+  const at = (state, id) => state.devices.find(d => d.id === id);
+  const shown = overlayProject(two, p);
+  assert.equal(at(shown, 'mixer').params.gain1, 0.42);
+  assert.equal(at(shown, 'mixer-2'), at(two, 'mixer-2'), 'the second mixer shows its own values');
+  assert.equal(ownsProject(two, at(two, 'mixer')), true);
+  assert.equal(ownsProject(two, at(two, 'mixer-2')), false);
+  for (const id of ['bridge', 'synth', 'eq']) assert.equal(ownsProject(two, at(two, id)), true, id);
+  for (const [param, value] of [['gain1', 0.1], ['pan2', 1], ['mute1', 1], ['solo2', 1], ['master', 0.2]]) {
+    const first = routeCommand({ type: 'setParam', id: 'mixer', param, value }, two, p);
+    assert.equal(first.rack, null, param);
+    assert.equal(first.project.length, 1, param);
+    const second = { type: 'setParam', id: 'mixer-2', param, value };
+    assert.deepEqual(routeCommand(second, two, p), { rack: second, project: [] }, param);
+  }
+  const batch = { type: 'batch', commands: [{ type: 'setParam', id: 'mixer', param: 'gain1', value: 0.3 }, { type: 'setParam', id: 'mixer-2', param: 'gain1', value: 0.4 }] };
+  const split = routeCommand(batch, two, p);
+  assert.deepEqual([split.project.length, split.rack.commands], [1, [batch.commands[1]]]);
+  const alone = applyRack(two, { type: 'removeDevice', id: 'mixer' }).state;
+  assert.equal(at(overlayProject(alone, p), 'mixer-2').params.gain1, 0.42, 'the next mixer takes over');
+  assert.equal(routeCommand({ type: 'setParam', id: 'mixer-2', param: 'gain1', value: 0.1 }, alone, p).rack, null);
 });
 
 test('transient commands are exactly select, setView and flip (alone or batched)', () => {

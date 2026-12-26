@@ -176,6 +176,21 @@ export function wheelNorm({ norm, deltaY, def, fine = false }) {
   return clamp(norm + dir * (stepped ? def.step / span : fine ? 0.001 : 0.01), 0, 1);
 }
 
+/**
+ * The value a key press or wheel notch asks for. `norm` is what keyNorm / wheelNorm returned; when that move is
+ * too small to change the snapped value (fine adjust, the flat end of a log curve) the value moves one step instead.
+ * @param {number} value current value
+ * @param {number} norm requested normalised position
+ * @param {ParamDef} def
+ * @returns {number}
+ */
+export function nudgeValue(value, norm, def) {
+  const next = normToValue(norm, def);
+  const dir = Math.sign(norm - valueToNorm(value, def));
+  if (dir === 0 || def.step <= 0 || Math.sign(next - value) === dir) return next;
+  return snapValue(value + dir * def.step, def);
+}
+
 // ------------------------------------------------------------------ panel spec -> model
 
 /** Finish names accepted by `theme.finish`. */
@@ -225,6 +240,7 @@ function normalizeItem(raw, where) {
   const item = { type: raw.type, label: str(raw.label), param: str(raw.param, 40) || undefined, action: str(raw.action, 40) || undefined, id: str(raw.id, 40) || undefined };
   if (raw.bind !== undefined) item.bind = str(raw.bind, 60);
   if (raw.title) item.title = str(raw.title, 80);
+  if (raw.disabled) item.disabled = str(raw.disabled, 80);
   switch (raw.type) {
     case 'knob':
       item.size = num(raw.size, 6, 40, 12);

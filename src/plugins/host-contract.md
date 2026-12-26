@@ -87,7 +87,7 @@ params          [{id:String, name, module?, min, max, default, stepped, enum?:[{
 latencySamples  number (WCLAP: the plugin's own latency extension; WAM: hint, see below)
 on(type, fn) -> unsubscribe     off(type, fn)      types: 'status' 'params' 'state' 'latency' 'gui' 'error'
 setParam(id, value, t?)  getParam(id)  await refreshParams()
-send(bytes, t?)  noteOn(...)  noteOff(...)  allNotesOff(t?)      MIDI; `t` = context time in seconds (see timing)
+send(bytes, t?)  noteOn(...)  noteOff(...)  allNotesOff(t?)      MIDI; `t` = context time in seconds (see timing). midiAhead: see MIDI
 saveState() -> Uint8Array       await refreshState() -> Uint8Array       await loadState(bytes) -> boolean
 createGui(container, size?) -> Promise<handle>      destroyGui()      await parameterPanel()
 await sync()    await settle()    dispose()   (idempotent, synchronous)   await release()   (dispose + wait until the processor is gone)
@@ -99,6 +99,9 @@ await sync()    await settle()    dispose()   (idempotent, synchronous)   await 
 **MIDI.** `send` accepts `[status,d1,d2]`, `{status,d1,d2}`, `{key, velocity(0..1), channel}` or a bare key number; channel messages 0x80..0xEF only
 (no sysex). WCLAP: note on/off/choke become CLAP note events, CC/pitch bend/aftertouch become `clap_event_midi`. WAM: `wam-midi` events. A velocity-0 note-on
 is a note-off for WCLAP (the WAM gets the bytes as sent; the host's held-note tracker treats it as a release). `allNotesOff` releases **every channel** that has a held note (note-off for each tracked note, then CC 123 on each involved channel).
+CC 120/123 at `t` (one channel) and `allNotesOff(t)` (all) first take back the note events that wait for `t` or later, then release every note that has not
+ended by `t`, also one whose note-off was among those taken back. Parameter changes and other MIDI stay queued. `midiAhead` is `true` when the instance can do this,
+so notes may be sent before they are due; without it, send a note at its time, or it sounds after the "all notes off".
 
 **State.** `saveState()` is synchronous and returns the last **cached** blob; the plugin's own state call is asynchronous (a worklet round trip). A caller
 that must save the live state (project save, export) does `await instance.refreshState()` first. The rack shim currently calls `saveState()` only
@@ -125,6 +128,9 @@ inspection workers and revokes blob URLs. QA S8 loads and disposes a plugin 20 t
 - **WCLAP:** each quantum the processor splits its `process()` calls at the frames of the queued events (`MAX_SPLITS = 32` per quantum; beyond that the rest
   go along with in-call time offsets). Result: parameter changes and notes land on the exact stamped sample for plugins that apply all events at the start
   of a call too. Measured offsets are 0 samples at render quantum 128, 256, 1024 and 4096.
+- **Taking notes back.** WCLAP: a `cancel` event (`{type, time, channel|null}`) acts when it reaches the processor and removes the waiting `note_*` events from that frame on.
+  Events it removes count as consumed. WAM: `clearEvents()` empties the whole queue, so the host schedules everything else again. With cross-origin isolation the SDK
+  sends events through shared memory, where `clearEvents()` does not reach them; `midiAhead` is `false` there.
 - **WAM:** the SDK's parameter manager *interpolates to a stamped value from the previous event on that parameter*. A lone future event would therefore be
   a long ramp. `setParam(id, v, t)` emits an anchor event (the previous value) one sample earlier, so the change is a step at `t`; `{ramp:true}` keeps the SDK's ramp.
 - **Offline rendering (important).** On an `OfflineAudioContext`, a message posted from the main thread **before `startRendering()`** may be processed after

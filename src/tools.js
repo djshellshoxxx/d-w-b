@@ -6,6 +6,9 @@ import { renderTrackPreview } from './core/engine.js';
 import { bindWorkspaceLink, workspaceTarget } from './workspace-navigation.js';
 import { safeSession } from './core/session.js';
 import { MediaControlsView } from './media-controls.js';
+import { bindExactMixerControl } from './exact-mixer-control.js';
+import { historyButtonLabel, historyShortcut, restoreHistoryFocus } from './tool-history-controls.js';
+import { bindStickyTransport } from './sticky-transport.js';
 
 const kind = document.body.dataset.tool;
 const isPiano = kind === 'piano-roll';
@@ -31,6 +34,7 @@ const pendingRanges = new Map();
 const textDrafts = new Map();
 let pendingActions = 0;
 let unloadGuardActive = false;
+const exactMixerControls = [];
 
 // A checkpoint is not durable until its transaction completes. Pending UI
 // commands, throttled sliders and uncommitted text also count as unsaved work.
@@ -72,9 +76,9 @@ function pianoMarkup() {
       <div class="field piano-zoom" role="group" aria-label="Time zoom"><span>Zoom <output id="piano-zoom-value" class="control-readout mono">100%</output></span><div class="piano-zoom-keys"><button class="button" id="piano-zoom-out" aria-label="Zoom out">−</button><button class="button" id="piano-zoom-fit" aria-label="Fit pattern to screen">Fit</button><button class="button" id="piano-zoom-in" aria-label="Zoom in">+</button></div></div>
       <div class="piano-edit-actions" role="group" aria-label="Pattern history"><button class="button" id="piano-undo" disabled>Undo</button><button class="button" id="piano-redo" disabled>Redo</button><button class="button" id="clear-notes">Clear notes</button></div>
     </div>
-    <p class="sr-only" id="grid-help">Use arrow keys to move between notes and steps. Press Space or Enter to add or remove a note. Press the context menu key, or long-press, for note actions. Use the keys at the left to audition notes.</p>
-    <div class="piano-monitor screen-housing"><div class="screen-header"><p id="pattern-meter">8 beats · 1/16 grid · meter 4/4</p><span class="mono" id="note-count"></span></div><div class="piano-scroll" id="piano-scroll"><div class="piano-grid" id="piano-grid" role="grid" aria-label="Eight-beat piano roll" aria-describedby="grid-help"></div></div><div class="screen-footer"><span>NOTE MATRIX</span><span>TOUCH · MOUSE · KEYBOARD</span></div></div>
-    <div class="piano-footer"><span>Click or tap to add or remove · long-press or right-click for note actions · pinch or Ctrl+wheel to zoom · arrow keys to navigate · Space to toggle</span></div><p class="piano-save-state" id="piano-save-state" role="status">Local recovery not yet checked</p>
+    <p class="sr-only" id="grid-help">The grid is one Tab stop. Use arrow keys to move between notes, steps and the audition keys at the left. Home and End move to the first and last step; Control plus Home or End moves to a grid corner. Press Space or Enter to add or remove a note, or to audition a key. Press the context menu key, or long-press, for note actions.</p>
+    <div class="piano-monitor screen-housing"><div class="screen-header"><p id="pattern-meter">8 beats · 1/16 grid · meter 4/4</p><span class="mono" id="note-count"></span></div><div class="piano-scroll" id="piano-scroll" tabindex="-1"><div class="piano-grid" id="piano-grid" role="grid" aria-label="Eight-beat piano roll" aria-describedby="grid-help"></div></div><div class="screen-footer"><span>NOTE MATRIX</span><span>TOUCH · MOUSE · KEYBOARD</span></div></div>
+    <div class="piano-footer"><span>Click or tap to add or remove · long-press or right-click for note actions · pinch or Ctrl+wheel to zoom · arrow keys to navigate, including audition keys · Space or Enter to toggle or audition</span></div><p class="piano-save-state" id="piano-save-state" role="status">Local recovery not yet checked</p>
     <div class="piano-menu" id="piano-note-menu" role="menu" aria-label="Note actions" hidden></div>
   </section>`;
 }
@@ -82,7 +86,7 @@ function pianoMarkup() {
 function channelMarkup(id, name, description, index) {
   const master = id === 'master';
   return `<section class="channel-strip ${master ? 'master-strip' : ''}" data-channel="${id}">
-    <div class="channel-heading"><div class="channel-kicker">${master ? 'STEREO OUTPUT' : `CHANNEL / 0${index}`}</div><h3>${name}</h3><p class="channel-description">${description}</p><div class="gain-display"><span class="display-label">Fader level</span><output id="${id}-gain-value" class="channel-gain-value mono"></output></div></div>
+    <div class="channel-heading"><div class="channel-kicker">${master ? 'STEREO OUTPUT' : `CHANNEL / 0${index}`}</div><h3>${name}</h3><p class="channel-description">${description}</p><div class="gain-display"><span class="display-label">Fader level</span><output id="${id}-gain-value" class="channel-gain-value mono"></output></div><div class="channel-exact-controls"><label class="field" for="${id}-gain-exact">Gain %<input id="${id}-gain-exact" type="number" min="0" max="100" step="1" aria-label="${name} gain percent"></label><button class="button" id="${id}-gain-reset" type="button" aria-label="Reset ${name} gain">Reset gain</button>${master ? '' : `<label class="field" for="${id}-pan-exact">Pan % · L − / R +<input id="${id}-pan-exact" type="number" min="-100" max="100" step="1" aria-label="${name} pan percent"></label><button class="button" id="${id}-pan-reset" type="button" aria-label="Reset ${name} pan">Center pan</button>`}</div></div>
     <div class="waveform-area screen-housing"><div class="screen-header"><span>AUDIO SCOPE</span><span>${master ? 'MIX' : 'PRE-FADER'}</span></div><div class="waveform"><canvas id="${id}-waveform" width="1024" height="192" role="img" aria-label="${name} rendered audio waveform"></canvas><div class="waveform-playhead" id="${id}-wavehead"></div><span class="waveform-message" id="${id}-wave-message">Rendering waveform…</span></div><div class="waveform-caption"><span>${master ? 'Rendered mix' : 'Synthesized audio · before fader'}</span><span id="${id}-duration" class="mono"></span></div></div>
     <div class="fader-area"><label class="sr-only" for="${id}-gain">${name} volume</label><input id="${id}-gain" class="channel-gain" type="range" min="0" max="1" step="0.01" aria-orientation="vertical"><div class="meter-display"><div class="channel-meter" role="meter" aria-label="${name} live peak" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="${id}-meter"><span class="channel-meter-fill" id="${id}-meter-fill"></span></div><div class="meter-ticks mono" aria-hidden="true"><span>0</span><span>−12</span><span>−24</span><span>−36</span><span>−48</span></div></div></div>
     ${master ? '<p class="channel-master-note">Stereo output<br>All connected tools</p>' : `<label class="field channel-pan" for="${id}-pan"><span>Pan <output id="${id}-pan-value" class="control-readout mono"></output></span><input type="range" id="${id}-pan" min="-1" max="1" step="0.01"></label><div class="channel-buttons"><button class="button" id="${id}-mute" aria-pressed="false" aria-label="Mute ${name}">Mute</button><button class="button" id="${id}-solo" aria-pressed="false" aria-label="Solo ${name}">Solo</button></div>`}
@@ -91,7 +95,7 @@ function channelMarkup(id, name, description, index) {
 }
 
 function mixerMarkup() {
-  return `<section class="panel mixer-workspace" id="mixer-workspace"><div class="tool-panel-head"><div><div class="rack-engraving">MX–02 / STEREO CONSOLE</div><h2>Channel rack</h2><p>Two built-in tracks · one stereo master</p></div><div class="mixer-layout-toggle" role="group" aria-label="Mixer layout"><button class="button" id="layout-vertical" aria-pressed="true">Vertical</button><button class="button" id="layout-horizontal" aria-pressed="false">Horizontal</button></div></div>
+  return `<section class="panel mixer-workspace" id="mixer-workspace"><div class="tool-panel-head"><div><div class="rack-engraving">MX–02 / STEREO CONSOLE</div><h2>Channel rack</h2><p>Two built-in tracks · one stereo master</p></div><div class="mixer-edit-actions" role="group" aria-label="Mixer history"><button class="button" id="mixer-undo" disabled>Undo</button><button class="button" id="mixer-redo" disabled>Redo</button></div><div class="mixer-layout-toggle" role="group" aria-label="Mixer layout"><button class="button" id="layout-vertical" aria-pressed="true">Vertical</button><button class="button" id="layout-horizontal" aria-pressed="false">Horizontal</button></div></div>
     <div class="mixer-channels">${channelMarkup('master', 'Master', 'Stereo bus', 0)}${channelMarkup('keys', 'Keys', 'Built-in synthesizer', 1)}${channelMarkup('drums', 'Drums', 'Built-in drum sequence', 2)}</div>
     <div class="mixer-footer">Vertical keeps the classic faders together. Horizontal reveals rendered audio inside each channel. Both layouts control the same mix.</div>
   </section>`;
@@ -100,7 +104,8 @@ function mixerMarkup() {
 app.innerHTML = `<div class="tool-shell">
   <header class="tool-topbar"><a class="brand" id="brand-link" target="daewaeb-bridge" rel="noopener">dæwæb<span class="brand-sub">DAW WEB</span></a><nav aria-label="Tools"><a id="other-tool-link" target="_blank" rel="noopener">${isPiano ? 'Mixer' : 'Piano Roll'} ↗</a><a id="bridge-link" target="daewaeb-bridge" rel="noopener">Open Bridge ↗</a></nav></header>
   <main class="tool-rack"><div class="tool-heading"><div><div class="rack-engraving">DÆWÆB / MODULAR STUDIO</div><h1>${isPiano ? 'Piano Roll' : 'Mixer'}</h1><p>${isPiano ? 'Write a pattern. Hear it immediately. Bring it into your session.' : 'Shape the levels, place your sound, and hear the whole picture.'}</p></div><div class="tool-connection"><span class="connection-copy"><span class="tool-state-dot" id="connection-dot"></span><span id="connection-state">Starting…</span></span><button class="button primary" id="connect">Connect to Bridge</button><button class="button" id="detach" hidden>Use standalone</button></div></div>
-  <section class="panel transport-panel" aria-label="Project and transport"><div class="tool-projectbar"><label class="field project-name" for="project-name">Project<input type="text" maxlength="80" id="project-name" autocomplete="off"></label><button class="button" id="save-project">Save project</button><button class="button" id="load-project">Load project</button><input type="file" id="project-file" accept=".json,.daewaeb,application/json" hidden><button class="button" id="export-wav">Export WAV</button>${isPiano ? '<button class="button" id="export-midi" title="Download the keys and drums as a Standard MIDI File">Export MIDI</button>' : ''}</div>
+  <section class="panel project-panel" aria-label="Project files"><div class="tool-projectbar"><label class="field project-name" for="project-name">Project<input type="text" maxlength="80" id="project-name" autocomplete="off"></label><button class="button" id="save-project">Save project</button><button class="button" id="load-project">Load project</button><input type="file" id="project-file" accept=".json,.daewaeb,application/json" hidden><button class="button" id="export-wav">Export WAV</button>${isPiano ? '<button class="button" id="export-midi" title="Download the keys and drums as a Standard MIDI File">Export MIDI</button>' : ''}</div></section>
+  <section class="panel transport-panel" aria-label="Transport">
     <div class="tool-transport"><div class="transport-buttons"><button class="button primary" id="play">▶ Play</button><button class="button" id="pause">Pause</button><button class="button" id="stop">Stop</button></div><div class="clock-display"><span class="transport-label">Bar · beat · tick</span><span id="position" class="tool-position mono">001.1.00</span></div><label class="field" for="bpm">Tempo · BPM<input id="bpm" type="number" min="40" max="240" step="1"></label><label class="transport-check"><input id="loop" type="checkbox">Loop</label><label class="transport-check"><input id="metronome" type="checkbox">Metronome</label><button class="button" id="panic">All notes off</button></div>
   </section>
   <section class="panel telemetry-panel" aria-label="Audio system monitor"><div class="telemetry-engraving"><span>SYSTEM<br>MONITOR</span><small>ENGINE TELEMETRY</small></div><div class="screen-housing telemetry-housing"><dl class="tool-stats"><div class="tool-stat"><dt>Audio engine</dt><dd id="engine-state" class="mono">Idle</dd></div><div class="tool-stat"><dt>Active voices</dt><dd id="active-voices" class="mono">0</dd></div><div class="tool-stat"><dt>Sample rate</dt><dd id="sample-rate" class="mono">Not started</dd></div><div class="tool-stat"><dt>Project revision</dt><dd id="revision" class="mono">0</dd></div></dl></div></section>
@@ -108,6 +113,7 @@ app.innerHTML = `<div class="tool-shell">
   ${isPiano ? '' : '<section class="panel media-controls" id="media-controls" hidden></section>'}
   <div class="tool-body">${isPiano ? pianoMarkup() : mixerMarkup()}<aside class="tool-sidebar">${soundControls()}<section class="panel"><h2>${isPiano ? 'A pattern of your own' : 'One mix, two views'}</h2><p>${isPiano ? 'Note length and velocity apply to newly placed notes. Click a piano key to audition it. This pattern is eight quarter-note beats long.' : 'Mute silences a track. Solo isolates selected tracks. The master fader controls their combined output. Meters report actual audio peaks.'}</p><p id="mode-description">Standalone mode owns its own audio and project. Connecting saves your local work before switching to the Bridge project.</p>${isPiano ? '<button class="button" id="starter-notes">Load starter notes</button>' : '<p>Attach an imported mix in Bridge to control its stems here. Import WAVs in the separate Imported audio mixer. Insert effects for connected channels are planned.</p>'}</section></aside></div>
   </main><footer class="tool-footer"><span>Local audio · portable projects · optional Bridge connection</span><span>Session <span id="session-name" class="mono"></span></span></footer></div>`;
+const unbindStickyTransport = bindStickyTransport(document.querySelector('.transport-panel'));
 
 window.name = workspaceTarget(kind, sessionId);
 const mediaView = isPiano ? null : new MediaControlsView($('media-controls'), {
@@ -309,9 +315,19 @@ function syncStatus() {
   $('save-project').disabled = mode === 'connecting' || partial;
   $('export-wav').disabled = exportingWav || mode === 'connecting' || partial;
   $('loop').disabled = mode === 'connecting' || mode === 'disconnected';
+  const historyFocus = document.activeElement;
+  for (const action of ['undo', 'redo']) {
+    const button = $(`${isPiano ? 'piano' : 'mixer'}-${action}`);
+    const target = (action === 'undo' ? controller.history : controller.future).at(-1);
+    const disabled = mode !== 'standalone' || !target;
+    if (button.disabled !== disabled) button.disabled = disabled;
+    const label = mode === 'standalone' ? historyButtonLabel(action, controller.project, target) : `${action === 'undo' ? 'Undo' : 'Redo'} in Bridge`;
+    if (button.textContent !== label) button.textContent = label;
+    const title = mode === 'standalone' ? `${label} · Control/Command+${action === 'undo' ? 'Z' : 'Shift+Z or Control+Y'}` : 'Connected project history is managed from Bridge.';
+    if (button.title !== title) button.title = title;
+  }
+  restoreHistoryFocus(historyFocus, $(`${isPiano ? 'piano' : 'mixer'}-undo`), $(`${isPiano ? 'piano' : 'mixer'}-redo`));
   if (isPiano) {
-    $('piano-undo').disabled = mode !== 'standalone' || !controller.history.length;
-    $('piano-redo').disabled = mode !== 'standalone' || !controller.future.length;
     const saveState = mode === 'standalone' ? controller.saveStatus : 'Local history and recovery are managed from Bridge while attached.';
     if ($('piano-save-state').textContent !== saveState) $('piano-save-state').textContent = saveState;
   }
@@ -323,7 +339,9 @@ function syncStatus() {
     ? 'The Bridge owns audio, timing, and saving. Edits here update its project. Use standalone to take a stopped local copy with you.'
     : mode === 'disconnected'
       ? 'The Bridge stopped responding. Your last received project is kept here. Reconnect or use standalone to continue with a stopped local copy.'
-      : 'Standalone mode owns its own audio and project. Connecting saves your local work before switching to the Bridge project.';
+      : controller.untouchedCopy
+        ? 'This is an unsaved copy of the last project. Connecting to Bridge again does not save it. Use Save project to keep it.'
+        : 'Standalone mode owns its own audio and project. Connecting saves your local work before switching to the Bridge project.';
   mediaView?.render();
 }
 
@@ -350,6 +368,10 @@ function syncProject() {
       document.querySelector(`label[for="${track.id}-gain"]`).textContent = `${track.name} volume`;
       $(`${track.id}-mute`).setAttribute('aria-label', `Mute ${track.name}`);
       $(`${track.id}-solo`).setAttribute('aria-label', `Solo ${track.name}`);
+      for (const field of ['gain', 'pan']) {
+        $(`${track.id}-${field}-exact`).setAttribute('aria-label', `${track.name} ${field} percent`);
+        $(`${track.id}-${field}-reset`).setAttribute('aria-label', `Reset ${track.name} ${field}`);
+      }
       $(`${track.id}-waveform`).setAttribute('aria-label', `${track.name} rendered audio waveform`);
       setInput(`${track.id}-gain`, track.gain);
       setInput(`${track.id}-pan`, track.pan);
@@ -360,24 +382,43 @@ function syncProject() {
     }
     setInput('master-gain', p.master.gain);
     if (document.activeElement !== $('master-gain')) updateRangeReadout('master-gain', p.master.gain);
+    for (const control of exactMixerControls) control.sync();
     if (mixerLayout === 'horizontal') updateWaveforms();
   }
   syncStatus();
 }
 
+function pianoPosition(step) {
+  return formatPosition(Number(step) / 4, controller.project.transport.beatsPerBar);
+}
+function syncPianoRuler() {
+  for (const cell of $('piano-grid').querySelectorAll('.piano-ruler [data-ruler-step]')) {
+    const position = pianoPosition(cell.dataset.rulerStep);
+    const [bar, beat] = position.split('.');
+    cell.textContent = `${Number(bar)}.${beat}`;
+    cell.title = position;
+  }
+}
+
 function buildPianoGrid() {
   const grid = $('piano-grid');
+  // Keep the roving target across a rebuild: same pitch (clamped to the new range) and step.
+  const previous = grid.querySelector('[tabindex="0"]');
+  const restoreFocus = grid.contains(document.activeElement);
+  const targetPitch = Math.max(pianoLow, Math.min(pianoLow + 24, Number(previous?.dataset.audition ?? previous?.dataset.pitch ?? 60)));
+  const targetStep = previous?.hasAttribute('data-audition') ? -1 : Number(previous?.dataset.step ?? 0);
   grid.replaceChildren();
   const ruler = document.createElement('div');
   ruler.className = 'piano-ruler';
   ruler.setAttribute('aria-hidden', 'true');
   const label = document.createElement('span');
-  label.textContent = 'Beat';
+  label.textContent = 'Bar.beat';
   ruler.append(label);
-  for (let step = 0; step < 32; step++) {
+  for (let step = 0; step < 32; step += 4) {
     const cell = document.createElement('span');
-    cell.textContent = step % 4 === 0 ? String(step / 4 + 1) : '·';
-    if (step % 4 === 0) cell.className = 'beat-start';
+    cell.dataset.rulerStep = String(step);
+    cell.className = 'beat-start';
+    cell.style.gridColumn = 'span 4';
     ruler.append(cell);
   }
   grid.append(ruler);
@@ -386,29 +427,90 @@ function buildPianoGrid() {
     const black = [1, 3, 6, 8, 10].includes(pitch % 12);
     row.className = `piano-row ${black ? 'black-row' : ''}`;
     row.setAttribute('role', 'row');
+    const header = document.createElement('div');
+    header.className = 'piano-key-header';
+    header.setAttribute('role', 'rowheader');
+    header.setAttribute('aria-label', noteName(pitch));
     const key = document.createElement('button');
+    key.type = 'button';
+    key.tabIndex = -1;
     key.className = `piano-key ${black ? 'black-key' : ''}`;
     key.textContent = noteName(pitch);
-    key.setAttribute('role', 'rowheader');
     key.setAttribute('aria-label', `Audition ${noteName(pitch)}`);
     key.dataset.audition = String(pitch);
-    row.append(key);
+    header.append(key);
+    row.append(header);
     for (let step = 0; step < 32; step++) {
       const cell = document.createElement('button');
+      cell.type = 'button';
       cell.className = `note-cell ${step % 4 === 0 ? 'beat-start' : ''} ${Math.floor(step / 4) % 2 ? 'beat-alt' : ''}`;
       cell.dataset.pitch = String(pitch);
       cell.dataset.step = String(step);
-      cell.tabIndex = pitch === 60 && step === 0 ? 0 : -1;
+      cell.tabIndex = -1;
       cell.setAttribute('role', 'gridcell');
       cell.setAttribute('aria-selected', 'false');
-      cell.setAttribute('aria-label', `${noteName(pitch)}, beat ${(step / 4 + 1).toFixed(2)}, empty`);
+      cell.setAttribute('aria-label', `${noteName(pitch)}, position ${pianoPosition(step)}, empty`);
       row.append(cell);
     }
     grid.append(row);
   }
+  const target = pianoGridTarget(targetPitch, targetStep);
+  setPianoGridTarget(target);
   activeStep = -1;
   syncNotes();
   centerPianoRows();
+  if (restoreFocus) focusPianoTarget(target);
+}
+
+// ---- piano roll roving focus: the grid is one Tab stop. Step -1 is the audition key of a row.
+const PIANO_TARGET = '[data-audition], .note-cell';
+
+// Where a navigation key leads from (pitch, step), or null if the key does not navigate.
+function pianoGridMove(key, ctrl, pitch, step, low) {
+  const high = low + 24;
+  if (key === 'Home') return ctrl ? [high, -1] : [pitch, 0];
+  if (key === 'End') return ctrl ? [low, 31] : [pitch, 31];
+  if (ctrl) return null;
+  if (key === 'ArrowLeft') return [pitch, Math.max(-1, step - 1)];
+  if (key === 'ArrowRight') return [pitch, Math.min(31, step + 1)];
+  if (key === 'ArrowUp') return [Math.min(high, pitch + 1), step];
+  if (key === 'ArrowDown') return [Math.max(low, pitch - 1), step];
+  return null;
+}
+
+function pianoGridTarget(pitch, step) {
+  return $('piano-grid').querySelector(step === -1 ? `[data-audition="${pitch}"]` : `[data-pitch="${pitch}"][data-step="${step}"]`);
+}
+
+function setPianoGridTarget(target) {
+  if (!target) return;
+  for (const old of $('piano-grid').querySelectorAll('[tabindex="0"]')) if (old !== target) old.tabIndex = -1;
+  target.tabIndex = 0;
+}
+
+// Show the whole focused control: clear of the sticky ruler and key column, then of the window edges.
+function revealPianoTarget(target) {
+  const scroller = $('piano-scroll');
+  const audition = target.hasAttribute('data-audition');
+  const bounds = scroller.getBoundingClientRect();
+  const rect = target.getBoundingClientRect();
+  const left = bounds.left + scroller.clientLeft + (audition ? 0 : keyColumnWidth());
+  const top = bounds.top + scroller.clientTop + scroller.querySelector('.piano-ruler').getBoundingClientRect().height;
+  const right = bounds.left + scroller.clientLeft + scroller.clientWidth;
+  const bottom = bounds.top + scroller.clientTop + scroller.clientHeight;
+  if (!audition) {
+    if (rect.left < left) scroller.scrollLeft += rect.left - left;
+    else if (rect.right > right) scroller.scrollLeft += rect.right - right;
+  }
+  if (rect.top < top) scroller.scrollTop += rect.top - top;
+  else if (rect.bottom > bottom) scroller.scrollTop += rect.bottom - bottom;
+  target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+function focusPianoTarget(target) {
+  if (!target) return;
+  target.focus({ preventScroll: true });
+  revealPianoTarget(target);
 }
 
 // Start with the middle of the visible range in view (the grid is taller than a phone screen).
@@ -422,6 +524,7 @@ function centerPianoRows() {
 
 function syncNotes() {
   if (!controller.project) return;
+  syncPianoRuler();
   const notes = controller.project.notes;
   $('note-count').textContent = `${notes.length} notes`;
   for (const cell of $('piano-grid').querySelectorAll('.note-cell')) {
@@ -433,7 +536,15 @@ function syncNotes() {
     cell.classList.toggle('sustain', sustain);
     if (onset) cell.style.setProperty('--vel', String(onset.velocity));
     cell.setAttribute('aria-selected', String(Boolean(onset)));
-    cell.setAttribute('aria-label', `${noteName(pitch)}, beat ${(beat + 1).toFixed(2)}, ${onset ? `${onset.duration} beat note, velocity ${Math.round(onset.velocity * 100)} percent` : sustain ? 'sustaining note' : 'empty'}`);
+    cell.setAttribute('aria-label', `${noteName(pitch)}, position ${pianoPosition(cell.dataset.step)}, ${onset ? `${onset.duration} beat note, velocity ${Math.round(onset.velocity * 100)} percent` : sustain ? 'sustaining note' : 'empty'}`);
+  }
+  const menu = $('piano-note-menu');
+  if (menuCell && !menu.hidden) {
+    const title = menu.querySelector('.piano-menu-title');
+    if (title) {
+      title.textContent = `${noteName(Number(menuCell.dataset.pitch))} · ${pianoPosition(menuCell.dataset.step)}`;
+      menu.setAttribute('aria-label', `Note actions, ${title.textContent}`);
+    }
   }
 }
 
@@ -547,7 +658,7 @@ function openNoteMenu(cell) {
   const title = document.createElement('div');
   title.className = 'piano-menu-title';
   title.setAttribute('role', 'presentation');
-  title.textContent = `${noteName(pitch)} · beat ${(step / 4 + 1).toFixed(2)}`;
+  title.textContent = `${noteName(pitch)} · ${pianoPosition(step)}`;
   menu.setAttribute('aria-label', `Note actions, ${title.textContent}`);
   menu.append(title, item('Audition', 'audition'), item(note ? 'Remove note' : 'Add note', 'toggle'));
   if (note) for (const [duration, label] of lengthNames) menu.append(item(`Length ${label}`, 'length', { checked: note.duration === duration, duration }));
@@ -614,38 +725,34 @@ function bindPiano() {
   buildPianoGrid();
   $('piano-range').addEventListener('change', event => { pianoLow = Number(event.target.value); buildPianoGrid(); });
   $('note-velocity').addEventListener('input', event => { $('velocity-value').textContent = `${Math.round(Number(event.target.value) * 100)}%`; });
-  $('piano-grid').addEventListener('click', event => {
-    const audition = event.target.closest('[data-audition]');
-    if (audition) return run(() => controller.preview(Number(audition.dataset.audition)));
-    const cell = event.target.closest('.note-cell');
-    if (!cell) return;
+  const grid = $('piano-grid');
+  grid.addEventListener('focusin', event => {
+    const target = event.target.closest(PIANO_TARGET);
+    if (!target) return;
+    setPianoGridTarget(target);
+    // Keyboard focus only: a pointer press must not move the matrix from under the pointer.
+    if (target.matches(':focus-visible')) revealPianoTarget(target);
+  });
+  grid.addEventListener('click', event => {
+    const target = event.target.closest(PIANO_TARGET);
+    if (!target) return;
+    setPianoGridTarget(target);
+    if (target.hasAttribute('data-audition')) return run(() => controller.preview(Number(target.dataset.audition)));
     if (performance.now() < suppressClickUntil) return;
-    $('piano-grid').querySelector('.note-cell[tabindex="0"]')?.setAttribute('tabindex', '-1');
-    cell.tabIndex = 0;
-    toggleNote(Number(cell.dataset.pitch), Number(cell.dataset.step));
+    toggleNote(Number(target.dataset.pitch), Number(target.dataset.step));
   });
   bindPianoZoom();
   bindNoteMenu();
-  $('piano-grid').addEventListener('keydown', event => {
-    const cell = event.target.closest('.note-cell');
-    if (!cell) return;
-    const pitch = Number(cell.dataset.pitch);
-    const step = Number(cell.dataset.step);
-    const moves = { ArrowLeft: [pitch, Math.max(0, step - 1)], ArrowRight: [pitch, Math.min(31, step + 1)], ArrowUp: [Math.min(pianoLow + 24, pitch + 1), step], ArrowDown: [Math.max(pianoLow, pitch - 1), step], Home: [pitch, 0], End: [pitch, 31] };
-    if (!moves[event.key]) return;
+  grid.addEventListener('keydown', event => {
+    const target = event.target.closest(PIANO_TARGET);
+    if (!target || event.altKey || event.metaKey || event.shiftKey) return;
+    const pitch = Number(target.dataset.audition ?? target.dataset.pitch);
+    const step = target.hasAttribute('data-audition') ? -1 : Number(target.dataset.step);
+    const move = pianoGridMove(event.key, event.ctrlKey, pitch, step, pianoLow);
+    if (!move) return;
     event.preventDefault();
-    const [nextPitch, nextStep] = moves[event.key];
-    const next = $('piano-grid').querySelector(`[data-pitch="${nextPitch}"][data-step="${nextStep}"]`);
-    cell.tabIndex = -1;
-    next.tabIndex = 0;
-    next.focus();
+    focusPianoTarget(pianoGridTarget(...move));
   });
-  for (const action of ['undo', 'redo']) {
-    $(`piano-${action}`).addEventListener('click', () => {
-      flushRanges();
-      enqueueAction(() => controller[action]());
-    });
-  }
   $('clear-notes').addEventListener('click', () => enqueue({ type: 'notes.set', notes: [] }, 'Notes cleared. The drum pattern is unchanged.'));
   $('starter-notes').addEventListener('click', () => enqueue({ type: 'notes.set', notes: createProject().notes }, 'Starter notes loaded.'));
 }
@@ -719,6 +826,26 @@ async function renderWaveforms() {
   });
 }
 
+function bindHistory() {
+  const perform = action => {
+    if (controller.mode !== 'standalone') {
+      feedback('Use the Bridge to undo or redo connected edits.', true);
+      return;
+    }
+    flushRanges();
+    enqueueAction(() => controller[action]());
+  };
+  for (const action of ['undo', 'redo']) $(`${isPiano ? 'piano' : 'mixer'}-${action}`).addEventListener('click', () => perform(action));
+  // Scope commands to this workspace: another tool, dialog or text editor
+  // retains its own history. A held key never repeats project history.
+  app.addEventListener('keydown', event => {
+    const action = historyShortcut(event);
+    if (!action) return;
+    event.preventDefault();
+    perform(action);
+  });
+}
+
 function bindMixer() {
   for (const id of ['keys', 'drums']) {
     queueRange(`${id}-gain`, gain => ({ type: 'track.set', id, values: { gain } }), () => controller.project.tracks.find(track => track.id === id).gain);
@@ -726,6 +853,21 @@ function bindMixer() {
     for (const field of ['mute', 'solo']) $(`${id}-${field}`).addEventListener('click', () => enqueue(() => ({ type: 'track.set', id, values: { [field]: !controller.project.tracks.find(track => track.id === id)[field] } })));
   }
   queueRange('master-gain', gain => ({ type: 'master.set', values: { gain } }), () => controller.project.master.gain);
+  const defaults = createProject();
+  for (const id of ['master', 'keys', 'drums']) {
+    for (const field of id === 'master' ? ['gain'] : ['gain', 'pan']) {
+      const read = () => (id === 'master' ? controller.project.master : controller.project.tracks.find(track => track.id === id))[field];
+      const draftId = `${id}-${field}-exact`;
+      exactMixerControls.push(bindExactMixerControl({
+        input: $(draftId), reset: $(`${id}-${field}-reset`), read,
+        defaultValue: (id === 'master' ? defaults.master : defaults.tracks.find(track => track.id === id))[field],
+        authority: editAuthority, sameAuthority: sameEditAuthority,
+        submit: (value, origin) => { flushRanges(); return enqueue({ type: id === 'master' ? 'master.set' : 'track.set', ...(id === 'master' ? {} : {id}), values: {[field]: value} }, undefined, origin); },
+        report: message => feedback(message, true),
+        draftChanged: (dirty, origin) => { if (dirty) textDrafts.set(draftId, origin); else textDrafts.delete(draftId); syncUnloadGuard(); },
+      }));
+    }
+  }
   $('layout-vertical').addEventListener('click', () => setMixerLayout('vertical'));
   $('layout-horizontal').addEventListener('click', () => setMixerLayout('horizontal'));
   setMixerLayout(mixerLayout);
@@ -767,7 +909,7 @@ function updateStats() {
 }
 
 $('connect').addEventListener('click', () => run(async () => { flushRanges(); await commandChain; await controller.connect(sessionId); }));
-$('detach').addEventListener('click', () => run(async () => { flushRanges(); await commandChain; await controller.detach(); }, 'Working standalone with a stopped copy of the last project.'));
+$('detach').addEventListener('click', () => run(async () => { flushRanges(); await commandChain; await controller.detach(); }));
 for (const [id, current, command] of [
   ['project-name', () => controller.project.name, value => ({ type: 'project.rename', name: value })],
   ['bpm', () => String(controller.project.transport.bpm), value => ({ type: 'transport.set', values: { bpm: Number(value) } })],
@@ -834,6 +976,7 @@ $('export-wav').addEventListener('click', async () => {
   syncStatus();
 });
 
+bindHistory();
 if (isPiano) bindPiano(); else {
   bindMixer();
   const mediaLink = document.createElement('a');
@@ -865,4 +1008,12 @@ if (!initialized) {
 app.inert = false;
 app.removeAttribute('aria-busy');
 const statsTimer = initialized ? setInterval(updateStats, 100) : null;
-window.addEventListener('pagehide', () => { clearInterval(statsTimer); clearTimeout(waveformTimer); mediaView?.close(); controller.close(); });
+// The rack asks before it closes this page as a close-up. With autosave off nothing is
+// saved here; the unload guard stays armed and the rack asks the user instead.
+window.addEventListener('dwb-flush', event => {
+  if (!controller.project.settings.autosave) return;
+  event.detail.waitUntil(run(async () => { flushRanges(); await commandChain; await controller.flushAutosave(); }));
+});
+window.addEventListener('pagehide', () => { unbindStickyTransport(); clearInterval(statsTimer); clearTimeout(waveformTimer); mediaView?.close(); controller.close(); });
+// pagehide closed the controller for good; a page restored from the back/forward cache starts again.
+window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });

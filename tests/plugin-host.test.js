@@ -260,6 +260,49 @@ test('WAM MIDI: timestamped wam-midi events on the audio clock, tracked notes, p
   await inst.dispose(); assert.equal(inst.send([0x90, 60, 100]), false);
 });
 
+/** The same fake with the SDK's own rule: clearEvents() empties the whole queue, whoever put it there. */
+async function makeClearableWam(ctxExtra) {
+  const made = await makeWam({}, ctxExtra), { node } = made.fake;
+  node.cleared = 0;
+  node.clearEvents = async () => { node.cleared++; node.scheduled.length = 0; throw new TypeError('the SDK trips over events it did not number'); };
+  const show = () => node.scheduled.map(e => (e.type === 'wam-midi' ? `${e.data.bytes.join(' ')} @${e.time}` : `${e.data.id}=${e.data.value} @${e.time.toFixed(2)}`));
+  return { ...made, node, show };
+}
+
+test('WAM all notes off takes back the waiting notes of its channel and puts everything else back', async () => {
+  const { inst, ctx, node, show } = await makeClearableWam({ currentTime: 2 });
+  assert.equal(inst.midiAhead, true);
+  inst.send([0x91, 40, 100], 2);
+  ctx.currentTime = 2.01;
+  inst.send([0x90, 60, 100], 2.03); inst.send([0x80, 60, 0], 2.04);
+  inst.send([0x91, 41, 100], 2.03); inst.send([0xe0, 0, 64], 2.03);
+  inst.setParam('gain', 0.9, 3, { ramp: true });
+  node.scheduled.shift(); // The first note has reached the processor and plays.
+  inst.send([0xb0, 123, 0], 2.02);
+  assert.equal(node.cleared, 1);
+  assert.deepEqual(show(), ['145 41 100 @2.03', '224 0 64 @2.03', 'gain=0.9 @3.00', '128 60 0 @2.02', '176 123 0 @2.02']);
+  inst.allNotesOff(2.02);
+  assert.equal(node.cleared, 2);
+  assert.deepEqual(show().slice(0, 2), ['224 0 64 @2.03', 'gain=0.9 @3.00']);
+  assert.deepEqual(show().filter(e => e.startsWith('129')).sort(), ['129 40 0 @2.02', '129 41 0 @2.02'], 'the playing and the cancelled note of the other channel');
+  await inst.dispose();
+});
+
+test('WAM all notes off clears nothing when no note is waiting, and a page with shared memory gets its notes when they are due', async () => {
+  const { inst, ctx, node, show } = await makeClearableWam({ currentTime: 2 });
+  inst.send([0x90, 60, 100], 2);
+  inst.setParam('gain', 0.9, 3, { ramp: true });
+  ctx.currentTime = 2.2;
+  inst.send([0xb0, 123, 0]);
+  assert.equal(node.cleared, 0);
+  assert.deepEqual(show().slice(-2), ['128 60 0 @2.2', '176 123 0 @2.2']);
+  globalThis.crossOriginIsolated = true;
+  try { assert.equal(inst.midiAhead, false); } finally { delete globalThis.crossOriginIsolated; }
+  await inst.dispose();
+  assert.equal(inst.midiAhead, false);
+  const plain = await makeWam(); assert.equal(plain.inst.midiAhead, false, 'no clearEvents, no notes ahead'); await plain.inst.dispose();
+});
+
 test('WAM state: saveState is the UTF-8 JSON of getState(); loadState parses and applies it; garbage and oversize are Errors', async () => {
   const { inst, fake } = await makeWam({ state: { gain: 0.25, extra: [1, 2, 3] } });
   assert.deepEqual(JSON.parse(new TextDecoder().decode(inst.saveState())), { gain: 0.25, extra: [1, 2, 3] });

@@ -1,0 +1,9 @@
+.arr-sample-browser { display: grid; gap: 10px; min-width: 0; }
+.arr-sample-browser h2 { font-size: 14px; margin: 0; }
+.arr-sample-browser label { display: grid; gap: 5px; font-size: 12px; min-width: 0; }
+.arr-sample-browser input, .arr-sample-browser select { max-width: 100%; min-width: 0; width: 100%; }
+.arr-sample-browser select { min-height: 120px; }
+.arr-sample-browser > div { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+.arr-sample-browser button, .arr-sample-browser input[type=number] { min-height: 44px; }
+.arr-sample-browser > div > label { flex: 1 1 150px; }
+.arr-sample-browser p { font-size: 12px; overflow-wrap: anywhere; line-height: 1.5; margin: 0; }

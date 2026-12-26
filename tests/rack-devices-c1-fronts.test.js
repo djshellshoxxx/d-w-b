@@ -217,3 +217,12 @@ test('generic spec shows the leading descriptor params of every kind and validat
   const unknown = generic.genericSpec({ id: 'x', kind: 'mystery' }, { kind: 'mystery', name: 'Mystery', model: 'M-0', units: 1, role: 'utility', ports: [], params: {} });
   assert.ok(normalizeSpec(unknown));
 });
+
+test('controls with no audio behind them are declared disabled with a reason', () => {
+  const item = (mod, kind, type, param) => mod.spec(device(kind), getKind(kind)).sections.flatMap(s => s.items).find(i => i.type === type && i.param === param);
+  assert.match(item(recorder, 'recorder', 'knob', 'monitor').disabled, /monitoring/i);
+  assert.match(item(bridge, 'bridge', 'knob', 'hp-level').disabled, /headphone/i);
+  for (const [mod, kind] of [[recorder, 'recorder'], [bridge, 'bridge']]) assert.match(item(mod, kind, 'jack', 'headphone').title, /no feed/i, kind);
+  assert.equal(item(recorder, 'recorder', 'knob', 'input-gain').disabled, undefined);
+  assert.equal(item(bridge, 'bridge', 'knob', 'level').disabled, undefined);
+});

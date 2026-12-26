@@ -280,3 +280,19 @@
   #tool-app .media-check:has(input:focus-visible), #tool-app .channel-buttons .button:focus-visible, #tool-app .knob-wrap:has(input:focus-visible) { outline: 3px solid #fff; box-shadow: 0 0 0 6px #000; }
 }
 @media (prefers-reduced-transparency: reduce) { #tool-app .channel-strip { background-blend-mode: normal; } }
+
+/* Exact controls remain usable at narrow channel widths in either mixer layout. */
+#tool-app .channel-exact-controls { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; align-items: end; }
+#tool-app .channel-exact-controls .field { min-width: 0; flex: 1 1 90px; }
+/* Leave one CSS pixel above the 44px target floor: fractional channel positions
+   can round an exactly 44px box just below it in native browser geometry. */
+#tool-app .channel-exact-controls input { width: 100%; min-width: 0; min-height: 45px; }
+#tool-app .channel-exact-controls .button { min-height: 45px; min-width: 45px; flex: 1 1 90px; }
+
+/* Standalone imported-media numerical controls keep the existing fader/knob. */
+#tool-app .media-exact-controls { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; align-items: end; }
+#tool-app .media-exact-controls .field { min-width: 0; flex: 1 1 80px; }
+#tool-app .media-exact-controls input { width: 100%; min-width: 0; min-height: 45px; }
+#tool-app .media-exact-controls .button { min-height: 45px; min-width: 45px; flex: 1 1 80px; }
+
+#tool-app .media-fader > .media-exact-controls { grid-column: 1 / -1; }

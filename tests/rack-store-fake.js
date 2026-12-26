@@ -1,6 +1,7 @@
 // Minimal fake IndexedDB for the rack store tests: databases, one object store with out-of-line keys,
-// transactions that stay open while promise continuations issue more requests and auto-commit on idle,
-// request errors that abort the transaction, blocked/denied opens, injected quota errors. MIT licence.
+// transactions that stay open while promise continuations issue more requests and auto-commit on idle, and that
+// wait for each other as native ones do (one that writes runs alone, in the order of creation), request errors
+// that abort the transaction, blocked/denied opens, injected quota errors. MIT licence.
 // Not a test file (does not match *.test.js). Fidelity is deliberately limited to what the store uses.
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -20,30 +21,48 @@ class FakeTransaction {
     this.onabort = null;
     this.queue = [];
     this.done = false;
-    this.staged = new Map(db.raw.data);
+    this.staged = null; // the data this transaction sees, once it has started
     this.pumping = false;
+    db.raw.transactions.push(this);
     setTimeout(() => this.#pump(), 0);
+  }
+
+  /** Several transactions may read at once. One that writes waits for all before it, and all after it wait for it. */
+  #start() {
+    if (this.staged) return true;
+    const open = this.db.raw.transactions, earlier = open.slice(0, open.indexOf(this));
+    if (earlier.some(other => this.mode === 'readwrite' || other.mode === 'readwrite')) return false;
+    this.staged = new Map(this.db.raw.data);
+    return true;
+  }
+
+  #finish() {
+    this.done = true;
+    const open = this.db.raw.transactions;
+    open.splice(open.indexOf(this), 1);
+    for (const next of open) setTimeout(() => next.#pump(), 0);
   }
 
   objectStore(name) {
     if (!this.names.includes(name)) throw new DOMException('No such store.', 'NotFoundError');
-    const enqueue = op => {
+    const enqueue = (kind, key, op) => {
       if (this.done) throw new DOMException('Transaction is finished.', 'TransactionInactiveError');
       const request = new FakeRequest();
-      this.queue.push({ request, op });
+      this.queue.push({ request, op: () => { this.db.raw.fake.onOperation?.(kind, key); return op(); } });
       if (!this.pumping) setTimeout(() => this.#pump(), 0);
       return request;
     };
     return {
-      get: key => enqueue(() => structuredClone(this.staged.get(key))),
-      put: (value, key) => enqueue(() => {
+      get: key => enqueue('get', key, () => structuredClone(this.staged.get(key))),
+      getAllKeys: () => enqueue('getAllKeys', undefined, () => [...this.staged.keys()].sort()),
+      put: (value, key) => enqueue('put', key, () => {
         if (this.mode !== 'readwrite') throw new DOMException('Read-only transaction.', 'ReadOnlyError');
         const injected = this.db.raw.fake.failPut;
         if (injected) { this.db.raw.fake.failPut = null; throw injected; }
         this.staged.set(key, structuredClone(value));
         return key;
       }),
-      delete: key => enqueue(() => {
+      delete: key => enqueue('delete', key, () => {
         if (this.mode !== 'readwrite') throw new DOMException('Read-only transaction.', 'ReadOnlyError');
         this.staged.delete(key);
       })
@@ -51,7 +70,7 @@ class FakeTransaction {
   }
 
   async #pump() {
-    if (this.pumping || this.done) return;
+    if (this.pumping || this.done || !this.#start()) return;
     this.pumping = true;
     while (!this.done) {
       const next = this.queue.shift();
@@ -83,14 +102,23 @@ class FakeTransaction {
 
   #abortNow() {
     if (this.done) return;
-    this.done = true;
+    this.#finish();
     this.pumping = false;
-    setTimeout(() => this.onabort?.({ target: this }), 0);
+    const pending = this.queue.splice(0);
+    setTimeout(() => {
+      // An abort fails every request that is still waiting, as in a browser.
+      for (const { request } of pending) {
+        request.error = new DOMException('The transaction was aborted, so the request cannot be fulfilled.', 'AbortError');
+        request.onerror?.({ target: request });
+        this.onerror?.({ target: request });
+      }
+      this.onabort?.({ target: this });
+    }, 0);
   }
 
   #complete() {
-    this.done = true;
     if (this.mode === 'readwrite') this.db.raw.data = this.staged;
+    this.#finish();
     setTimeout(() => this.oncomplete?.({ target: this }), 0);
   }
 
@@ -122,7 +150,8 @@ class FakeConnection {
 
 /**
  * Fake IDBFactory. Knobs: `blocked` (open never succeeds, onblocked fires), `openError` (open request errors),
- * `throwOnOpen` (open throws synchronously), `failPut` (the next put fails with this error and aborts).
+ * `throwOnOpen` (open throws synchronously), `failPut` (the next put fails with this error and aborts),
+ * `onOperation` (called with the name and key of every request; what it throws fails the request and aborts).
  */
 export class FakeIndexedDB {
   constructor() {
@@ -131,6 +160,7 @@ export class FakeIndexedDB {
     this.openError = null;
     this.throwOnOpen = null;
     this.failPut = null;
+    this.onOperation = null;
     this.opened = 0;
   }
 
@@ -146,7 +176,7 @@ export class FakeIndexedDB {
       let raw = this.databases.get(name);
       const fresh = !raw;
       if (fresh) {
-        raw = { name, version, stores: new Set(), data: new Map(), connections: new Set(), fake: this };
+        raw = { name, version, stores: new Set(), data: new Map(), connections: new Set(), transactions: [], fake: this };
         this.databases.set(name, raw);
       }
       const connection = new FakeConnection(raw);
@@ -171,4 +201,36 @@ export class FakeIndexedDB {
 
   /** @returns {Map} the raw key/value map of a database (tests) */
   data(name) { return this.databases.get(name)?.data; }
+}
+
+/** Web Locks stand-in with a queue and abort signals, as `navigator.locks.request` behaves for exclusive locks. */
+export function queueLocks() {
+  const held = new Set(), queue = [];
+  const run = async (name, callback) => {
+    held.add(name);
+    try { await Promise.resolve(); return await callback({ name }); } finally {
+      held.delete(name);
+      const at = queue.findIndex(job => job.name === name);
+      if (at >= 0) queue.splice(at, 1)[0].start();
+    }
+  };
+  return {
+    held,
+    get queued() { return queue.length; },
+    request(name, { ifAvailable, signal } = {}, callback) {
+      if (ifAvailable && signal) return Promise.reject(new DOMException('signal and ifAvailable', 'NotSupportedError'));
+      if (!held.has(name)) return run(name, callback);
+      if (ifAvailable) return Promise.resolve(callback(null));
+      return new Promise((resolve, reject) => {
+        const job = { name, start: () => run(name, callback).then(resolve, reject) };
+        queue.push(job);
+        signal?.addEventListener('abort', () => {
+          const at = queue.indexOf(job);
+          if (at < 0) return;
+          queue.splice(at, 1);
+          reject(new DOMException('aborted', 'AbortError'));
+        });
+      });
+    }
+  };
 }

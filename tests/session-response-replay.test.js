@@ -47,7 +47,7 @@ async function fixture(t) {
   };
   const request = async (sender, requestId, action) => {
     const before = responses.length;
-    send(sender, 'request', { requestId, action, transportGeneration: host.transportGeneration, deadline: performance.timeOrigin + performance.now() + 5000 });
+    send(sender, 'request', { requestId, action, transportGeneration: host.transportGeneration, deadline: Date.now() + 5000 });
     await until(() => responses.length > before);
     return responses[before];
   };

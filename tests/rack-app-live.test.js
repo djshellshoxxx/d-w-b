@@ -1,7 +1,7 @@
 // Rack app: live telemetry from real facts (src/rack/app/live.js), checked against the device live contract. MIT licence.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createDefaultRack } from '../src/rack/core/rack-state.js';
+import { applyCommand, createDefaultRack } from '../src/rack/core/rack-state.js';
 import { createProject } from '../src/core/project.js';
 import { sanitizeLive, TELEMETRY } from '../src/rack/devices/live-contract.js';
 import {
@@ -101,6 +101,18 @@ test('buildLive: meters are reported only while the audio context is running', (
   const t = sanitizeLive('mixer', running.telemetry[mixer.id]);
   assert.equal(t.channels[0].id, 'ch1');
   assert.equal(t.channels[0].peak, 0.3);
+});
+
+test('only the mixer that plays the project names its strips after the project tracks', () => {
+  const first = kindOf(state(), 'mixer');
+  const s = applyCommand(state(), { type: 'duplicate', id: first.id, routing: 'none', newId: 'mixer-2' }).state;
+  const channels = { ch1: { peak: 0.3 }, ch2: { peak: 0.2 } };
+  const meters = { [first.id]: { peak: 0.5, channels }, 'mixer-2': { peak: 0.1, channels } };
+  const live = buildLive({ state: s, project: createProject(), stats, meters, context: { state: 'running', sampleRate: 48000, baseLatency: 0 }, session: owner });
+  const names = id => sanitizeLive('mixer', live.telemetry[id]).channels.map(channel => channel.name);
+  const tracks = createProject().tracks.slice(0, 2).map(track => track.name);
+  assert.deepEqual(names(first.id), tracks);
+  assert.deepEqual(names('mixer-2'), ['Ch 1', 'Ch 2']);
 });
 
 test('buildLive output survives the contract gate for every kind it fills', () => {

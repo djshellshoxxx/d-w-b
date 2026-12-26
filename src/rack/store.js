@@ -239,8 +239,9 @@ function bytesOf(input) {
 }
 
 /**
- * Strictly decode a portable rack file. Accepts a v1 `.daewaeb-rack` envelope, and (migration) a legacy
- * Effects preset (`format: "daewaeb.effects"`). Never mutates its input; throws only RackError.
+ * Strictly decode a portable rack file. Accepts a v1 `.daewaeb-rack` envelope, the bare rack state that earlier
+ * builds offered as a backup download, and (migration) a legacy Effects preset (`format: "daewaeb.effects"`).
+ * Never mutates its input; throws only RackError.
  * @param {string|ArrayBuffer|ArrayBufferView} input file contents
  * @returns {{rack:object, exportedAt:string|null, migrated:boolean}} validated deep-frozen rack
  * @throws {RackError} codes: too-large, invalid-shape, encoding, parse, bad-magic, unsupported-version, ...
@@ -254,6 +255,7 @@ export function decodeRackFile(input) {
     try { parsed = JSON.parse(text.replace(/^﻿/u, '')); } catch { throw new RackError('parse', 'The rack file is not valid JSON.'); }
     const value = cloneData(parsed);
     if (isPlainObject(value) && value.format === 'daewaeb.effects') return { rack: migrateRack(value), exportedAt: null, migrated: true };
+    if (isPlainObject(value) && !Object.hasOwn(value, 'magic') && Array.isArray(value.cabinets)) return { rack: migrateRack(value), exportedAt: null, migrated: false };
     strictKeys(value, ['magic', 'version', 'rack'], ['exportedAt'], 'rack file');
     if (value.magic !== RACK_FILE_MAGIC) throw new RackError('bad-magic', 'This is not a dæwæb rack file.');
     if (typeof value.version !== 'number') throw new RackError('invalid-shape', 'Rack file version must be a number.');
@@ -291,6 +293,23 @@ export async function readRackFile(file) {
  */
 export function rackFileName(date = new Date()) {
   return `daewaeb-rack-${date.toISOString().slice(0, 10).replace(/-/g, '')}${RACK_FILE_EXTENSION}`;
+}
+
+/**
+ * The file a backup slot is downloaded as: an importable rack file, or the stored text as it is when it holds no
+ * readable rack (or one too large for the file envelope).
+ * @param {number} slot
+ * @param {string} text backup text
+ * @param {{now?:()=>number}} [options] clock seam
+ * @returns {{filename:string, text:string, type:string}}
+ */
+export function rackBackupDownload(slot, text, options = {}) {
+  const name = `daewaeb-rack-backup-${slot + 1}`;
+  try {
+    return { filename: `${name}${RACK_FILE_EXTENSION}`, text: encodeRackFile(parseRack(text), options), type: 'application/json' };
+  } catch {
+    return { filename: `${name}.txt`, text, type: 'text/plain' };
+  }
 }
 
 /**
@@ -511,12 +530,16 @@ export class RackStore extends EventTarget {
   #revision = 0;
   #committed = null;
   #pending = null;
+  #writing = null; // the last state taken from #pending to be written
   #waiters = [];
   #timer = null;
   #firstAt = 0;
   #running = null;
   #writer = false;
   #release = null;
+  #acquiring = null;
+  #abort = null;
+  #lockEpoch = 0;
   #closed = false;
   #state = 'idle';
   #error = null;
@@ -589,9 +612,10 @@ export class RackStore extends EventTarget {
   /**
    * Take write ownership of this session's rack through a Web Lock (`daewaeb:rack:<session>`). Without the
    * Web Locks API the compare-and-swap still prevents silent overwrites and a warning is recorded.
-   * @returns {Promise<boolean>} false when another page owns the session (this store stays read-only)
+   * @param {{wait?:boolean}} [options] `wait`: queue behind the current holder; `releaseWriter` and `close` end the wait
+   * @returns {Promise<boolean>} false when another page holds the lock, or the wait was ended
    */
-  async acquireWriter() {
+  async acquireWriter({ wait = false } = {}) {
     this.#assertOpen();
     if (this.#writer) return true;
     if (!this.#locks || typeof this.#locks.request !== 'function') {
@@ -600,20 +624,33 @@ export class RackStore extends EventTarget {
       this.#setState(this.#state);
       return true;
     }
-    const acquired = await new Promise((resolve, reject) => {
-      this.#locks.request(`daewaeb:rack:${this.#session}`, { ifAvailable: true }, async lock => {
-        if (!lock || this.#closed) { resolve(false); return; }
+    if (this.#acquiring) return this.#acquiring;
+    const epoch = this.#lockEpoch;
+    const given = () => this.#closed || epoch !== this.#lockEpoch;
+    const abort = wait ? new AbortController() : null;
+    this.#abort = abort;
+    const request = new Promise((resolve, reject) => {
+      this.#locks.request(`daewaeb:rack:${this.#session}`, wait ? { signal: abort.signal } : { ifAvailable: true }, async lock => {
+        if (!lock || given()) { resolve(false); return; }
         await new Promise(release => { this.#release = release; resolve(true); });
-      }).catch(reject);
-    });
-    this.#writer = acquired && !this.#closed;
-    if (!this.#writer && this.#release) this.#release();
-    this.#setState(this.#state);
-    return this.#writer;
+      }).catch(error => (abort?.signal.aborted ? resolve(false) : reject(error)));
+    }).then(acquired => {
+      // Given up between the grant and here: releaseWriter has already freed the lock.
+      if (given()) return false;
+      this.#writer = acquired;
+      this.#setState(this.#state);
+      return acquired;
+    }).finally(() => { if (this.#acquiring === request) this.#acquiring = null; });
+    this.#acquiring = request;
+    return request;
   }
 
-  /** Give up write ownership (pending changes stay in memory; export them if needed). */
+  /** Give up write ownership, or the wait for it (pending changes stay in memory; export them if needed). */
   releaseWriter() {
+    this.#lockEpoch++;
+    this.#acquiring = null;
+    this.#abort?.abort();
+    this.#abort = null;
     this.#writer = false;
     const release = this.#release;
     this.#release = null;
@@ -666,8 +703,12 @@ export class RackStore extends EventTarget {
       const failure = toStoreError(error);
       this.#loaded = false;
       this.#base = null;
-      warnings.push(this.#warn('storage-unavailable', 'error', `${failure.message} Showing the default rack for this page only; nothing can be saved until storage works.`, { code: failure.code }));
-      const rack = this.#readLegacy(warnings) ?? createDefaultRack();
+      const text = `${failure.message} Rack changes stay in this page only; nothing can be saved until storage works.`;
+      // Trying again without success is not news.
+      const known = this.#state === 'error' && this.#error?.code === failure.code && this.#warnings.findLast(item => item.message === text);
+      warnings.push(known || this.#warn('storage-unavailable', 'error', text, { code: failure.code }));
+      // The old layout stands in for a rack that was never read, not for one this page has already shown.
+      const rack = (this.#committed ? null : this.#readLegacy(warnings)) ?? createDefaultRack();
       this.#committed = rack;
       this.#setState('error', { code: failure.code, message: failure.message });
       return Object.freeze({ rack, source: 'default', needsSave: false, token: null, revision: 0, savedAt: null, persistence: Object.freeze({ available: false, code: failure.code, writer: this.#writer }), warnings: Object.freeze(warnings), backups: Object.freeze([]) });
@@ -709,8 +750,10 @@ export class RackStore extends EventTarget {
    * overlapping. The promise settles when a commit containing this or a newer state finished (resolves) or the
    * attempt failed (rejects; the state stays pending in memory, see {@link RackStore#pending}).
    * @param {object} rack rack state (validated; never mutated)
-   * @param {{immediate?:boolean, backup?:'pre-import'}} [options] immediate skips the debounce; backup keeps the
-   *   rack being replaced in a labelled backup slot
+   * @param {{immediate?:boolean, backup?:'pre-import', replaced?:{rack?:object, kept:boolean}[]}} [options] immediate skips the
+   *   debounce; backup keeps the rack being replaced in a labelled backup slot. A caller whose replacements can be undone
+   *   gives with each save, instead of backup, those that the rack contains (`replaced`): the first commit with one that
+   *   is not yet `kept` makes the backup, of the `rack` that it replaced, and sets that
    * @returns {Promise<{token:string, revision:number, savedAt:string, unchanged:boolean, backups:object[], evicted:object[]}>}
    * @throws {RackError} invalid rack; {RackStoreError} 'not-loaded' | 'read-only' | 'conflict' | 'closed'
    */
@@ -722,8 +765,9 @@ export class RackStore extends EventTarget {
       if (!this.#loaded) throw new RackStoreError('Load the saved rack before saving, so existing data is never overwritten unreviewed.', 'not-loaded');
       if (!this.#writer) throw new RackStoreError('Another page owns this rack. This page is read-only; export the rack file to keep changes.', 'read-only');
       if (this.#state === 'conflict') throw new RackStoreError('Another page changed the saved rack. Reload before saving.', 'conflict');
-      const backup = options.backup ?? this.#pending?.backup;
-      this.#pending = { rack: state, text: JSON.stringify(state), backup };
+      const carried = this.#pending?.replaced ?? this.#writing?.replaced ?? [];
+      const replaced = options.replaced ?? (options.backup ? [...carried, { kept: false }] : carried);
+      this.#pending = { rack: state, text: JSON.stringify(state), replaced };
     } catch (error) {
       return Promise.reject(error);
     }
@@ -766,7 +810,7 @@ export class RackStore extends EventTarget {
     for (;;) {
       if (!this.#running) {
         if (!this.#pending) return;
-        this.#running = this.#drain().finally(() => { this.#running = null; });
+        this.#running = this.#drain().finally(() => { this.#running = this.#writing = null; });
       }
       const failure = await this.#running;
       if (failure) throw failure;
@@ -776,7 +820,7 @@ export class RackStore extends EventTarget {
 
   async #drain() {
     while (this.#pending) {
-      const job = this.#pending;
+      const job = this.#writing = this.#pending;
       const batch = this.#waiters.splice(0);
       this.#pending = null;
       this.#firstAt = 0;
@@ -788,8 +832,7 @@ export class RackStore extends EventTarget {
         this.#setState(this.#pending ? 'dirty' : 'ready');
       } catch (cause) {
         const failure = toStoreError(cause);
-        if (!this.#pending) this.#pending = job;
-        else if (job.backup && !this.#pending.backup) this.#pending.backup = job.backup;
+        this.#pending ??= job;
         for (const waiter of batch) waiter.reject(failure);
         this.#warn('save-failed', 'error', failure.message, { code: failure.code });
         this.#setState(failure.code === 'conflict' ? 'conflict' : 'error', { code: failure.code, message: failure.message });
@@ -805,17 +848,20 @@ export class RackStore extends EventTarget {
     const outcome = await this.#backend.run('readwrite', async kv => {
       const observed = inspectRecord(await kv.get(this.#key));
       if (!sameBase(baseOf(observed), base)) throw new RackStoreError('Another page changed the saved rack. Reload before saving.', 'conflict');
-      if (observed.state === 'ok' && observed.latest.json === job.text && !observed.bad.length && !job.backup) {
+      const stored = observed.latest ?? observed.previous;
+      const replaced = new Set(stored ? job.replaced.filter(item => !item.kept).map(item => (item.rack ? JSON.stringify(item.rack) : stored.json)) : []);
+      replaced.delete(job.text);
+      if (observed.state === 'ok' && observed.latest.json === job.text && !observed.bad.length && !replaced.size) {
         return { token: observed.token, revision: observed.revision, savedAt: observed.latest.savedAt, unchanged: true, created: [], evicted: [], skipped: [] };
       }
       const wanted = observed.bad.map(item => ({ reason: item.reason, source: item.source, value: item.value }));
-      if (job.backup && observed.latest && observed.latest.json !== job.text) wanted.push({ reason: job.backup, source: 'latest', value: observed.latest.json });
+      for (const value of replaced) wanted.push({ reason: 'pre-import', source: observed.latest ? 'latest' : 'previous', value });
       const placed = wanted.length ? await this.#placeBackups(kv, wanted, savedAt) : { created: [], evicted: [], skipped: [] };
-      const lastValid = observed.latest ?? observed.previous ?? null;
+      const older = [observed.latest, observed.previous].find(item => item && item.json !== job.text);
       const record = {
         format: RACK_RECORD_FORMAT, version: 1, token: this.#token(), revision: (observed.revision ?? 0) + 1,
         latest: { json: job.text, savedAt },
-        previous: lastValid && lastValid.json !== job.text ? { json: lastValid.json, savedAt: lastValid.savedAt } : null
+        previous: older ? { json: older.json, savedAt: older.savedAt } : null
       };
       await kv.put(this.#key, record);
       return { token: record.token, revision: record.revision, savedAt, unchanged: false, ...placed };
@@ -823,6 +869,7 @@ export class RackStore extends EventTarget {
     this.#base = { kind: 'record', token: outcome.token };
     this.#revision = outcome.revision;
     this.#committed = job.rack;
+    for (const item of job.replaced) item.kept = true;
     for (const meta of outcome.created) this.#warn('backup-created', 'warning', `Kept the replaced data as backup "${meta.label}" (slot ${meta.slot}).`, { slot: meta.slot, label: meta.label, reason: meta.reason });
     for (const meta of outcome.evicted) this.#warn('backup-evicted', 'warning', `Backup slots were full, so the oldest backup "${meta.label}" was replaced.`, { slot: meta.slot, label: meta.label });
     for (const item of outcome.skipped) this.#warn('backup-skipped', 'warning', `The ${item.reason} backup was skipped because all backup slots hold corruption backups. Delete one to make room.`, { reason: item.reason });
@@ -907,6 +954,7 @@ export class RackStore extends EventTarget {
    */
   async importFile(file, { save = true } = {}) {
     const { rack, migrated } = await readRackFile(file);
+    if (save) await this.flush(); // the backup is a copy of what is stored
     const commit = save ? await this.save(rack, { immediate: true, backup: 'pre-import' }) : null;
     return { rack, migrated, commit };
   }
@@ -929,7 +977,8 @@ export class RackStore extends EventTarget {
   async close({ flush = true } = {}) {
     if (this.#closed) return;
     let failure = null;
-    if (flush && this.#pending && this.#writer) { try { await this.flush(); } catch (error) { failure = error; } }
+    // Also a write that is under way has to end before another page may read the rack.
+    if (flush && (this.#pending || this.#running) && this.#writer) { try { await this.flush(); } catch (error) { failure = error; } }
     this.#closed = true;
     this.#dropPending(new RackStoreError('The rack store is closed.', 'closed'));
     this.releaseWriter();

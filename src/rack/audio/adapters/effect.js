@@ -3,12 +3,16 @@
 // uses, so parameters mean exactly the same thing live and in export. Bypass is
 // a true pass-through (dry path) with an 8 ms crossfade.
 //
+// Drift delay: runs the offline render's delay kernel in an AudioWorklet, with the native graph as the fallback
+// (core/drift-delay-live.js). `readTelemetry().engine` tells which one is fed: 'worklet' or 'native'.
+//
 // Press compressor extras:
 //   * `readTelemetry()` reports the real gain reduction (DynamicsCompressorNode.reduction, dB) and the sidechain state;
 //   * the SIDECHAIN jack keys the compressor once a cable reaches it (the runtime tells the adapter through
 //     `setPatched`): the input then runs through the keyed processor (keyed-compressor.js) instead of the native node,
 //     crossfaded over 8 ms. Unpatched, the unit behaves exactly as before. MIT.
 import { createEffectNodes, defaultEffectParams, effectParamDefs } from '../../../core/effects-nodes.js';
+import { createLiveDriftDelay } from '../../../core/drift-delay-live.js';
 import { createGate, paramTable } from './common.js';
 import { createMeter, createPortNode, dict, safeDisconnect } from '../util.js';
 import { createKeyedProcessor } from '../keyed-compressor.js';
@@ -39,7 +43,8 @@ export function createEffectAdapter(kind) {
     }
     const input = createPortNode(context, 2);
     const output = createPortNode(context, 2);
-    const fx = createEffectNodes(context, kind, initial, { channels: 2, live: true });
+    const fx = kind === 'delay' ? createLiveDriftDelay(context, initial, { timers: services.timers })
+      : createEffectNodes(context, kind, initial, { channels: 2, live: true });
     const wet = createGate(context, true);
     const dry = createGate(context, false);
     input.connect(fx.input);
@@ -116,8 +121,14 @@ export function createEffectAdapter(kind) {
       },
       /** Resolves once the keyed processor of a patched sidechain is ready (or has failed). */
       whenKeyReady() { return loading ?? Promise.resolve(); },
-      /** Real values only: `gainReduction` (dB, >= 0) and `sidechain` ('open'|'pending'|'keyed'|'unavailable'). Compressor only. */
+      /** Resolves once it is decided whether the delay runs in the worklet or stays on the native graph. */
+      whenEngineReady() { return fx.whenReady?.() ?? Promise.resolve(); },
+      /**
+       * Real values only. Compressor: `gainReduction` (dB, >= 0) and `sidechain` ('open'|'pending'|'keyed'|'unavailable').
+       * Delay: `engine` ('worklet'|'native').
+       */
       readTelemetry() {
+        if (kind === 'delay') return { engine: fx.engine };
         if (kind !== 'compressor') return {};
         const out = { sidechain: keyState };
         const gr = bypassed ? 0 : linked && key ? key.gainReduction() : nativeReductionDb(fx.nodes[0]);

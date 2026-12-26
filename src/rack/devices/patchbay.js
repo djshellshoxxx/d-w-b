@@ -9,6 +9,7 @@
 import { getKind } from '../core/device-kinds.js';
 import { EM_DASH, buildFront, fillSpacer, readLive, ensureStyles } from './c2-common.js';
 import { h, led, segment } from '../ui/kit.js';
+import { setAttr, setProp } from '../ui/dom.js';
 
 export const KIND = 'patchbay';
 /** Actions this front can emit (none: the cables are patched on the rear panel). */
@@ -125,10 +126,10 @@ export function front(ctx) {
     for (const { cell, l, n } of cells) {
       const p = result.points[n - 1];
       const state = !known || bypassed ? 'normalled' : p.state;
-      l.el.dataset.color = state === 'through' ? 'green' : 'amber';
+      setProp(l.el.dataset, 'color', state === 'through' ? 'green' : 'amber');
       l.set(state === 'through' || state === 'in' || state === 'out');
-      cell.dataset.state = !known ? 'unknown' : state;
-      cell.setAttribute('aria-label', describePoint(p, known, bypassed));
+      setProp(cell.dataset, 'state', !known ? 'unknown' : state);
+      setAttr(cell, 'aria-label', describePoint(p, known, bypassed));
     }
     paintCount(live);
   }

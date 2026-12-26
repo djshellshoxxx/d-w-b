@@ -4,6 +4,8 @@
 //   bridge.tempo                    <-> project.transport.bpm
 //   bridge.level, mixer.master      <-> project.master.gain
 //   mixer.gainN / panN / muteN / soloN (N = 1, 2 ...)  <-> project.tracks[N - 1] gain / pan / mute / solo
+//     (only the first mixer in device order, the one the audio runtime gives the project's strips to; a further mixer
+//     is an ordinary rack unit with its own values)
 //   synth.waveform / attack / release / cutoff <-> project.instrument
 //
 // Every other parameter (EQ bands, drums level, plugin trim ...) is plain rack state and goes through rack history.
@@ -47,6 +49,14 @@ export function mappingOf(kind, param) {
   if (kind === 'synth' && INSTRUMENT.includes(param)) return { scope: 'instrument', field: param };
   return null;
 }
+
+/**
+ * True when this device's mapped parameters stand for the project: every unit except a second or later mixer.
+ * @param {object} state rack state
+ * @param {{id:string, kind:string}} device
+ * @returns {boolean}
+ */
+export const ownsProject = (state, device) => device.kind !== 'mixer' || state.devices.find(d => d.kind === 'mixer')?.id === device.id;
 
 /**
  * True when the project owns this parameter.
@@ -140,6 +150,7 @@ export function overlayProject(state, project) {
   if (!state || !project) return state;
   let changed = false;
   const devices = state.devices.map(device => {
+    if (!ownsProject(state, device)) return device;
     const patch = deviceOverlay(device, project);
     if (!Object.keys(patch).length) return device;
     changed = true;
@@ -196,7 +207,7 @@ export function routeCommand(command, state, project) {
   const split = single => {
     if (single?.type !== 'setParam' || typeof single.id !== 'string' || typeof single.param !== 'string') return false;
     const device = state?.devices?.find(d => d.id === single.id);
-    if (!device) return false;
+    if (!device || !ownsProject(state, device)) return false;
     const mapped = paramCommand(project, device.kind, single.param, single.value);
     if (!mapped) return false;
     route.project.push({ command: mapped, key: coalesceKey(device.id, single.param) });

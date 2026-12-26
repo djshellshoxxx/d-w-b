@@ -9,6 +9,7 @@ import { getKind } from '../core/device-kinds.js';
 import { segmentsPath, rectsPath } from './draw/scene.js';
 import { scene, clamp, fin, EM_DASH, buildFront, knobGroup, fillSpacer, registerControls, mountScreen, addHotspot, meterRow, readLive } from './c2-common.js';
 import { h, button, segment } from '../ui/kit.js';
+import { setAttr } from '../ui/dom.js';
 
 export const KIND = 'drift-delay';
 /** Actions this front can emit. */
@@ -200,8 +201,8 @@ export function front(ctx) {
     display.set(formatTime(params.time));
     screenApi.draw(delayScene(params));
     const label = describeDelay(params);
-    hotspot.setAttribute('aria-label', label);
-    hotspot.title = label;
+    setAttr(hotspot, 'aria-label', label);
+    setAttr(hotspot, 'title', label);
     paintMeters(live);
   }
   const baseDestroy = el.dwb.destroy;

@@ -1,7 +1,9 @@
 // Close-up overlay: opens a tool page (same origin) in one iframe with `?embed=1&session=...`, traps
 // focus, returns focus to the opener on close, offers pop-out to a named window, shows loading/failed
-// states and speaks the {source:'dwb-embed'} postMessage protocol with strict origin checks. MIT licence.
+// states and speaks the {source:'dwb-embed'} postMessage protocol with strict origin checks. Before a
+// close-up goes away its page may save (`dwb-flush`), and unsaved work goes only when the user agrees. MIT licence.
 import { icon, h } from './kit.js';
+import { FLUSH_EVENT } from '../embed.js';
 
 /** Message types an embedded tool may post to the rack. */
 export const EMBED_MESSAGES = Object.freeze(['ready', 'close', 'title']);
@@ -59,6 +61,8 @@ export function parseEmbedMessage(event, { origin, source }) {
   return { type: data.type };
 }
 
+// How long WebKit lets a timer that was made in a click open a window.
+const CLICK_LASTS_MS = 1000;
 const FOCUSABLE = 'button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
 
 /**
@@ -66,7 +70,7 @@ const FOCUSABLE = 'button:not([disabled]), [href], input, select, textarea, [tab
  */
 export class CloseupManager {
   #opts; #overlay = null; #iframe = null; #state = null; #titleEl = null; #opener = null; #timer = 0;
-  #current = null; #listener; #keyListener; #previousInert = null;
+  #current = null; #listener; #keyListener; #previousInert = null; #leaving = null; #saved = false; #destroyed = false;
 
   /**
    * @param {object} [o]
@@ -75,10 +79,12 @@ export class CloseupManager {
    * @param {string} [o.session] session id passed as `?session=`
    * @param {string} [o.origin] trusted origin (default location.origin)
    * @param {number} [o.timeoutMs] loading timeout before the failed state (default 15000)
+   * @param {number} [o.flushMs] how long closing waits for the page to save pending work (default 2000)
+   * @param {(title:string)=>void} [o.onBlocked] the close-up is closed, but the browser blocked its pop-out window
    * @param {Function} [o.windowOpen] window.open replacement (tests)
    */
   constructor(o = {}) {
-    this.#opts = { root: o.root ?? document.body, background: o.background ?? null, session: o.session, origin: o.origin ?? location.origin, timeoutMs: o.timeoutMs ?? 15000, windowOpen: o.windowOpen ?? ((...a) => window.open(...a)) };
+    this.#opts = { root: o.root ?? document.body, background: o.background ?? null, session: o.session, origin: o.origin ?? location.origin, timeoutMs: o.timeoutMs ?? 15000, flushMs: o.flushMs ?? 2000, onBlocked: o.onBlocked ?? (() => {}), windowOpen: o.windowOpen ?? ((...a) => window.open(...a)) };
     this.#listener = e => this.#onMessage(e);
     this.#keyListener = e => this.#onKey(e);
     window.addEventListener('message', this.#listener);
@@ -93,16 +99,20 @@ export class CloseupManager {
   /**
    * Open a tool close-up (any previous one is closed first, so only one iframe is ever alive).
    * @param {{tool:string,url:string,title?:string}} spec
-   * @returns {boolean} false when the url was rejected
+   * @returns {boolean|Promise<boolean>} true when open, false when the url was rejected. A promise when the current
+   *   close-up has unsaved work: true once it was replaced, false when the user kept it (not an error).
    */
   open({ tool, url, title }) {
+    if (this.#destroyed) return false;
     let src;
     try { src = buildEmbedUrl(url, { origin: this.#opts.origin, session: this.#opts.session }); } catch { return false; }
-    if (this.#overlay) this.close({ restoreFocus: false });
-    else this.#opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+    const left = this.close({ restoreFocus: false });
+    if (left !== true) return left.then(closed => closed && this.open({ tool, url, title }));
+    // Still set when this replaces a close-up: focus goes back to whatever opened the first one.
+    this.#opener ??= document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
     this.#current = { tool: String(tool ?? 'tool').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) || 'tool', url, title: String(title ?? tool ?? 'Close-up').slice(0, 80) };
     const titleId = `dwb-closeup-title-${Math.random().toString(36).slice(2, 8)}`;
-    this.#titleEl = h('h2', { id: titleId, text: this.#current.title });
+    this.#titleEl = h('h2', { id: titleId, tabindex: '-1', text: this.#current.title });
     const pop = h('button', { type: 'button', 'aria-label': `Pop out ${this.#current.title} to its own window` }, icon('pop'), h('span', { text: 'Pop out' }));
     const close = h('button', { type: 'button', 'aria-label': `Close ${this.#current.title}` }, icon('close'), h('span', { text: 'Close' }));
     pop.addEventListener('click', () => this.popOut());
@@ -126,14 +136,70 @@ export class CloseupManager {
   }
 
   /**
-   * Close the overlay, destroy the iframe and return focus to whatever opened it.
-   * @param {{restoreFocus?:boolean}} [o]
+   * Close the overlay, destroy the iframe and return focus to whatever opened it. With nothing unsaved in the page
+   * this happens at once. Otherwise the page may first save what it saves by itself, and if work or a recording is
+   * still unsaved the user decides; staying changes nothing.
+   * @param {{restoreFocus?:boolean, force?:boolean}} [o] `force` skips the save and the question
+   * @returns {true|Promise<boolean>} true when closed at once, otherwise a promise of whether it closed
    */
-  close({ restoreFocus = true } = {}) {
-    if (!this.#overlay) return;
+  close({ restoreFocus = true, force = false } = {}) {
+    if (!this.#overlay) return true;
+    if (!force) {
+      if (this.#leaving) return this.#leaving;
+      if (this.#hasUnsavedWork()) {
+        let settle;
+        // Set before asking, so a second close during the wait or the question joins this one.
+        const left = this.#leaving = new Promise(resolve => { settle = resolve; });
+        settle(this.#leave(restoreFocus).finally(() => { this.#leaving = null; }));
+        return left;
+      }
+    }
+    this.#teardown(restoreFocus);
+    return true;
+  }
+
+  /**
+   * Close the overlay and open the tool page standalone in a window. The window reads the saved work, so it opens after
+   * the close: at once (inside the click) when nothing is pending, otherwise when the work is saved or given up.
+   */
+  popOut() {
+    if (!this.#current || this.#leaving) return;
+    const { title, tool } = this.#current;
+    const target = buildPopoutUrl(this.#current.url, { origin: this.#opts.origin, session: this.#opts.session });
+    const name = `dwb-${tool}`;
+    const start = performance.now();
+    const left = this.close();
+    if (left === true) { this.#opts.windowOpen(target, name, 'noopener'); return; }
+    let closed = false, waiting = true;
+    const timers = [];
+    const show = () => {
+      if (!closed) return;
+      closed = false;
+      timers.forEach(clearTimeout);
+      if (performance.now() - start < CLICK_LASTS_MS - 25) { this.#opts.windowOpen(target, name, 'noopener'); return; }
+      // The click may be too long ago for the browser. Only without noopener does the answer tell, and then the name would
+      // find the window of an earlier Pop out and load it again.
+      const view = this.#opts.windowOpen(target, '_blank');
+      if (view) view.opener = null;
+      else this.#opts.onBlocked(title);
+    };
+    // The end of a save comes from the frame that is gone by then, and WebKit opens no window from there. With its pop-up
+    // blocker on it then opens one only from a timer that was made in the click.
+    for (let ms = 50; ms < CLICK_LASTS_MS; ms += 50) timers.push(setTimeout(show, ms));
+    timers.push(setTimeout(() => { waiting = false; show(); }, CLICK_LASTS_MS));
+    left.then(result => {
+      closed = result;
+      if (!this.#saved) show(); // only a question was asked, and that inside the click
+      else if (!waiting) setTimeout(show);
+    });
+  }
+
+  /** Remove listeners and any open overlay, without a question: the rack page itself is going away. */
+  destroy() { this.#destroyed = true; this.close({ restoreFocus: false, force: true }); window.removeEventListener('message', this.#listener); }
+
+  #teardown(restoreFocus) {
     clearTimeout(this.#timer);
     document.removeEventListener('keydown', this.#keyListener, true);
-    this.#iframe.src = 'about:blank';
     this.#iframe.remove();
     this.#overlay.remove();
     this.#overlay = this.#iframe = this.#state = this.#titleEl = null;
@@ -143,33 +209,56 @@ export class CloseupManager {
     this.#current = null;
   }
 
-  /** Open the tool page standalone in a named window (reused per tool) and close the overlay. */
-  popOut() {
-    if (!this.#current) return;
-    const target = buildPopoutUrl(this.#current.url, { origin: this.#opts.origin, session: this.#opts.session });
-    this.#opts.windowOpen(target, `dwb-${this.#current.tool}`, 'noopener');
-    this.close();
+  // Ask the page itself, through the guard it already has for leaving. Removing a frame fires no such question.
+  #hasUnsavedWork() {
+    try { return !this.#iframe.contentWindow.dispatchEvent(new Event('beforeunload', { cancelable: true })); } catch { return false; /* never loaded, or not ours to ask */ }
   }
 
-  /** Remove listeners and any open overlay. */
-  destroy() { this.close({ restoreFocus: false }); window.removeEventListener('message', this.#listener); }
+  async #leave(restoreFocus) {
+    const frame = this.#iframe;
+    const saves = [];
+    this.#saved = false;
+    try { frame.contentWindow.dispatchEvent(new CustomEvent(FLUSH_EVENT, { detail: { waitUntil: promise => { saves.push(promise); } } })); } catch { /* the question below still stands */ }
+    if (saves.length) {
+      this.#saved = true; // the rest runs outside the click that asked to leave
+      this.#setState('saving');
+      let timer;
+      await Promise.race([Promise.allSettled(saves), new Promise(resolve => { timer = setTimeout(resolve, this.#opts.flushMs); })]);
+      clearTimeout(timer);
+    }
+    const question = () => {
+      const work = this.#current.tool === 'recorder' ? 'unsaved work or a running recording' : 'unsaved work';
+      return `${this.#current.title} has ${work}. If you close it now, you may lose it.\n\nClose anyway?`;
+    };
+    const stay = this.#hasUnsavedWork() && !window.confirm(question());
+    if (this.#iframe !== frame) return true; // already torn down by destroy()
+    if (stay) {
+      this.#setState('ready');
+      return false;
+    }
+    this.#teardown(restoreFocus);
+    return true;
+  }
 
   #setState(kind) {
     if (!this.#state) return;
     this.#state.replaceChildren();
+    this.#state.setAttribute('data-kind', kind);
     if (kind === 'ready') { this.#state.hidden = true; return; }
     this.#state.hidden = false;
     if (kind === 'loading') { this.#state.append(h('p', { text: `Loading ${this.#current.title}...` })); return; }
+    if (kind === 'saving') { this.#state.append(h('p', { text: `Saving ${this.#current.title}...` })); return; }
     const retry = h('button', { type: 'button', text: 'Try again' });
     const pop = h('button', { type: 'button', text: 'Open in its own window' });
-    retry.addEventListener('click', () => { this.#setState('loading'); clearTimeout(this.#timer); this.#timer = setTimeout(() => this.#setState('failed'), this.#opts.timeoutMs); this.#iframe.src = buildEmbedUrl(this.#current.url, { origin: this.#opts.origin, session: this.#opts.session }); });
+    // Not to a button: a held Enter repeats, and Close would be the next one pressed.
+    retry.addEventListener('click', () => { this.#titleEl.focus(); this.#setState('loading'); clearTimeout(this.#timer); this.#timer = setTimeout(() => this.#setState('failed'), this.#opts.timeoutMs); this.#iframe.src = buildEmbedUrl(this.#current.url, { origin: this.#opts.origin, session: this.#opts.session }); });
     pop.addEventListener('click', () => this.popOut());
     this.#state.append(h('p', { text: `${this.#current.title} did not load.` }), h('div', { class: 'row', style: { display: 'flex', gap: '8px', justifyContent: 'center' } }, retry, pop));
-    retry.focus();
+    // The focus stays where it is: a press on Close may be on its way.
   }
 
   #onLoad() {
-    if (!this.#iframe || this.#iframe.getAttribute('src') === 'about:blank') return;
+    if (!this.#iframe) return;
     clearTimeout(this.#timer);
     try {
       const doc = this.#iframe.contentDocument;
@@ -198,7 +287,7 @@ export class CloseupManager {
 
   #onKey(e) {
     if (!this.#overlay) return;
-    if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); e.stopPropagation(); this.close(); return; }
+    if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); e.stopPropagation(); if (!e.repeat) this.close(); return; }
     if (e.key !== 'Tab') return;
     const list = this.#focusables();
     if (!list.length) return;

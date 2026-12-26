@@ -3,6 +3,7 @@
 // needs a pointer. MIT licence.
 import { canConnect } from '../core/patch-graph.js';
 import { connectionRows, portOptions, decodePortValue, cableColor, CABLE_COLORS, hashSeed } from './model.js';
+import { sameReading, setAttr, setProp, setText } from './dom.js';
 
 const el = (tag, attrs = {}, ...kids) => {
   const n = document.createElement(tag);
@@ -18,7 +19,7 @@ const TYPE_TEXT = { audio: 'Audio', effect: 'Audio (effect)', cv: 'CV / gate', m
  */
 export class ConnectionsPanel {
   #getState; #run; #announce; #onSelect; #rows = new Map(); #state = null; #ac = new AbortController();
-  #tbody; #caption; #from; #to; #msg; #selected = null;
+  #tbody; #caption; #from; #to; #msg; #selected = null; #offered = new Map();
 
   /**
    * @param {object} o
@@ -56,7 +57,7 @@ export class ConnectionsPanel {
    */
   select(id) {
     this.#selected = id;
-    for (const [rid, row] of this.#rows) row.dataset.selected = rid === id ? '1' : '0';
+    for (const [rid, row] of this.#rows) setProp(row.dataset, 'selected', rid === id ? '1' : '0');
     this.#onSelect(id);
   }
 
@@ -68,7 +69,7 @@ export class ConnectionsPanel {
     const prev = this.#state;
     this.#state = state;
     const rows = connectionRows(state);
-    this.#caption.textContent = `Connections (${rows.length})`;
+    setText(this.#caption, `Connections (${rows.length})`);
     const seen = new Set();
     let before = null;
     for (const row of rows) {
@@ -76,8 +77,14 @@ export class ConnectionsPanel {
       let tr = this.#rows.get(row.id);
       const key = `${row.from}|${row.to}|${row.kind}`;
       if (!tr) { tr = this.#buildRow(row); this.#rows.set(row.id, tr); }
-      else if (tr.dataset.key !== key) { const fresh = this.#buildRow(row); tr.replaceChildren(...fresh.childNodes); tr.dataset.key = key; }
-      tr.dataset.selected = row.id === this.#selected ? '1' : '0';
+      else if (tr.dataset.key !== key) {
+        // The cell of the Delete button stays: it may be pressed, or hold the focus.
+        const fresh = this.#buildRow(row), label = fresh.querySelector('button').getAttribute('aria-label');
+        for (let i = 0; i < 3; i++) tr.cells[i].replaceWith(fresh.cells[0]);
+        setAttr(tr.querySelector('button'), 'aria-label', label);
+        tr.dataset.key = key;
+      }
+      setProp(tr.dataset, 'selected', row.id === this.#selected ? '1' : '0');
       const expected = before ? before.nextSibling : this.#tbody.firstChild;
       if (expected !== tr) this.#tbody.insertBefore(tr, expected);
       before = tr;
@@ -101,20 +108,25 @@ export class ConnectionsPanel {
 
   #fillFrom() {
     const state = this.#state;
-    const keep = this.#from.value;
-    this.#from.replaceChildren(el('option', { value: '' }, 'Choose an output...'));
-    this.#group(this.#from, portOptions(state, 'out'));
-    if ([...this.#from.options].some(o => o.value === keep)) this.#from.value = keep;
+    this.#fill(this.#from, 'Choose an output...', portOptions(state, 'out'));
     this.#fillTo();
   }
 
   #fillTo() {
     const state = this.#state;
-    const keep = this.#to.value;
     const other = decodePortValue(this.#from.value);
-    this.#to.replaceChildren(el('option', { value: '' }, other ? 'Choose a compatible input...' : 'Choose an input...'));
-    this.#group(this.#to, portOptions(state, 'in', other), true);
-    if ([...this.#to.options].some(o => o.value === keep && !o.disabled)) this.#to.value = keep;
+    this.#fill(this.#to, other ? 'Choose a compatible input...' : 'Choose an input...', portOptions(state, 'in', other), true);
+  }
+
+  /** Give a select its choices. An unchanged list keeps its options: they may be on show right now. */
+  #fill(select, none, options, markInvalid = false) {
+    const offered = { none, options };
+    if (sameReading(this.#offered.get(select), offered)) return;
+    this.#offered.set(select, offered);
+    const keep = select.value;
+    select.replaceChildren(el('option', { value: '' }, none));
+    this.#group(select, options, markInvalid);
+    if ([...select.options].some(o => o.value === keep && !o.disabled)) select.value = keep;
   }
 
   #group(select, options, markInvalid = false) {

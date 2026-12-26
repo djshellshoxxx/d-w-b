@@ -3,6 +3,9 @@
 const percent = value => `${Math.round(value * 100)}%`;
 const panText = value => value === 0 ? 'Center' : `${Math.round(Math.abs(value) * 100)}% ${value < 0 ? 'L' : 'R'}`;
 const editKeys = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ', 'Enter']);
+const exactText = value => String(Number((value * 100).toFixed(4)));
+const numberKey = event => !event.ctrlKey && !event.metaKey && !event.altKey &&
+  (/^[0-9.+-]$/.test(event.key) || ['Backspace', 'Delete', ...editKeys].includes(event.key));
 const staleMessage = 'The mix changed while you were editing. Your unfinished stem edit was canceled; please try again.';
 
 function element(tag, className, text) {
@@ -75,6 +78,9 @@ export class MediaControlsView {
     if (this.closed || this.pending || entry.retired) return false;
     const state = this.read();
     if (!state.editable || !state.media || !Number.isSafeInteger(state.revision)) return false;
+    for (const peer of entry.peers ?? []) {
+      if (this.gestures.has(peer)) this.cancel(peer, 'Stem edit canceled.');
+    }
     this.canceled.delete(entry);
     this.message = '';
     this.gestures.set(entry, {
@@ -92,12 +98,14 @@ export class MediaControlsView {
 
   bind(entry) {
     const control = entry.control;
+    if (entry.numeric) { this.bindNumeric(entry); return; }
     control.addEventListener('pointerdown', () => this.begin(entry));
     control.addEventListener('pointercancel', () => {
       this.cancel(entry, 'Stem edit canceled.');
       this.render();
     });
     control.addEventListener('keydown', event => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         this.cancel(entry, 'Stem edit canceled.');
@@ -125,6 +133,43 @@ export class MediaControlsView {
     }
   }
 
+  bindNumeric(entry) {
+    const control = entry.control;
+    const begin = () => { if (!this.gestures.has(entry)) this.begin(entry); };
+    // Settled asynchronous commits may restore native focus. That is not a
+    // fresh user gesture and must not admit an old key/pointer tail.
+    control.addEventListener('focus', () => {
+      if (this.canceled.has(entry)) return;
+      // Tab may leave a canceled range for this companion field. Merely
+      // focusing it captures context, but must not erase the drag warning.
+      const message = this.message;
+      begin();
+      this.message = message;
+    });
+    control.addEventListener('pointerdown', begin);
+    control.addEventListener('paste', begin);
+    control.addEventListener('keydown', event => {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        this.cancel(entry, 'Stem edit canceled.');
+        this.render();
+      } else if (event.key === 'Enter') {
+        event.preventDefault();
+        if (!event.repeat) this.commit(entry);
+      } else if (!event.repeat && !event.isComposing && event.keyCode !== 229 && numberKey(event)) begin();
+    });
+    control.addEventListener('input', () => {
+      if (!this.canceled.has(entry) && !this.gestures.has(entry)) this.begin(entry);
+      if (!this.gestures.has(entry)) this.render();
+    });
+    control.addEventListener('change', () => this.commit(entry));
+    control.addEventListener('blur', () => {
+      if (this.gestures.has(entry)) this.cancel(entry, 'Stem edit canceled.');
+      this.render();
+    });
+  }
+
   async commit(entry) {
     if (this.closed || this.pending || entry.retired) return;
     const gesture = this.gestures.get(entry);
@@ -133,13 +178,24 @@ export class MediaControlsView {
       this.render();
       return;
     }
+    // A number gesture is finished, even on a successful acknowledgement or a
+    // no-op. Restored focus and trailing input cannot start it on newer media;
+    // only a deliberate pointer, nonrepeated editing key or paste may do so.
+    if (entry.numeric) this.canceled.add(entry);
     if (!this.sameContext(gesture, this.read())) {
       this.cancel(entry);
       this.render();
       return;
     }
-    const value = entry.button ? !gesture.value : Number(entry.control.value);
-    if (!entry.button && (!Number.isFinite(value) || value < Number(entry.control.min) || value > Number(entry.control.max))) {
+    const text = entry.numeric ? entry.control.value.trim() : '';
+    const numeric = entry.numeric ? Number(text) : null;
+    const value = entry.resetValue !== undefined ? entry.resetValue : entry.button ? !gesture.value : entry.numeric ? numeric / 100 : Number(entry.control.value);
+    if (entry.numeric && (!text || !Number.isInteger(numeric) || numeric < Number(entry.control.min) || numeric > Number(entry.control.max))) {
+      this.cancel(entry, `Enter a whole percent from ${entry.control.min}% to ${entry.control.max}%.`);
+      this.render();
+      return;
+    }
+    if (!entry.button && !entry.numeric && (!Number.isFinite(value) || value < Number(entry.control.min) || value > Number(entry.control.max))) {
       this.cancel(entry, 'Choose a value within the stem control range.');
       this.render();
       return;
@@ -164,7 +220,7 @@ export class MediaControlsView {
       this.render();
       await this.dispatch(command);
     } catch (error) {
-      this.message = error?.message || 'The stem edit could not be applied. Please try again.';
+      this.cancel(entry, error?.message || 'The stem edit could not be applied. Please try again.');
     } finally {
       this.pending = false;
       try { this.render(); } finally { restoreFocus(); }
@@ -172,6 +228,7 @@ export class MediaControlsView {
   }
 
   range(parent, id, field, trackId) {
+    const group = element('div', 'media-control-group');
     const label = element('label', 'field media-control-field');
     const caption = element('span');
     const title = element('span', '', trackId === null ? 'Media submix level' : field === 'gain' ? 'Gain' : 'Pan');
@@ -188,10 +245,34 @@ export class MediaControlsView {
     label.htmlFor = id;
     caption.append(title, output);
     label.append(caption, control);
-    parent.append(label);
+    const exactRow = element('div', 'media-exact-row');
+    const numeric = element('input');
+    numeric.id = id + '-exact';
+    numeric.type = 'number';
+    numeric.min = field === 'pan' ? '-100' : '0';
+    numeric.max = '100';
+    numeric.step = '1';
+    numeric.setAttribute('inputmode', 'decimal');
+    numeric.setAttribute('aria-describedby', 'media-controls-help');
+    const reset = element('button', 'button media-exact-reset', 'Reset');
+    reset.id = id + '-reset';
+    reset.type = 'button';
+    reset.title = field === 'pan' ? 'Reset to center (0%)' : 'Reset to 100%';
+    exactRow.append(numeric, element('span', 'mono', '%'), reset);
+    group.append(label, exactRow);
+    parent.append(group);
     const entry = {control, output, field, trackId, button: false};
-    this.entries.push(entry);
+    const exactEntry = {control: numeric, field, trackId, numeric: true, button: false};
+    const resetEntry = {control: reset, field, trackId, button: true, resetValue: field === 'pan' ? 0 : 1};
+    entry.exact = exactEntry;
+    entry.reset = resetEntry;
+    entry.peers = [exactEntry];
+    exactEntry.peers = [entry];
+    resetEntry.peers = [entry, exactEntry];
+    this.entries.push(entry, exactEntry, resetEntry);
     this.bind(entry);
+    this.bind(exactEntry);
+    this.bind(resetEntry);
     return entry;
   }
 
@@ -237,6 +318,7 @@ export class MediaControlsView {
   }
 
   readout(entry, value) {
+    if (entry.resetValue !== undefined || entry.numeric) return;
     if (entry.button) entry.control.setAttribute('aria-pressed', String(value));
     else {
       const text = entry.field === 'pan' ? panText(value) : percent(value);
@@ -250,9 +332,11 @@ export class MediaControlsView {
     entry.control.disabled = !enabled;
     entry.control.setAttribute('aria-label', name);
     if (!this.gestures.has(entry)) {
-      if (!entry.button) entry.control.value = String(value);
+      if (!entry.button) entry.control.value = entry.numeric ? exactText(value) : String(value);
       this.readout(entry, value);
     }
+    if (entry.exact) this.update(entry.exact, value, `${name} percent`, enabled);
+    if (entry.reset) this.update(entry.reset, value, `Reset ${name}`, enabled);
   }
 
   render() {

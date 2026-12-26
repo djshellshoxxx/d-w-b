@@ -144,6 +144,12 @@ export function bytesToBase64(bytes) {
   return out;
 }
 
+/** True for a MIDI message that can only end notes: note-off, note-on at velocity 0, all sound off (CC 120) and all notes off (CC 123). */
+export function endsNotes({ status, d1, d2 }) {
+  const type = status & 0xf0;
+  return type === 0x80 || (type === 0x90 && d2 === 0) || (type === 0xb0 && (d1 === 120 || d1 === 123));
+}
+
 /**
  * Decode base64 to bytes; null for malformed input or beyond MAX_STATE_BASE64.
  * @param {unknown} text

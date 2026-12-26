@@ -450,6 +450,21 @@ test('host view model: every state of the PLUGIN_CRT_SPEC table has its screen, 
   assert.match(bypassed.banner, /Bypassed/);
   assert.equal(vm(hostStatus('plugin-wclap', 'ready')).lamps.bypass.lit, false);
   assert.equal(vm({ state: 'empty' }, { bypassed: true }).banner, '', 'bypass notice only when a plugin runs');
+
+  const waiting = vm({ state: 'empty', reason: 'There is no audio engine yet.' });
+  assert.equal(waiting.title, 'Plugin not started', 'a stored plugin is not "no plugin"');
+  assert.equal(waiting.body, 'There is no audio engine yet.');
+  assert.equal(waiting.lamps.plugin.text, 'Not started');
+  assert.equal(waiting.lamps.plugin.lit, false);
+  assert.equal(waiting.can.unload, true);
+  assert.equal(waiting.can.open, false);
+  assert.match(waiting.lcd[0], /^PLUGIN {6}$/);
+
+  const noted = { ...hostStatus('plugin-wclap', 'ready'), notice: 'The plugin state is too large.' };
+  assert.equal(vm(noted).banner, 'The plugin state is too large.');
+  assert.equal(vm(noted).bannerAction, '');
+  assert.match(vm(noted, { bypassed: true }).banner, /Bypassed/, 'one banner at a time');
+  assert.equal(vm({ ...noted, editor: 'open' }).banner, '', 'never over an open editor');
 });
 
 test('host view model: no fake numbers, em dash for an unknown audio engine, LCD rows are exactly 12 printable characters', () => {

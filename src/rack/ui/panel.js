@@ -5,8 +5,9 @@
 import { normalizeSpec, groupRearPorts, jackName, jackShape, cableKind, CABLE_COLORS, cableColor, hashSeed } from './model.js';
 import { getKind } from '../core/device-kinds.js';
 import {
-  h, ensureDefs, knob, fader, button, led, lcd, segment, ladder, screen, jack, legend, caption, nameplate, ear, vents, handle, screw, s
+  h, ensureDefs, setControlDisabled, knob, fader, button, led, lcd, segment, ladder, screen, jack, legend, caption, nameplate, ear, vents, handle, screw, s
 } from './kit.js';
+import { setAttr, setProp, setStyle } from './dom.js';
 
 /** Rear finish per device role (olive/teal like Reason's NN-19 and Subtractor backs). */
 const REAR_FINISH = Object.freeze({ instrument: 'olive', source: 'teal', sequencer: 'teal', clock: 'teal', mixer: 'olive', effect: 'black', host: 'teal', sink: 'black', utility: 'white', power: 'black' });
@@ -30,7 +31,8 @@ function buildItem(item, ctx) {
     case 'vents': c = { el: vents({ w: item.w, h: item.h }), kind: 'vents', destroy() {} }; break;
     default: c = { el: h('span', { class: 'dwb-spacer', style: { '--w': item.w ?? 4, '--h': item.h ?? 4 }, 'aria-hidden': 'true' }), kind: 'spacer', destroy() {} };
   }
-  if (item.title) c.el.title = item.title;
+  if (item.title) (c.jack ?? c.el).title = item.title;
+  if (item.disabled && c.control) setControlDisabled(c, true, item.disabled);
   return c;
 }
 
@@ -90,7 +92,7 @@ export function panel(spec) {
     setMany(params) { if (params && typeof params === 'object') for (const [k, v] of Object.entries(params)) if (controls.has(k) && typeof v === 'number') controls.get(k).set(v); },
     update(device, liveData) {
       if (device?.params) api.setMany(device.params);
-      if (device) { el.dataset.bypassed = device.bypassed ? '1' : '0'; controls.get('power')?.set(!device.bypassed); }
+      if (device) { setProp(el.dataset, 'bypassed', device.bypassed ? '1' : '0'); controls.get('power')?.set(!device.bypassed); }
       if (liveData) api.live(liveData, device?.id);
     },
     live(data, id = ctx.deviceId) {
@@ -215,9 +217,10 @@ export function rearPanel(kindDescriptor, deviceState, cableIndex, o = {}) {
   el.dwbUpdate = (device, _live, index, state) => {
     for (const j of jacks) {
       const cables = index?.get(`${j.dataset.device}\u0000${j.dataset.port}`) ?? [];
-      if (cables.length) { j.dataset.connected = '1'; if (state) j.style.setProperty('--cable', cableColor(CABLE_COLORS[cableKind(state, cables[0])], hashSeed(cables[0].id))); } else { delete j.dataset.connected; j.style.removeProperty('--cable'); }
+      setAttr(j, 'data-connected', cables.length ? '1' : null);
+      if (!cables.length || state) setStyle(j, '--cable', cables.length ? cableColor(CABLE_COLORS[cableKind(state, cables[0])], hashSeed(cables[0].id)) : null);
     }
-    el.dataset.bypassed = device?.bypassed ? '1' : '0';
+    setProp(el.dataset, 'bypassed', device?.bypassed ? '1' : '0');
   };
   return el;
 }

@@ -9,6 +9,10 @@
 //   child  -> parent  { source:'dwb-embed', type:'navigate', tool, href }    a same-origin link wants to leave the page
 //   parent -> child   { source:'dwb-host',  type:'hello' }                   re-announce `ready` (late listener)
 //   parent -> child   { source:'dwb-host',  type:'focus' }                   move focus into the page's main region
+// Before a close-up goes away the parent also dispatches a CustomEvent on this page's own window (same origin only):
+//   dwb-flush  detail = { waitUntil(promise) }
+// A page that saves by itself writes pending work now and passes the promise. A page with autosave off or a running
+// recording does nothing: its beforeunload guard stays armed and the parent asks the user.
 // The receiver must check `isTrustedMessage(event, { origin, source })` first, then `parseEmbedMessage` /
 // `parseHostMessage`, and may re-validate a navigate target with `safeNavigateTarget`.
 
@@ -24,6 +28,8 @@ export const HOST_SOURCE = 'dwb-host';
 export const EMBED_MESSAGE_TYPES = Object.freeze(['ready', 'close', 'navigate']);
 /** Message types a host page may send to an embedded page. */
 export const HOST_MESSAGE_TYPES = Object.freeze(['hello', 'focus']);
+/** Event the host dispatches on an embedded page's window before closing it (see the protocol above). */
+export const FLUSH_EVENT = 'dwb-flush';
 /**
  * Exact one-line classic script placed inline in each tool page's head so the class exists before first paint
  * (no flash of page chrome). A test keeps every page's copy identical to this constant and equivalent to

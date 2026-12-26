@@ -7,6 +7,7 @@ import { decodeMediaMix } from './media-mix.js';
 
 const SEQUENCE_BEATS = 8;
 const EPSILON = 1e-8;
+const TIMER_SLACK_SECONDS = 0.015; // How late a scheduler tick may be before MIDI sent ahead for it is late too.
 const DRUM_PITCH = { kick: 36, snare: 38, hat: 42 };
 
 export function positionAt(absoluteBeat, transport, endBeat = SEQUENCE_BEATS) {
@@ -80,6 +81,7 @@ export class AudioEngine extends EventTarget {
     this._cursor = 0;
     this._voices = new Set();
     this._midiQueue = [];
+    this._endingNotes = false;
     this._operation = 0;
     this._scheduledEvents = 0;
     this._lateTicks = 0;
@@ -198,9 +200,7 @@ export class AudioEngine extends EventTarget {
       }
       if (this._retirement === retirement && !this._closed) emit(this, 'statechange', this.getStats());
     });
-    if (hadMidi) {
-      for (const channel of [0, 9]) emit(this, 'midi', { data: [0xb0 | channel, 123, 0], source: 'sequence', timestamp: now });
-    }
+    if (hadMidi) this._allNotesOff(now);
     return retirement;
   }
 
@@ -296,6 +296,18 @@ export class AudioEngine extends EventTarget {
     if (this.project) this._openContext();
   }
 
+  /**
+   * The host has closed the context it lent, but this engine stays usable (ownership ended, page still open). Drop
+   * it, so the host can adopt a new one. After close() the adoption stays: the ownership drain needs its delegate.
+   * @param {BaseAudioContext} context the closed context; any other one is ignored
+   */
+  releaseContext(context) {
+    if (this._closed || !context || this._adopted !== context) return;
+    if (this.context === context) this._retireGraph(new Error('The audio host closed its context.'));
+    this._adopted = null;
+    this._adoptedClose = null;
+  }
+
   /** Patchable handle of the current routed graph, or null when not routed. */
   get routing() {
     return this.graph?.routing ?? null;
@@ -305,8 +317,9 @@ export class AudioEngine extends EventTarget {
    * Opt in to rack routing: voices land on per-source buses and the channel
    * strips / master are no longer wired to the destination; `router` patches
    * them via `routing`. Playback is paused (rebuilding the graph drops voices).
-   * `router.onRouting(routing)` is called whenever the routed graph is (re)built.
-   * @param {{onRouting?: (routing: object|null) => void}} [router]
+   * `router.onRouting(routing)` is called whenever the routed graph is (re)built,
+   * `router.onMidi(event)` with every message shortly before it is due.
+   * @param {{onRouting?: (routing: object|null) => void, onMidi?: (event: {data: number[], source: string, timestamp: number}) => void}} [router]
    * @returns {object|null} the routing handle, or null until a context exists
    */
   attachRouting(router = null) {
@@ -510,6 +523,7 @@ export class AudioEngine extends EventTarget {
     try {
       this._voices.add(scheduleSynth(context, voiceBus(this.graph, 'keys'), this.project.instrument, { pitch, velocity }, start, duration));
       this._queueMidi(pitch, velocity, start, start + duration, 'audition', 0);
+      this._sendMidiAhead();
       this._scheduledEvents++;
     } catch (error) {
       this._retireSchedulingFailure(error, context);
@@ -518,11 +532,32 @@ export class AudioEngine extends EventTarget {
   }
 
   _queueMidi(pitch, velocity, start, end, source, channel) {
+    // One note's end and the next one's start can be the same moment with different rounding. Give them one time and
+    // send the note-off first, or a plugin starts the new note and releases it at once.
+    for (const event of this._midiQueue) {
+      if (event.data[1] !== pitch || (event.data[0] & 0x0f) !== channel) continue;
+      const noteOn = event.data[0] >= 0x90;
+      if (!noteOn && Math.abs(event.timestamp - start) < 1e-6) start = event.timestamp; // Not the other way round: the release may be on its way already.
+      else if (noteOn && Math.abs(event.timestamp - end) < 1e-6) end = event.timestamp;
+    }
     this._midiQueue.push(
       { data: [0x90 | channel, pitch, Math.round(velocity * 127)], source, timestamp: start },
       { data: [0x80 | channel, pitch, 0], source, timestamp: end },
     );
-    this._midiQueue.sort((a, b) => a.timestamp - b.timestamp);
+    this._midiQueue.sort((a, b) => a.timestamp - b.timestamp || (a.data[0] >= 0x90) - (b.data[0] >= 0x90));
+  }
+
+  /**
+   * Show the router every message that will be due before the next tick, so that a plugin can play it on its sample. It sees a message once per tick
+   * until the 'midi' event for it. An all-notes-off takes back what was shown and has not been played.
+   */
+  _sendMidiAhead() {
+    if (!this.context || !this._router?.onMidi) return;
+    const horizon = this.context.currentTime + this.project.settings.schedulerIntervalMs / 1000 + TIMER_SLACK_SECONDS;
+    for (const event of this._midiQueue) {
+      if (event.timestamp > horizon) break;
+      this._router.onMidi(event);
+    }
   }
 
   _retireSchedulingFailure(error, context, notify = true) {
@@ -536,7 +571,10 @@ export class AudioEngine extends EventTarget {
   _tick(notifyFailure = true) {
     const context = this.context;
     if (!context || context.state !== 'running' || this._closed) return;
-    try { this._scheduleTick(context); }
+    try {
+      this._scheduleTick(context);
+      this._sendMidiAhead();
+    }
     catch (error) {
       this._retireSchedulingFailure(error, context, notifyFailure);
       throw error;
@@ -599,13 +637,25 @@ export class AudioEngine extends EventTarget {
     }
     this._voices.clear();
     this._midiQueue.length = 0;
-    if (hadVoices) {
+    if (hadVoices) this._allNotesOff(now);
+  }
+
+  _allNotesOff(now) {
+    const nested = this._endingNotes;
+    this._endingNotes = true;
+    try {
       for (const channel of [0, 9]) emit(this, 'midi', { data: [0xb0 | channel, 123, 0], source: 'sequence', timestamp: now });
+    } finally {
+      this._endingNotes = nested;
     }
   }
 
   panic() {
+    const idle = !this._voices.size && !this._midiQueue.length;
     this.pause();
+    // Pausing says all notes off only when this engine has something to cancel. Panic says it anyway, for a plugin that holds a note of its own,
+    // but not to a listener that calls Panic because it was just told so.
+    if (idle && this.context && !this._endingNotes) this._allNotesOff(this.context.currentTime);
   }
 
   getStats() {

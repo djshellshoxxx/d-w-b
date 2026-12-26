@@ -8,6 +8,8 @@
 //     meter?:  AnalyserNode,            dispose(),
 //     // optional, used by the runtime when present:
 //     setBypassed(bool), setMidiSources(ids, gated), midi(msg), bind(routing),
+//     midiAhead: true when midi(msg) may come before msg.t, because the unit can
+//       take waiting notes back on CC 120/123 (otherwise it is called at msg.t),
 //     onProject(project), meters: Map<string, AnalyserNode>
 //   }
 // `services` is built by RackRuntime: { engine, routing, destination, descriptor,

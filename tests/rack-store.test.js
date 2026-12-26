@@ -3,12 +3,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  RackStore, MemoryBackend, IdbBackend, RackStoreError, inspectRecord, backupText, pickBackupSlot,
+  RackStore, MemoryBackend, IdbBackend, RackStoreError, inspectRecord, backupText, pickBackupSlot, rackBackupDownload,
   encodeRackFile, decodeRackFile, readRackFile, rackFileName, downloadRackFile,
   RACK_STORE_DB, RACK_STORE_OBJECT_STORE, RACK_RECORD_FORMAT, RACK_FILE_MAGIC, RACK_FILE_MAX_BYTES, MAX_BACKUPS, MAX_BACKUP_CHARS, LEGACY_EFFECTS_KEY
 } from '../src/rack/store.js';
 import { createDefaultRack, setParam, bypass, RackError, serializeRack, validateRack } from '../src/rack/core/rack-state.js';
-import { FakeIndexedDB } from './rack-store-fake.js';
+import { FakeIndexedDB, queueLocks } from './rack-store-fake.js';
 
 const T0 = Date.UTC(2026, 11, 16, 10, 0, 0);
 
@@ -35,6 +35,8 @@ function fakeLocks() {
     }
   };
 }
+
+const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
 function counterTokens() {
   let n = 0;
@@ -402,6 +404,39 @@ test('backup ring: oldest backup is replaced with an explicit warning; pre-impor
   assert.equal((await store.listBackups()).filter(meta => meta.reason === 'pre-import').length, 0);
 });
 
+test('a replacement that failed and was dropped leaves no backup to a later save', async () => {
+  const { store, backend } = await ready();
+  const rack = createDefaultRack();
+  await store.save(variant(rack, 1), { immediate: true });
+  backend.failWrites(quota());
+  await assert.rejects(store.save(variant(rack, 2), { immediate: true, backup: 'pre-import' }), { code: 'quota-exceeded' });
+  await store.load({ discardPending: true });
+  const { backups } = await store.save(variant(rack, 3), { immediate: true });
+  assert.deepEqual(backups, []);
+});
+
+test('a replacement while only the previous generation can be read keeps that one as the replaced rack', async () => {
+  const { store, backend } = await ready();
+  const rack = createDefaultRack();
+  for (const n of [1, 2]) await store.save(variant(rack, n), { immediate: true });
+  backend.plant('rack:main', { ...primary(backend), latest: { json: '{', savedAt: 'x' } });
+  await store.load({ discardPending: true });
+  const { backups } = await store.save(rack, { immediate: true, backup: 'pre-import' });
+  const kept = backups.find(item => item.reason === 'pre-import');
+  assert.equal(backups.length, 2);
+  assert.equal((await store.readBackup(kept.slot)).text, JSON.stringify(variant(rack, 1)));
+});
+
+test('a replacement by the rack that is stored already keeps the generation before it', async () => {
+  const { store, backend } = await ready();
+  const rack = createDefaultRack();
+  await store.save(variant(rack, 1), { immediate: true });
+  const { revision } = await store.save(rack, { immediate: true });
+  const result = await store.save(rack, { immediate: true, backup: 'pre-import' });
+  assert.deepEqual([result.unchanged, result.revision, result.backups.length], [true, revision, 0]);
+  assert.equal(primary(backend).previous.json, JSON.stringify(variant(rack, 1)));
+});
+
 test('pickBackupSlot prefers empty slots, then lowest rank, then oldest', () => {
   const meta = (slot, reason, savedAt) => ({ slot, reason, savedAt });
   assert.deepEqual(pickBackupSlot([meta(0, 'corrupt', 'b'), null, null], 'corrupt'), { slot: 1, evicted: null });
@@ -555,6 +590,24 @@ test('legacy Effects layout migrates once, is flagged for saving, and the legacy
   assert.equal(second.source, 'saved');
   assert.deepEqual(second.warnings, []);
   assert.equal(legacy.calls.filter(([name]) => name === 'getItem').length, 1);
+});
+
+test('reading the rack again without success does not report the legacy layout again', async () => {
+  for (const [text, code] of [[legacyLayout, 'legacy-migrated'], ['{', 'legacy-invalid']]) {
+    const { store, backend } = env({ legacyStorage: legacyStorage({ [LEGACY_EFFECTS_KEY]: text }) }), { run } = backend, seen = [];
+    await store.acquireWriter();
+    store.addEventListener('warning', event => seen.push(event.detail.code));
+    backend.run = async () => { throw new DOMException('disk', 'UnknownError'); };
+    for (let i = 0; i < 40; i++) await store.load();
+    assert.deepEqual(seen, ['storage-unavailable', code]);
+    backend.run = run;
+    // Nor does a page that has read its rack once turn to the old layout.
+    await store.save((await store.load()).rack, { immediate: true });
+    seen.length = 0;
+    backend.run = async () => { throw new DOMException('disk', 'UnknownError'); };
+    for (let i = 0; i < 3; i++) await store.load();
+    assert.deepEqual(seen, ['storage-unavailable']);
+  }
 });
 
 test('invalid, oversize or unreadable legacy data falls back to the default rack with a warning', async () => {
@@ -717,6 +770,16 @@ test('importFile saves with a pre-import backup and a failed import changes noth
   assert.deepEqual(backend.snapshot(), afterGood);
 });
 
+test('importFile saves the edit that is still waiting first, so the backup holds it', async () => {
+  const { store } = await ready();
+  await store.save(variant(createDefaultRack(), 12), { immediate: true });
+  const edited = variant(createDefaultRack(), 14);
+  store.save(edited);
+  const bytes = new TextEncoder().encode(encodeRackFile(variant(createDefaultRack(), 13)));
+  const { commit } = await store.importFile({ size: bytes.byteLength, arrayBuffer: async () => bytes.buffer.slice(0) });
+  assert.equal((await store.readBackup(commit.backups[0].slot)).text, serializeRack(edited));
+});
+
 test('downloadRackFile drives an anchor through the injected DOM seam', () => {
   const log = [];
   const link = { hidden: false, remove: () => log.push('remove'), click: () => log.push('click') };
@@ -762,6 +825,132 @@ test('close still releases everything and reports the failure when the final flu
   await assert.rejects(store.close(), error => error.code === 'quota-exceeded');
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(locks.held.size, 0);
+});
+
+// ---------------------------------------------------------------- downloaded backups
+
+test('a downloaded backup is a rack file that imports back; data that is no rack is downloaded as it is', async () => {
+  const { store } = await ready();
+  const original = variant(createDefaultRack(), 7);
+  await store.save(original, { immediate: true });
+  const { backups } = await store.save(createDefaultRack(), { immediate: true, backup: 'pre-import' });
+  const { text } = await store.readBackup(backups[0].slot);
+  const file = rackBackupDownload(backups[0].slot, text, { now: () => T0 });
+  assert.equal(file.filename, `daewaeb-rack-backup-${backups[0].slot + 1}.daewaeb-rack`);
+  assert.equal(file.type, 'application/json');
+  assert.equal(serializeRack(decodeRackFile(file.text).rack), serializeRack(original));
+  // Backups downloaded before this build are the bare text.
+  const bare = decodeRackFile(text);
+  assert.equal(serializeRack(bare.rack), serializeRack(original));
+  assert.equal(bare.exportedAt, null);
+
+  for (const unreadable of ['{not json', '{"format":"daewaeb.rack-store","version":1}', text.slice(0, -1), '', '{"version":2,"cabinets":[]}']) {
+    assert.deepEqual(rackBackupDownload(0, unreadable), { filename: 'daewaeb-rack-backup-1.txt', text: unreadable, type: 'text/plain' });
+  }
+});
+
+test('a backup too large for the file envelope downloads as raw text, which still imports', () => {
+  const { over } = rackNearFileCap(0);
+  const text = serializeRack(over);
+  const file = rackBackupDownload(1, text, { now: () => T0 });
+  assert.deepEqual(file, { filename: 'daewaeb-rack-backup-2.txt', text, type: 'text/plain' });
+  assert.equal(serializeRack(decodeRackFile(text).rack), text);
+});
+
+test('the bare rack form is checked as strictly as a rack file', () => {
+  const rack = JSON.parse(serializeRack(createDefaultRack()));
+  const text = value => JSON.stringify(value);
+  const cases = [
+    [text({ ...rack, extra: 1 }), 'unknown-key'], [text({ ...rack, devices: rack.devices.map((d, i) => (i ? d : { ...d, extra: 1 })) }), 'unknown-key'],
+    [`${text(rack).slice(0, -1)},"__proto__":{"x":1}}`, 'forbidden-key'], [text({ ...rack, version: 2 }), 'unsupported-version'],
+    [text({ ...rack, version: 0 }), 'unsupported-version'], [text({ ...rack, devices: [] }), 'invalid-slot'],
+    [text({ ...rack, magic: 'NOPE' }), 'unknown-key'], [text({ ...rack, cabinets: 'x' }), 'unknown-key'],
+    [`${text(rack)} `.padEnd(RACK_FILE_MAX_BYTES + 1, ' '), 'too-large']
+  ];
+  for (const [input, code] of cases) {
+    assert.throws(() => decodeRackFile(input), error => error instanceof RackError && error.code === code, `${input.slice(-60)} -> ${code}`);
+  }
+  assert.equal(Object.prototype.polluted, undefined);
+});
+
+// ---------------------------------------------------------------- waiting for the writer lock
+
+test('a waiting acquireWriter gets the lock when its holder lets go', async () => {
+  const locks = queueLocks();
+  const holder = new RackStore({ backend: new MemoryBackend(), locks, timers: manualTimers() });
+  const next = new RackStore({ backend: new MemoryBackend(), locks, timers: manualTimers() });
+  await holder.acquireWriter();
+  let got = null;
+  const waiting = next.acquireWriter({ wait: true }).then(value => (got = value));
+  await tick();
+  assert.equal(got, null);
+  assert.equal(next.writer, false);
+  holder.releaseWriter();
+  assert.equal(await waiting, true);
+  assert.equal(next.writer, true);
+  await next.close();
+});
+
+test('close and releaseWriter abort a waiting request, so it never takes the lock later', async () => {
+  for (const leave of ['close', 'releaseWriter']) {
+    const locks = queueLocks();
+    const holder = new RackStore({ backend: new MemoryBackend(), locks, timers: manualTimers() });
+    const next = new RackStore({ backend: new MemoryBackend(), locks, timers: manualTimers() });
+    await holder.acquireWriter();
+    const waiting = next.acquireWriter({ wait: true });
+    await next[leave]();
+    assert.equal(await waiting, false, leave);
+    assert.equal(locks.queued, 0, leave);
+    holder.releaseWriter();
+    await tick();
+    assert.equal(locks.held.size, 0, leave);
+    assert.equal(next.writer, false, leave);
+  }
+});
+
+test('a lock granted just as it is given up is freed, not claimed', async () => {
+  const locks = queueLocks();
+  const store = new RackStore({ backend: new MemoryBackend(), locks, timers: manualTimers() });
+  const asking = store.acquireWriter({ wait: true });
+  store.releaseWriter();
+  assert.equal(await asking, false);
+  await tick();
+  assert.equal(store.writer, false);
+  assert.equal(locks.held.size, 0);
+});
+
+test('close waits for a write that is under way before it frees the lock', async () => {
+  const locks = fakeLocks(), backend = new MemoryBackend(), run = backend.run.bind(backend);
+  const store = new RackStore({ backend, locks, timers: manualTimers() });
+  await store.acquireWriter();
+  await store.load();
+  let write;
+  backend.run = async (mode, work) => { await new Promise(resolve => { write = resolve; }); return run(mode, work); };
+  store.save(variant(createDefaultRack(), 5), { immediate: true });
+  await tick();
+  assert.equal(store.dirty, false, 'nothing is waiting any more');
+  const closing = store.close();
+  await tick();
+  assert.equal(locks.held.size, 1);
+  write();
+  await closing;
+  await tick();
+  assert.equal(locks.held.size, 0);
+  assert.equal(primary(backend).revision, 1);
+});
+
+test('a lock given up between its grant and the answer to it is freed, not claimed', async () => {
+  const locks = fakeLocks(); // grants at once: the store holds the lock before acquireWriter has reported it
+  const store = new RackStore({ backend: new MemoryBackend(), locks, timers: manualTimers() });
+  const asking = store.acquireWriter();
+  assert.equal(locks.held.size, 1);
+  store.releaseWriter();
+  assert.equal(await asking, false);
+  await tick();
+  assert.equal(store.writer, false);
+  assert.equal(locks.held.size, 0);
+  assert.equal(await store.acquireWriter(), true);
+  await store.close();
 });
 
 // ---------------------------------------------------------------- IndexedDB backend over the fake

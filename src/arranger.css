@@ -72,6 +72,14 @@
   content: counter(arr-lane, decimal-leading-zero); flex: none; min-width: 34px; padding: 3px 7px; text-align: center; border: 1px solid #000; border-radius: 2px;
   background: var(--dwb-tool-lcd-bg); box-shadow: inset 0 2px 4px rgba(0, 0, 0, .9); color: var(--dwb-tool-lcd-ink); font: 700 12px/1.2 var(--dwb-tool-mono);
 }
+.editor-shell .arr-lane h3 > button { min-width: 0; flex: 1; text-align: left; overflow-wrap: anywhere; }
+.arr-lane[data-selected="true"] { outline: 2px solid var(--dwb-tool-lcd-ink); outline-offset: 2px; }
+.editor-shell .arr-inspector { min-width: 0; }
+.arr-inspector h2 { margin: 0; font-size: 17px; overflow-wrap: anywhere; }
+.arr-inspector h2:focus-visible { outline: 2px solid var(--dwb-tool-lcd-ink); outline-offset: 4px; }
+#arr-inspector-summary { margin: 0; overflow-wrap: anywhere; }
+#arr-inspector-controls { display: grid; gap: 12px; min-width: 0; }
+.editor-shell .arr-inspector .arr-edit { border-top: 1px solid rgba(255,255,255,.15); padding-top: 12px; }
 .arr-lane > .arr-track { grid-area: track; }
 .arr-lane > .arr-mix { grid-area: mix; }
 .arr-lane > .arr-edit { grid-area: edit; }

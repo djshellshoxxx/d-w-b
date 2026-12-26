@@ -33,7 +33,7 @@ test('wrong epoch and disconnected peer cannot stop or fence; duplicate request 
 }));
 test('owner-local fence hook rejects stale generation even if sender has not processed broadcast; v2 packets ignored',()=>fixture(async({host,clients:[a,b],calls,tap})=>{
  const previous=host.transportGeneration;host.invalidateTransport();
- const envelope={app:'daewaeb',version:3,session:host.session,sender:a.id,epoch:host.epoch,to:host.id,type:'request',action:'play',requestId:crypto.randomUUID(),transportGeneration:previous,deadline:performance.timeOrigin+performance.now()+4000};
+ const envelope={app:'daewaeb',version:3,session:host.session,sender:a.id,epoch:host.epoch,to:host.id,type:'request',action:'play',requestId:crypto.randomUUID(),transportGeneration:previous,deadline:Date.now()+4000};
  tap.postMessage(envelope);await delay(50);assert.deepEqual(calls,[]);assert.equal(host.transportGeneration,previous+1);
  const old={...envelope,version:2,requestId:crypto.randomUUID(),action:'panic'};tap.postMessage(old);await delay(50);assert.deepEqual(calls,[]);assert.equal(host.transportGeneration,previous+1);
  await until(()=>b.transportGeneration===host.transportGeneration);assert.equal((await result(b.request('play'))).ok,true);assert.deepEqual(calls,['play']);

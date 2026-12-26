@@ -5,6 +5,7 @@
 // the app cannot know stay absent so the fronts print an em dash. MIT licence.
 import { getKind } from '../core/device-kinds.js';
 import { featureConnection } from '../../bridge-rack.js';
+import { ownsProject } from './mappings.js';
 
 /** Beats in the project's sequence (the engine plays eight beats, see PROJECT_LIMITS.sequenceBeats). */
 export const SEQUENCE_BEATS = 8;
@@ -318,7 +319,7 @@ export function deviceTelemetry(device, input) {
       if (stats) t.engine = engine;
       break;
     case 'mixer': {
-      put(t, 'channels', mixerChannels(project, meters, device.id));
+      put(t, 'channels', mixerChannels(ownsProject(state, device) ? project : null, meters, device.id));
       put(t, 'master', meter);
       t.link = link();
       if (stats) t.engine = engine;
