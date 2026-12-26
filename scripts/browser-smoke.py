@@ -54,6 +54,8 @@ from arranger_zoom_checks import check_arranger_zoom
 from imported_mixer_exact_checks import check_imported_mixer_exact
 from media_exact_checks import check_media_exact, check_media_exact_bridge
 from live_silence_checks import check_live_silence_oracle
+from mix_automation_checks import check_mix_automation
+from engine_start_mix_checks import check_engine_start_mix
 from sample_browser_checks import check_sample_browser
 from piano_position_checks import check_piano_positions
 
@@ -3316,6 +3318,8 @@ CHECKS = SLOW_CHECKS + (
     check_media_exact,
     check_media_exact_bridge,
     check_live_silence_oracle,
+    check_mix_automation,
+    check_engine_start_mix,
     check_sample_browser,
     check_piano_positions,
     check_rack_mix,

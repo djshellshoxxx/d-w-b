@@ -112,7 +112,9 @@ export function updateMix(context, graph, project, smooth = true) {
   const now = context.currentTime;
   const set = (parameter, value) => {
     parameter.cancelScheduledValues(now);
-    if (smooth) parameter.setTargetAtTime(value, now, 0.008);
+    // A suspended clock has no audible transition to preserve. Deferring a
+    // pre-play mute would leak the old gain into the first rendered frames.
+    if (smooth && context.state !== 'suspended') parameter.setTargetAtTime(value, now, 0.008);
     else parameter.setValueAtTime(value, now);
   };
   const anySolo = graph.externalSolo === true || project.tracks.some(track => track.solo);

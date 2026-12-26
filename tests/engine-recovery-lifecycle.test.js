@@ -42,7 +42,15 @@ async function harness(t,config={}) {
   t.after(async()=>{for(const c of Context.all){c.config.closeGate?.resolve();c.config.resumeGate?.resolve();} clearInterval(e._timer);try{await e.close()}catch{}delete globalThis.AudioContext;});
   return {e,p};
 }
-function forceRollback(e) { const next=structuredClone(e.project);next.master.gain=.2;next.tracks[0].pan=.4; const graph=e.graph;graph.channels.get('keys').pan.pan.setTargetAtTime=()=>{throw Error('adoption failure')};graph.master.gain.setValueAtTime=()=>{throw Error('rollback failure')};assert.throws(()=>e.setProject(next),/adoption failure/);return graph; }
+function forceRollback(e) {
+  const next=structuredClone(e.project);next.master.gain=.2;next.tracks[0].pan=.4;
+  const graph=e.graph;let adopting=true;
+  // Fail either immediate (suspended) or smooth adoption, then fail rollback.
+  graph.channels.get('keys').pan.pan.cancelScheduledValues=()=>{adopting=false;throw Error('adoption failure')};
+  const set=graph.master.gain.setValueAtTime.bind(graph.master.gain);
+  graph.master.gain.setValueAtTime=(...args)=>{if(!adopting)throw Error('rollback failure');return set(...args)};
+  assert.throws(()=>e.setProject(next),/adoption failure/);return graph;
+}
 async function mediaFixture() { const samples=new Float32Array(4800).fill(.1);const wav=await encodeWav({numberOfChannels:1,length:samples.length,sampleRate:48000,getChannelData:()=>samples}).arrayBuffer();return encodeMediaMix({name:'Fixture',masterGain:.8,tracks:[{id:'a',name:'A',gain:1,pan:0,mute:false,solo:false,bytes:wav}]}); }
 test('actual engine starts, previews, stops and closes',async t=>{const {e}=await harness(t);await e.start();assert.equal(e.playing,true);assert.ok(e._voices.size);await e.preview(64);assert.ok(e._midiQueue.length);e.stop();assert.equal(e.playing,false);assert.equal(e._voices.size,0);const ctx=e.context;await e.close();assert.equal(ctx.state,'closed');assert.equal(e.getStats().state,'closed');});
 test('recoverable adoption failure restores project and prior parameter values',async t=>{const {e}=await harness(t);await e.start();const old=e.project,ctx=e.context;const next=structuredClone(old);next.master.gain=.2;next.tracks[0].pan=.4;const pan=e.graph.channels.get('keys').pan.pan;pan.setTargetAtTime=()=>{throw Error('adoption failure')};assert.throws(()=>e.setProject(next),/adoption failure/);assert.equal(e.project,old);assert.equal(e.context,ctx);assert.equal(e.graph.master.gain.value,old.master.gain);assert.equal(e.playing,false);});
@@ -197,3 +205,13 @@ for (const boundary of ['creation', 'start', 'disconnect']) {
     assert.equal(restarted.connections.size,0);assert.equal(e.graph.master.gain.value,.3);
   });
 }
+
+test('start retires a graph whose authoritative mix cannot settle before scheduling',async t=>{
+  const {e}=await harness(t);await e.start();e.stop();
+  const graph=e.graph,context=e.context;
+  graph.master.gain.setValueAtTime=()=>{throw Error('start mix failure')};
+  await assert.rejects(e.start(),/start mix failure/);
+  assert.equal(e.playing,false);assert.equal(e.context,null);assert.equal(e._voices.size,0);
+  await e._retirement.promise;
+  assert.equal(context.state,'closed');
+});

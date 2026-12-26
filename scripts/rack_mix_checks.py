@@ -198,9 +198,17 @@ def check_live_page(browser, origin):
         rack = lambda script: page.evaluate('() => { const r = window.__dawRack; ' + script + ' }')
 
         # The metronome is the only sound: both instruments are muted.
-        rack("for (const id of ['keys', 'drums']) r.editProject({type: 'track.set', id, values: {mute: true}});")
+        accepted = page.evaluate("""async () => {
+          const r = window.__dawRack, results = [];
+          for (const id of ['keys', 'drums'])
+            results.push(await r.editProject({type: 'track.set', id, values: {mute: true}}));
+          return results;
+        }""")
+        assert accepted == [True, True], accepted
+        assert rack('return r.project.tracks.every(track => track.mute);') is True
         bridge = page.locator('.dwb-unit[data-device="bridge"]')
         bridge.get_by_role('button', name='Click', exact=True).click()
+        page.wait_for_function('window.__dawRack.project.transport.metronome === true', timeout=SLOW)
         bridge.get_by_role('button', name='Play', exact=True).click()
         page.wait_for_function('() => window.__dawRack.stats().playing', timeout=SLOW)
         page.wait_for_function('() => window.__mixTap.peak() > 0.02', timeout=5000)
@@ -229,7 +237,14 @@ def check_live_page(browser, origin):
           return context.state === 'running' && context.currentTime > before + 0.05;
         }''', arg=clock, timeout=5000)
         bridge.get_by_role('button', name='Stop', exact=True).click()
-        rack("for (const id of ['keys', 'drums']) r.editProject({type: 'track.set', id, values: {mute: false}});")
+        accepted = page.evaluate("""async () => {
+          const r = window.__dawRack, results = [];
+          for (const id of ['keys', 'drums'])
+            results.push(await r.editProject({type: 'track.set', id, values: {mute: false}}));
+          return results;
+        }""")
+        assert accepted == [True, True], accepted
+        assert rack('return r.project.tracks.every(track => !track.mute);') is True
 
         # Only the first mixer edits the project. The second is a mixer of its own until it is the only one left.
         look = """const gain = id => r.shown.devices.find(d => d.id === id)?.params.gain1 ?? null;
