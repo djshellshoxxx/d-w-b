@@ -11,7 +11,7 @@ import subprocess
 
 from playwright.sync_api import expect, sync_playwright
 from smoke_launch import launch_browser
-from arranger_inspector_checks import _clip, _save
+from arranger_inspector_checks import _clip, _save, _delay_arranger_recovery
 
 ROOT=Path(__file__).resolve().parents[1]
 FRAMED="""index => {
@@ -41,8 +41,10 @@ def check_arranger_zoom(browser,origin):
         try:
             page,errors=context.new_page(),[]
             page.on('pageerror',lambda error:errors.append(str(error)))
+            _delay_arranger_recovery(page)
             page.goto(origin+'/arranger/',wait_until='domcontentloaded')
-            expect(page.locator('#arr-controls')).to_be_enabled()
+            expect(page.locator('#arr-import')).to_be_enabled(timeout=15000)
+            assert page.locator('#arr-controls').evaluate('el=>!el.disabled')
             expect(page.locator('#arr-zoom-selection')).to_be_disabled()
             page.locator('#arr-import').set_input_files([_clip('Near.wav'),_clip('Far.wav')])
             expect(page.locator('#arr-start-1')).to_have_value('0')
@@ -78,7 +80,7 @@ def check_arranger_zoom(browser,origin):
             assert not errors,errors
         finally:
             context.close()
-    print('Arranger Zoom to selection: 80 native zooms, focus/selection retained, '
+    print('Arranger Zoom to selection: delayed-recovery import readiness, 80 native zooms, focus/selection retained, '
           'byte/history invariance, far offsets and one-frame endpoints at1280/320px passed',flush=True)
 
 

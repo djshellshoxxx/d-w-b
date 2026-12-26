@@ -381,3 +381,39 @@ read, not by each save. The project of a closed session that lost its mix can be
 downloaded and opened in another session, not reopened in place. Plugin notes can be late when
 the page is blocked for longer than about 40 ms. Physical audio and touch
 hardware were not tested.
+
+## Final integration readiness-race remediation — December 26, 2026
+
+The frozen `fe615ca` tree passed run51971718583: Node, Chromium63/63,
+Firefox63/63, WebKit63/63 and Pages packaging. PR82 merged normally into PR79
+as `c7fb745`, preserving tree `3de04dcfd9f82ecec1a1f45b86055337485876f6`.
+The resulting PR79 run51972779933 passed Node/Chromium/WebKit but Firefox
+failed62/63: `check_arranger_inspector` could not find Third.wav immediately
+after fixture import. Pages was skipped. This failed run remains a failure;
+main integration was held.
+
+Two workers independently reproduced the symptom by holding local recovery
+for1.5s. Playwright1.57's `to_be_enabled()` on the disabled fieldset returned
+success while its child file input remained disabled. The static empty-inspector
+text also passed. `set_input_files` nevertheless dispatched change while the
+application was busy; the existing import guard cleared/refused that operation.
+After recovery, no clips existed and no page error occurred. Waiting for the
+actual `#arr-import` input to become enabled made the same import succeed.
+The original hosted run did not capture readiness diagnostics, so its precise
+recovery scheduling is not independently known; this is a deterministic
+reproduction of the same race and symptom, not a claim of a production defect.
+
+Only the inspector/Zoom fixture readiness gates and regression coverage change.
+Product import/recovery code, the existing five-second clip assertions and source-byte,
+history, layout and stale-edit oracles remain intact. Actual input readiness uses
+a bounded15-second wait, matching other file-operation readiness gates; there
+are no retries or content-assertion timeout increases. New final-head hosted
+Node/browser/Pages success is required before normal expected-head main merge.
+
+Focused repair receipts: author-side complete native Firefox inspector and Zoom
+journeys passed at1280/320px with delayed recovery; coordinator independently
+passed both complete journeys on task-local WebKit26.0. Independent source review
+was clear. Thirty ordinary Firefox startup/import cycles passed (maximum import
+0.207s); the deterministic injected race, rather than a generic slow decode,
+supports the corrected readiness target. These local receipts do not replace
+hosted final-head qualification or physical-device acceptance.

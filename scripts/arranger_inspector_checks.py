@@ -6,6 +6,7 @@ multi-selection, musical-time, transpose, fade or linked-repeat editing.
 """
 import argparse
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -33,6 +34,28 @@ def _save(page):
     return Path(pending.value.path()).read_bytes()
 
 
+def _delay_arranger_recovery(page):
+    """Exercise actual import readiness while real IndexedDB recovery is pending."""
+    def delay(route):
+        response=route.fetch()
+        source=response.text()
+        anchor='async read() {'
+        assert source.count(anchor)==1,'Arranger recovery read seam changed'
+        source=source.replace(anchor,anchor+' await new Promise(resolve=>setTimeout(resolve,1500));',1)
+        route.fulfill(response=response,body=source)
+    page.route('**/src/core/arranger-recovery.js',delay)
+
+
+def _import_state(page):
+    return page.evaluate('''() => ({width:innerWidth,
+      fieldsetDisabled:document.querySelector('#arr-controls').disabled,
+      importDisabled:document.querySelector('#arr-import').matches(':disabled'),
+      feedback:document.querySelector('#arr-feedback').textContent,
+      recovery:document.querySelector('#arr-recovery').textContent,
+      files:[...document.querySelector('#arr-import').files].map(file=>file.name),
+      clips:[...document.querySelectorAll('[id^="arr-select-"]')].map(el=>el.textContent)})''')
+
+
 def check_arranger_inspector(browser, origin):
     for width in [1280,320]:
         context=browser.new_context(viewport={'width':width,'height':900},accept_downloads=True)
@@ -40,11 +63,20 @@ def check_arranger_inspector(browser, origin):
             page,errors=context.new_page(),[]
             page.on('pageerror',lambda error:errors.append(str(error)))
             page.on('dialog',lambda dialog:dialog.accept())
+            _delay_arranger_recovery(page)
             page.goto(origin+'/arranger/',wait_until='domcontentloaded')
-            expect(page.locator('#arr-controls')).to_be_enabled()
+            # A fieldset's enabled assertion does not prove that its children
+            # are ready. File injection can fire change even while recovery
+            # legitimately keeps this actual input disabled.
+            expect(page.locator('#arr-import')).to_be_enabled(timeout=15000)
+            assert page.locator('#arr-controls').evaluate('el=>!el.disabled')
             expect(page.locator('#arr-inspector-summary')).to_contain_text('No clip selected')
+            before_import=_import_state(page)
             page.locator('#arr-import').set_input_files([_clip(name) for name in ['First.wav','Second.wav','Third.wav']])
-            expect(page.locator('#arr-select-2')).to_have_text('Third.wav')
+            try:
+                expect(page.locator('#arr-select-2')).to_have_text('Third.wav')
+            except Exception as error:
+                raise AssertionError('Arranger import qualification failed: '+json.dumps({'before':before_import,'after':_import_state(page),'pageErrors':errors})) from error
             original=_save(page)
             page.locator('#arr-select-0').focus()
             page.keyboard.press('Enter')
@@ -126,7 +158,7 @@ def check_arranger_inspector(browser, origin):
             assert not errors,errors
         finally:
             context.close()
-    print('Arranger single-clip inspector: keyboard selection, original controls, 100 selections, '
+    print('Arranger single-clip inspector: delayed-recovery import readiness, keyboard selection, original controls, 100 selections, '
           'draft cancellation, history, exact portable roundtrip and stale-node refusal at1280/320px passed',flush=True)
 
 
