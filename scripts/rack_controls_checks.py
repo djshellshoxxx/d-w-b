@@ -143,6 +143,28 @@ def _quick_keys(page):
 def _quick_edits_from_effects(page, origin):
     """A linked Effects page shows an edit when the rack does; edits made before that are kept and count on from it."""
     fx = page.context.new_page()
+    # Drop one real command explicitly instead of racing navigation against the client's lost-host timer.
+    # The rest still uses native BroadcastChannel delivery and real controls; the probe observes host identity.
+    fx.add_init_script("""(() => {
+        const post = BroadcastChannel.prototype.postMessage;
+        window.__rackCommandProbe = {dropNext: false, dropped: 0, host: null};
+        BroadcastChannel.prototype.postMessage = function(message) {
+            const probe = window.__rackCommandProbe;
+            if (probe.dropNext && message?.app === 'daewaeb' && message.proto === 'rack'
+                && message.session === 'rack-controls' && message.type === 'rack-command') {
+                probe.dropNext = false;
+                probe.dropped++;
+                return;
+            }
+            return post.call(this, message);
+        };
+        const channel = new BroadcastChannel('daewaeb-rack:rack-controls');
+        channel.onmessage = ({data}) => {
+            if (data?.app === 'daewaeb' && data.proto === 'rack' && data.session === 'rack-controls'
+                && data.type === 'rack-state') window.__rackCommandProbe.host = data.sender;
+        };
+        window.addEventListener('pagehide', () => channel.close(), {once: true});
+    })();""")
     errors = []
     fx.on('pageerror', lambda error: errors.append(str(error)))
     fx.goto(origin + '/effects/?session=rack-controls', wait_until='domcontentloaded')
@@ -180,18 +202,25 @@ def _quick_edits_from_effects(page, origin):
         expect(gain).to_have_value(f'{start:g}', timeout=100)
     page.wait_for_function(f'state => JSON.stringify(({rack})()) === JSON.stringify(state)', arg=[off, start], timeout=5000)
     # A press that no rack answers any more counts for nothing once another one does.
-    link = fx.locator('#link-detail')
-    old = link.inner_text()
-    page.goto('about:blank')
+    page.evaluate('window.__dawRack.flush()')
+    old_host = fx.evaluate('window.__rackCommandProbe.host')
+    assert old_host, 'The connected owner must have sent a real rack state'
+    fx.evaluate('window.__rackCommandProbe.dropNext = true')
     bypass.click()
+    assert fx.evaluate('window.__rackCommandProbe.dropped') == 1, 'The unanswered press must send a command'
+    page.goto('about:blank')
     page.goto(origin + '/bridge/?session=rack-controls', wait_until='domcontentloaded')
+    page.evaluate('window.__dawRack.ready')
     expect(page.locator('#owner-badge')).to_have_text('Session owner', timeout=15000)
-    expect(link).not_to_have_text(old, timeout=15000)
+    fx.wait_for_function('old => window.__rackCommandProbe.host && window.__rackCommandProbe.host !== old', arg=old_host, timeout=15000)
+    expect(fx.locator('body')).to_have_attribute('data-rack-link', 'connected', timeout=15000)
     expect(bypass).to_be_enabled(timeout=15000)
-    off = page.evaluate(rack)[0]
+    assert page.evaluate(rack)[0] == off, 'An unanswered press must not change the restored rack'
+    assert page.evaluate('window.__dawRack.undoDepth.rack') == 0, 'The replacement owner must not replay the unanswered press'
     expect(bypass).to_have_attribute('aria-pressed', str(off).lower())
     bypass.click()
     page.wait_for_function(f'off => ({rack})()[0] === !off', arg=off, timeout=5000)
+    assert page.evaluate('window.__dawRack.undoDepth.rack') == 1, 'The fresh press must make exactly one undo step'
     assert not errors, errors
     fx.close()
 

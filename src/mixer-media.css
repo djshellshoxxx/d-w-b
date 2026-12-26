@@ -280,3 +280,9 @@
   #tool-app .media-check:has(input:focus-visible), #tool-app .channel-buttons .button:focus-visible, #tool-app .knob-wrap:has(input:focus-visible) { outline: 3px solid #fff; box-shadow: 0 0 0 6px #000; }
 }
 @media (prefers-reduced-transparency: reduce) { #tool-app .channel-strip { background-blend-mode: normal; } }
+
+/* Exact controls remain usable at narrow channel widths in either mixer layout. */
+#tool-app .channel-exact-controls { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; align-items: end; }
+#tool-app .channel-exact-controls .field { min-width: 0; flex: 1 1 90px; }
+#tool-app .channel-exact-controls input { width: 100%; min-width: 0; min-height: 44px; }
+#tool-app .channel-exact-controls .button { min-height: 44px; min-width: 44px; flex: 1 1 90px; }

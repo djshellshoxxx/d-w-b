@@ -1,5 +1,88 @@
 # Recovery and Rack v2 successor qualification
 
+## Interface tracker round — December 26, 2026 (Pacific)
+
+The second local increment adds descriptive standalone Piano/Mixer history and
+focus-aware Control/Command undo/redo shortcuts, plus the single original sticky
+transport. No history/project schema or connected-owner behavior is changed.
+The reviewer caught and natively reproduced a disabled-button focus defect:
+clicking the final Undo dropped keyboard Redo. The correction moves focus only
+from the retiring focused history button to its enabled opposite, never from
+an unrelated field. Seven history tests plus one focus regression include
+1,000 actual ProjectController edit/undo/redo cycles; the native helper verifies
+input/dialog/IME/repeated-key refusal and immediate Redo after the last Undo.
+
+Sticky transport baseline at 320x480 and scrollY 900 placed Stop above the
+viewport in both tools (Piano -663px; Mixer -353px). The correction splits the
+file panel from the original single transport without cloning controls or
+dispatch handlers. The Firefox layout-only check passed ten profiles, including
+320x240, embedded tools, both internal-scroll extremes, readable BPM/position,
+40 reflows, keyboard clearance and top-layer dialog focus. A ResizeObserver
+updates scroll padding and is removed on teardown, with a resize fallback.
+The strict default hosted helper additionally requires advancing playback and
+Stop; `--layout-only` explicitly does not claim that audio result.
+
+These increments were independently reviewed by the other implementation and
+browser-QA workers. New native helpers run in each hosted browser, preserving
+existing assertions. The final remote candidate and its hosted run must be
+recorded separately; the local receipts below are not a green hosted claim.
+
+The owner requested parallel implementation, testing, stress checks, independent
+bug review and qualified merges against the Interface, Ergonomics and QA Tracker.
+This round starts from correction PR #82 `b5755950f48a5ff13dcb39147b96ad7b5c405598`,
+stacked on successor #79; main is `74bacf7958c1e147c1004768d86409b7893dad4f`.
+The older #60 → #61 → #62 serial merge plan is superseded by the successor's
+preserved ancestry. Do not merge those held intermediate trees.
+
+Source-bound local milestones:
+
+- Editor selection: baseline failed both blur and resize interruption checks;
+  the correction restores the prior selection, releases capture and ignores
+  stale pointer events. Three new Node tests include 1,000 interrupted cycles.
+  A native Firefox check covers real drag/resize, explicitly injected window
+  blur, restoration, late release and a fresh gesture at 800/390 CSS px. This
+  is not physical touch or operating-system focus acceptance.
+- Built-in Mixer: exact whole-percent gain/pan fields, labeled reset to the
+  project defaults and invalid/stale-draft rejection use existing commands and
+  ownership fences. Seven new Node tests include 1,000 modeled transitions.
+  Firefox verifies exact entry, negative pan, invalid/fraction rejection,
+  Escape/reset, portable save/load, renamed accessible labels and four widths
+  (320/390/768/1280) in two layouts. Imported media and attached-stem numerical
+  controls remain separate work; no complete Mixer acceptance is claimed.
+- Rack reconnect qualification: baseline current-head hosted run 51720841522
+  passed Node/Chromium but failed Firefox/WebKit in `check_rack_controls`;
+  Pages was skipped. The old test raced a disconnect against a disabled click
+  and mistook any changed status text for a replacement owner. Its correction
+  explicitly drops one outgoing native command, waits for the real replacement
+  host identity, checks unchanged restored state/empty history and requires
+  one fresh native edit/one undo step. The isolated corrected reconnect scope
+  passed three consecutive pinned-Firefox runs. Two of three full control checks
+  passed; another run exposed an intermittent earlier exact-entry failure,
+  which remains under investigation rather than being discarded.
+
+At local combined milestone `7b0e5dc809e0b5ee850f604e8e6c831df028dcec`
+(tree `4b910fafc6eed65d9193aeb78cfad32c5428e0b2`), `npm test` passed
+1,396 tests with zero failures/skips. Node was 24.24.0; CI still qualifies its
+declared Node 22. Independent coordinator runs of `check_exact_mixer` and
+`check_editor_interruption` passed using Python Playwright 1.57 / Firefox
+144.0.2 (build 1497). Diagnostic self-test/fixture-test/self-test commands also
+completed successfully with NumPy 2.3.5; those are synthetic, not device results.
+These milestones do not qualify subsequent changed trees automatically.
+
+Independent review: the keyboard/Mixer worker reviewed the editor change, the
+editor worker reviewed the Mixer binding/authority changes, and the coordinator
+reviewed both plus the reconnect test. No blocking finding remained in those
+bounded source changes. This is not a formal GitHub approval, a security
+certification or a review of every historical vendor/plugin line.
+
+Current completion boundary: no physical audio/touch or human screen-reader
+session was run. Local Chromium downloads failed and WebKit's required system
+libraries were unavailable; these are unavailable, never passes. Mandatory
+hosted Node, three browsers and Pages qualification on the final candidate,
+independent review of later changes and post-merge verification remain required.
+No production Pages publication is authorized by this round. The existing Wiki
+sync is an acknowledged consequence if the cumulative guide changes reach main.
+
 Date: 2026-12-19 Pacific. Candidate: [draft #79](https://github.com/djshellshoxxx/d-w-b/pull/79).
 The shared intake is `INTEGRATION_INVENTORY.json`; the independent source review
 is `INTEGRATION_REVIEW.md`. No production publication or main merge is claimed.

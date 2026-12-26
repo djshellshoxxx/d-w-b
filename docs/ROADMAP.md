@@ -1,5 +1,28 @@
 # Roadmap and engineering ledger
 
+## Interface and ergonomics round — 2026-12-26 Pacific
+
+Owner-authorized parallel work starts from correction #82 `b5755950f48a5ff13dcb39147b96ad7b5c405598`
+on successor #79, not the held predecessor PRs. The coordinator owns integration,
+this ledger and qualification records. Disjoint implementation claims: browser
+qualification scripts (`browser_qa`); built-in Mixer exact inputs/history and
+focused tests (`interface_audit`); Audio Editor interruption and scoped standalone
+sticky transport (`ergonomics_audit`). Each uses an isolated local worktree;
+source reviewers exchange the bounded changes before integration.
+
+Acceptance: preserve existing authority/history/media safeguards; demonstrate
+failure-first fixes, meaningful Node/browser regressions and bounded stress;
+require current-head Node/Chromium/Firefox/WebKit/Pages gates before a guarded
+merge. Preserve main-only manual Pages publication and acknowledge existing Wiki
+sync on cumulative guide integration. Evidence and limitations are recorded in
+`INTEGRATION_QUALIFICATION.md` and the Interface, Ergonomics and QA Tracker Page.
+
+Whole-feature acceptance remains open. Selection-aware inspector, continuous
+sample audition/navigation/placement, consistent musical position plus Zoom to
+Selection, imported-media/attached-stem exact fields, physical touch/audio,
+screen-reader and sustained device-load acceptance require distinct evidence.
+An adjacent existing control or automated viewport test does not close them.
+
 ## Corrections on top of the successor — 2026-12-24
 
 [Draft #82](https://github.com/djshellshoxxx/d-w-b/pull/82) targets #79 and

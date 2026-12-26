@@ -246,6 +246,10 @@ function cancelDrag() {
   $('start').value=previous.previousStart; $('end').value=previous.previousEnd; updateSelection();
   if(wave.hasPointerCapture(previous.id))wave.releasePointerCapture(previous.id);
 }
+// A lost window or changed waveform geometry ends the gesture. A late pointer-up
+// must not commit a selection using the old grab point or the new pixel scale.
+window.addEventListener('blur',cancelDrag);
+window.addEventListener('resize',cancelDrag);
 function frameAt(e) { const rect=wave.getBoundingClientRect(); return Math.max(0,Math.min(editor.frames,Math.round((e.clientX-rect.left)/rect.width*editor.frames))); }
 // Trim handles: a press within reach of a selection edge (22 px each side on touch/pen = a 44 px target, 9 px for a
 // mouse) grabs that edge and keeps the other edge as the anchor; anywhere else starts a new selection as before.

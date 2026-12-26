@@ -6,6 +6,9 @@ import { renderTrackPreview } from './core/engine.js';
 import { bindWorkspaceLink, workspaceTarget } from './workspace-navigation.js';
 import { safeSession } from './core/session.js';
 import { MediaControlsView } from './media-controls.js';
+import { bindExactMixerControl } from './exact-mixer-control.js';
+import { historyButtonLabel, historyShortcut, restoreHistoryFocus } from './tool-history-controls.js';
+import { bindStickyTransport } from './sticky-transport.js';
 
 const kind = document.body.dataset.tool;
 const isPiano = kind === 'piano-roll';
@@ -31,6 +34,7 @@ const pendingRanges = new Map();
 const textDrafts = new Map();
 let pendingActions = 0;
 let unloadGuardActive = false;
+const exactMixerControls = [];
 
 // A checkpoint is not durable until its transaction completes. Pending UI
 // commands, throttled sliders and uncommitted text also count as unsaved work.
@@ -82,7 +86,7 @@ function pianoMarkup() {
 function channelMarkup(id, name, description, index) {
   const master = id === 'master';
   return `<section class="channel-strip ${master ? 'master-strip' : ''}" data-channel="${id}">
-    <div class="channel-heading"><div class="channel-kicker">${master ? 'STEREO OUTPUT' : `CHANNEL / 0${index}`}</div><h3>${name}</h3><p class="channel-description">${description}</p><div class="gain-display"><span class="display-label">Fader level</span><output id="${id}-gain-value" class="channel-gain-value mono"></output></div></div>
+    <div class="channel-heading"><div class="channel-kicker">${master ? 'STEREO OUTPUT' : `CHANNEL / 0${index}`}</div><h3>${name}</h3><p class="channel-description">${description}</p><div class="gain-display"><span class="display-label">Fader level</span><output id="${id}-gain-value" class="channel-gain-value mono"></output></div><div class="channel-exact-controls"><label class="field" for="${id}-gain-exact">Gain %<input id="${id}-gain-exact" type="number" min="0" max="100" step="1" aria-label="${name} gain percent"></label><button class="button" id="${id}-gain-reset" type="button" aria-label="Reset ${name} gain">Reset gain</button>${master ? '' : `<label class="field" for="${id}-pan-exact">Pan % · L − / R +<input id="${id}-pan-exact" type="number" min="-100" max="100" step="1" aria-label="${name} pan percent"></label><button class="button" id="${id}-pan-reset" type="button" aria-label="Reset ${name} pan">Center pan</button>`}</div></div>
     <div class="waveform-area screen-housing"><div class="screen-header"><span>AUDIO SCOPE</span><span>${master ? 'MIX' : 'PRE-FADER'}</span></div><div class="waveform"><canvas id="${id}-waveform" width="1024" height="192" role="img" aria-label="${name} rendered audio waveform"></canvas><div class="waveform-playhead" id="${id}-wavehead"></div><span class="waveform-message" id="${id}-wave-message">Rendering waveform…</span></div><div class="waveform-caption"><span>${master ? 'Rendered mix' : 'Synthesized audio · before fader'}</span><span id="${id}-duration" class="mono"></span></div></div>
     <div class="fader-area"><label class="sr-only" for="${id}-gain">${name} volume</label><input id="${id}-gain" class="channel-gain" type="range" min="0" max="1" step="0.01" aria-orientation="vertical"><div class="meter-display"><div class="channel-meter" role="meter" aria-label="${name} live peak" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="${id}-meter"><span class="channel-meter-fill" id="${id}-meter-fill"></span></div><div class="meter-ticks mono" aria-hidden="true"><span>0</span><span>−12</span><span>−24</span><span>−36</span><span>−48</span></div></div></div>
     ${master ? '<p class="channel-master-note">Stereo output<br>All connected tools</p>' : `<label class="field channel-pan" for="${id}-pan"><span>Pan <output id="${id}-pan-value" class="control-readout mono"></output></span><input type="range" id="${id}-pan" min="-1" max="1" step="0.01"></label><div class="channel-buttons"><button class="button" id="${id}-mute" aria-pressed="false" aria-label="Mute ${name}">Mute</button><button class="button" id="${id}-solo" aria-pressed="false" aria-label="Solo ${name}">Solo</button></div>`}
@@ -91,7 +95,7 @@ function channelMarkup(id, name, description, index) {
 }
 
 function mixerMarkup() {
-  return `<section class="panel mixer-workspace" id="mixer-workspace"><div class="tool-panel-head"><div><div class="rack-engraving">MX–02 / STEREO CONSOLE</div><h2>Channel rack</h2><p>Two built-in tracks · one stereo master</p></div><div class="mixer-layout-toggle" role="group" aria-label="Mixer layout"><button class="button" id="layout-vertical" aria-pressed="true">Vertical</button><button class="button" id="layout-horizontal" aria-pressed="false">Horizontal</button></div></div>
+  return `<section class="panel mixer-workspace" id="mixer-workspace"><div class="tool-panel-head"><div><div class="rack-engraving">MX–02 / STEREO CONSOLE</div><h2>Channel rack</h2><p>Two built-in tracks · one stereo master</p></div><div class="mixer-edit-actions" role="group" aria-label="Mixer history"><button class="button" id="mixer-undo" disabled>Undo</button><button class="button" id="mixer-redo" disabled>Redo</button></div><div class="mixer-layout-toggle" role="group" aria-label="Mixer layout"><button class="button" id="layout-vertical" aria-pressed="true">Vertical</button><button class="button" id="layout-horizontal" aria-pressed="false">Horizontal</button></div></div>
     <div class="mixer-channels">${channelMarkup('master', 'Master', 'Stereo bus', 0)}${channelMarkup('keys', 'Keys', 'Built-in synthesizer', 1)}${channelMarkup('drums', 'Drums', 'Built-in drum sequence', 2)}</div>
     <div class="mixer-footer">Vertical keeps the classic faders together. Horizontal reveals rendered audio inside each channel. Both layouts control the same mix.</div>
   </section>`;
@@ -100,7 +104,8 @@ function mixerMarkup() {
 app.innerHTML = `<div class="tool-shell">
   <header class="tool-topbar"><a class="brand" id="brand-link" target="daewaeb-bridge" rel="noopener">dæwæb<span class="brand-sub">DAW WEB</span></a><nav aria-label="Tools"><a id="other-tool-link" target="_blank" rel="noopener">${isPiano ? 'Mixer' : 'Piano Roll'} ↗</a><a id="bridge-link" target="daewaeb-bridge" rel="noopener">Open Bridge ↗</a></nav></header>
   <main class="tool-rack"><div class="tool-heading"><div><div class="rack-engraving">DÆWÆB / MODULAR STUDIO</div><h1>${isPiano ? 'Piano Roll' : 'Mixer'}</h1><p>${isPiano ? 'Write a pattern. Hear it immediately. Bring it into your session.' : 'Shape the levels, place your sound, and hear the whole picture.'}</p></div><div class="tool-connection"><span class="connection-copy"><span class="tool-state-dot" id="connection-dot"></span><span id="connection-state">Starting…</span></span><button class="button primary" id="connect">Connect to Bridge</button><button class="button" id="detach" hidden>Use standalone</button></div></div>
-  <section class="panel transport-panel" aria-label="Project and transport"><div class="tool-projectbar"><label class="field project-name" for="project-name">Project<input type="text" maxlength="80" id="project-name" autocomplete="off"></label><button class="button" id="save-project">Save project</button><button class="button" id="load-project">Load project</button><input type="file" id="project-file" accept=".json,.daewaeb,application/json" hidden><button class="button" id="export-wav">Export WAV</button>${isPiano ? '<button class="button" id="export-midi" title="Download the keys and drums as a Standard MIDI File">Export MIDI</button>' : ''}</div>
+  <section class="panel project-panel" aria-label="Project files"><div class="tool-projectbar"><label class="field project-name" for="project-name">Project<input type="text" maxlength="80" id="project-name" autocomplete="off"></label><button class="button" id="save-project">Save project</button><button class="button" id="load-project">Load project</button><input type="file" id="project-file" accept=".json,.daewaeb,application/json" hidden><button class="button" id="export-wav">Export WAV</button>${isPiano ? '<button class="button" id="export-midi" title="Download the keys and drums as a Standard MIDI File">Export MIDI</button>' : ''}</div></section>
+  <section class="panel transport-panel" aria-label="Transport">
     <div class="tool-transport"><div class="transport-buttons"><button class="button primary" id="play">▶ Play</button><button class="button" id="pause">Pause</button><button class="button" id="stop">Stop</button></div><div class="clock-display"><span class="transport-label">Bar · beat · tick</span><span id="position" class="tool-position mono">001.1.00</span></div><label class="field" for="bpm">Tempo · BPM<input id="bpm" type="number" min="40" max="240" step="1"></label><label class="transport-check"><input id="loop" type="checkbox">Loop</label><label class="transport-check"><input id="metronome" type="checkbox">Metronome</label><button class="button" id="panic">All notes off</button></div>
   </section>
   <section class="panel telemetry-panel" aria-label="Audio system monitor"><div class="telemetry-engraving"><span>SYSTEM<br>MONITOR</span><small>ENGINE TELEMETRY</small></div><div class="screen-housing telemetry-housing"><dl class="tool-stats"><div class="tool-stat"><dt>Audio engine</dt><dd id="engine-state" class="mono">Idle</dd></div><div class="tool-stat"><dt>Active voices</dt><dd id="active-voices" class="mono">0</dd></div><div class="tool-stat"><dt>Sample rate</dt><dd id="sample-rate" class="mono">Not started</dd></div><div class="tool-stat"><dt>Project revision</dt><dd id="revision" class="mono">0</dd></div></dl></div></section>
@@ -108,6 +113,7 @@ app.innerHTML = `<div class="tool-shell">
   ${isPiano ? '' : '<section class="panel media-controls" id="media-controls" hidden></section>'}
   <div class="tool-body">${isPiano ? pianoMarkup() : mixerMarkup()}<aside class="tool-sidebar">${soundControls()}<section class="panel"><h2>${isPiano ? 'A pattern of your own' : 'One mix, two views'}</h2><p>${isPiano ? 'Note length and velocity apply to newly placed notes. Click a piano key to audition it. This pattern is eight quarter-note beats long.' : 'Mute silences a track. Solo isolates selected tracks. The master fader controls their combined output. Meters report actual audio peaks.'}</p><p id="mode-description">Standalone mode owns its own audio and project. Connecting saves your local work before switching to the Bridge project.</p>${isPiano ? '<button class="button" id="starter-notes">Load starter notes</button>' : '<p>Attach an imported mix in Bridge to control its stems here. Import WAVs in the separate Imported audio mixer. Insert effects for connected channels are planned.</p>'}</section></aside></div>
   </main><footer class="tool-footer"><span>Local audio · portable projects · optional Bridge connection</span><span>Session <span id="session-name" class="mono"></span></span></footer></div>`;
+const unbindStickyTransport = bindStickyTransport(document.querySelector('.transport-panel'));
 
 window.name = workspaceTarget(kind, sessionId);
 const mediaView = isPiano ? null : new MediaControlsView($('media-controls'), {
@@ -309,9 +315,19 @@ function syncStatus() {
   $('save-project').disabled = mode === 'connecting' || partial;
   $('export-wav').disabled = exportingWav || mode === 'connecting' || partial;
   $('loop').disabled = mode === 'connecting' || mode === 'disconnected';
+  const historyFocus = document.activeElement;
+  for (const action of ['undo', 'redo']) {
+    const button = $(`${isPiano ? 'piano' : 'mixer'}-${action}`);
+    const target = (action === 'undo' ? controller.history : controller.future).at(-1);
+    const disabled = mode !== 'standalone' || !target;
+    if (button.disabled !== disabled) button.disabled = disabled;
+    const label = mode === 'standalone' ? historyButtonLabel(action, controller.project, target) : `${action === 'undo' ? 'Undo' : 'Redo'} in Bridge`;
+    if (button.textContent !== label) button.textContent = label;
+    const title = mode === 'standalone' ? `${label} · Control/Command+${action === 'undo' ? 'Z' : 'Shift+Z or Control+Y'}` : 'Connected project history is managed from Bridge.';
+    if (button.title !== title) button.title = title;
+  }
+  restoreHistoryFocus(historyFocus, $(`${isPiano ? 'piano' : 'mixer'}-undo`), $(`${isPiano ? 'piano' : 'mixer'}-redo`));
   if (isPiano) {
-    $('piano-undo').disabled = mode !== 'standalone' || !controller.history.length;
-    $('piano-redo').disabled = mode !== 'standalone' || !controller.future.length;
     const saveState = mode === 'standalone' ? controller.saveStatus : 'Local history and recovery are managed from Bridge while attached.';
     if ($('piano-save-state').textContent !== saveState) $('piano-save-state').textContent = saveState;
   }
@@ -352,6 +368,10 @@ function syncProject() {
       document.querySelector(`label[for="${track.id}-gain"]`).textContent = `${track.name} volume`;
       $(`${track.id}-mute`).setAttribute('aria-label', `Mute ${track.name}`);
       $(`${track.id}-solo`).setAttribute('aria-label', `Solo ${track.name}`);
+      for (const field of ['gain', 'pan']) {
+        $(`${track.id}-${field}-exact`).setAttribute('aria-label', `${track.name} ${field} percent`);
+        $(`${track.id}-${field}-reset`).setAttribute('aria-label', `Reset ${track.name} ${field}`);
+      }
       $(`${track.id}-waveform`).setAttribute('aria-label', `${track.name} rendered audio waveform`);
       setInput(`${track.id}-gain`, track.gain);
       setInput(`${track.id}-pan`, track.pan);
@@ -362,6 +382,7 @@ function syncProject() {
     }
     setInput('master-gain', p.master.gain);
     if (document.activeElement !== $('master-gain')) updateRangeReadout('master-gain', p.master.gain);
+    for (const control of exactMixerControls) control.sync();
     if (mixerLayout === 'horizontal') updateWaveforms();
   }
   syncStatus();
@@ -710,12 +731,6 @@ function bindPiano() {
     event.preventDefault();
     focusPianoTarget(pianoGridTarget(...move));
   });
-  for (const action of ['undo', 'redo']) {
-    $(`piano-${action}`).addEventListener('click', () => {
-      flushRanges();
-      enqueueAction(() => controller[action]());
-    });
-  }
   $('clear-notes').addEventListener('click', () => enqueue({ type: 'notes.set', notes: [] }, 'Notes cleared. The drum pattern is unchanged.'));
   $('starter-notes').addEventListener('click', () => enqueue({ type: 'notes.set', notes: createProject().notes }, 'Starter notes loaded.'));
 }
@@ -789,6 +804,26 @@ async function renderWaveforms() {
   });
 }
 
+function bindHistory() {
+  const perform = action => {
+    if (controller.mode !== 'standalone') {
+      feedback('Use the Bridge to undo or redo connected edits.', true);
+      return;
+    }
+    flushRanges();
+    enqueueAction(() => controller[action]());
+  };
+  for (const action of ['undo', 'redo']) $(`${isPiano ? 'piano' : 'mixer'}-${action}`).addEventListener('click', () => perform(action));
+  // Scope commands to this workspace: another tool, dialog or text editor
+  // retains its own history. A held key never repeats project history.
+  app.addEventListener('keydown', event => {
+    const action = historyShortcut(event);
+    if (!action) return;
+    event.preventDefault();
+    perform(action);
+  });
+}
+
 function bindMixer() {
   for (const id of ['keys', 'drums']) {
     queueRange(`${id}-gain`, gain => ({ type: 'track.set', id, values: { gain } }), () => controller.project.tracks.find(track => track.id === id).gain);
@@ -796,6 +831,21 @@ function bindMixer() {
     for (const field of ['mute', 'solo']) $(`${id}-${field}`).addEventListener('click', () => enqueue(() => ({ type: 'track.set', id, values: { [field]: !controller.project.tracks.find(track => track.id === id)[field] } })));
   }
   queueRange('master-gain', gain => ({ type: 'master.set', values: { gain } }), () => controller.project.master.gain);
+  const defaults = createProject();
+  for (const id of ['master', 'keys', 'drums']) {
+    for (const field of id === 'master' ? ['gain'] : ['gain', 'pan']) {
+      const read = () => (id === 'master' ? controller.project.master : controller.project.tracks.find(track => track.id === id))[field];
+      const draftId = `${id}-${field}-exact`;
+      exactMixerControls.push(bindExactMixerControl({
+        input: $(draftId), reset: $(`${id}-${field}-reset`), read,
+        defaultValue: (id === 'master' ? defaults.master : defaults.tracks.find(track => track.id === id))[field],
+        authority: editAuthority, sameAuthority: sameEditAuthority,
+        submit: (value, origin) => { flushRanges(); return enqueue({ type: id === 'master' ? 'master.set' : 'track.set', ...(id === 'master' ? {} : {id}), values: {[field]: value} }, undefined, origin); },
+        report: message => feedback(message, true),
+        draftChanged: (dirty, origin) => { if (dirty) textDrafts.set(draftId, origin); else textDrafts.delete(draftId); syncUnloadGuard(); },
+      }));
+    }
+  }
   $('layout-vertical').addEventListener('click', () => setMixerLayout('vertical'));
   $('layout-horizontal').addEventListener('click', () => setMixerLayout('horizontal'));
   setMixerLayout(mixerLayout);
@@ -904,6 +954,7 @@ $('export-wav').addEventListener('click', async () => {
   syncStatus();
 });
 
+bindHistory();
 if (isPiano) bindPiano(); else {
   bindMixer();
   const mediaLink = document.createElement('a');
@@ -941,6 +992,6 @@ window.addEventListener('dwb-flush', event => {
   if (!controller.project.settings.autosave) return;
   event.detail.waitUntil(run(async () => { flushRanges(); await commandChain; await controller.flushAutosave(); }));
 });
-window.addEventListener('pagehide', () => { clearInterval(statsTimer); clearTimeout(waveformTimer); mediaView?.close(); controller.close(); });
+window.addEventListener('pagehide', () => { unbindStickyTransport(); clearInterval(statsTimer); clearTimeout(waveformTimer); mediaView?.close(); controller.close(); });
 // pagehide closed the controller for good; a page restored from the back/forward cache starts again.
 window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });

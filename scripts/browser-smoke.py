@@ -45,6 +45,10 @@ from unsaved_work_checks import check_unsaved_work
 from recovery_retry_checks import check_recovery_retry
 from piano_focus_checks import check_piano_focus
 from effects_timing_checks import check_effects_timing
+from editor_interruption_checks import check_editor_interruption
+from mixer_exact_checks import check_exact_mixer
+from tool_history_checks import check_tool_history
+from sticky_transport_checks import check_sticky_transport
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -3297,6 +3301,8 @@ CHECKS = SLOW_CHECKS + (
     check_rack_home,
     check_rack_faceplates,
     check_rack_controls,
+    check_tool_history,
+    check_sticky_transport,
     check_rack_mix,
     check_closeup_guard,
     check_rack_ownership,
@@ -3328,8 +3334,10 @@ CHECKS = SLOW_CHECKS + (
     check_media_recovery,
     check_recovery_retry,
     check_media_keyboard_layout,
+    check_exact_mixer,
     check_audio_editor,
     check_editor_accessibility,
+    check_editor_interruption,
     check_editor_recovery,
     check_editor_effects,
     check_recorder,
