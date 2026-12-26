@@ -196,7 +196,20 @@ def check_live_page(browser, origin):
         page.wait_for_function('() => window.__dawRack.stats().playing', timeout=SLOW)
         page.wait_for_function('() => window.__mixTap.peak() > 0.02', timeout=5000)
         bridge.get_by_role('button', name='Click', exact=True).click()
-        page.wait_for_function('() => window.__mixTap.peak() === 0', timeout=5000)
+        try:
+            page.wait_for_function('() => window.__mixTap.peak() === 0', timeout=5000)
+        except Exception:
+            # Preserve the strict silence requirement; distinguish an unapplied
+            # control from a live audio tail or a suspended/stale analyser.
+            print('Metronome-off failure diagnostics:', page.evaluate('''() => ({
+              transport: window.__dawRack.project.transport,
+              playing: window.__dawRack.stats().playing,
+              peak: window.__mixTap.peak(),
+              audioTime: window.__mixTap.analyser?.context.currentTime,
+              audioState: window.__mixTap.analyser?.context.state,
+              button: document.querySelector('.dwb-unit[data-device="bridge"] [data-action="click"]')?.outerHTML,
+            })'''), flush=True)
+            raise
         assert rack('return r.stats().playing;'), 'the transport keeps running without the click'
         bridge.get_by_role('button', name='Stop', exact=True).click()
         rack("for (const id of ['keys', 'drums']) r.editProject({type: 'track.set', id, values: {mute: false}});")

@@ -2,6 +2,29 @@
 
 ## Interface tracker round — December 26, 2026 (Pacific)
 
+### Hosted candidate 96c6655 — failed qualification retained
+
+Run 51966451101: Node passed. Chromium passed 54/55; the faceplate check
+reported a compressor handle clipped by 132px at 390px. Firefox passed 53/55;
+strict metronome-off silence timed out, and an exact-control box measured
+43.999938px against the 44px minimum. WebKit was still running at this checkpoint.
+No failed candidate is merge-ready. The new editor/history/sticky scopes passed
+in Chromium, including real advancing transport and Stop.
+
+Final result for that run: WebKit passed 55/55 in 436 seconds. Node passed;
+Chromium and Firefox failures above leave Pages skipped. The 45px exact-control
+correction subsequently passed the unchanged native Firefox exact-Mixer check.
+
+Prepared corrections keep all assertions: each faceplate is scrolled into view
+before its unchanged geometry oracle, because Rack units use content-visibility
+auto; IDs must be nonempty/unique and all panels are measured at all six widths.
+The corrected check passed pinned Firefox and independent source review, but
+Chromium confirmation remains pending. Exact controls now have a 45px CSS floor,
+leaving margin for fractional-position rounding while keeping the strict 44px
+test. Metronome-off still requires exact zero: diagnostics now report project
+transport, actual peak and audio-context time/state on failure. No production
+cause or repair of that audio failure is claimed without further evidence.
+
 The second local increment adds descriptive standalone Piano/Mixer history and
 focus-aware Control/Command undo/redo shortcuts, plus the single original sticky
 transport. No history/project schema or connected-owner behavior is changed.

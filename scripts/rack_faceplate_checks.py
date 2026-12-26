@@ -9,10 +9,11 @@ from playwright.sync_api import expect, sync_playwright
 
 WIDTHS = ((1920, 1080), (1440, 900), (1366, 768), (1280, 800), (1024, 768), (390, 844))
 
-CLIPPED = """() => {
+CLIPPED = """deviceId => {
   const seen = new Set(), out = [];
   const targets = 'button, select, input:not([type=file]), .dwb-seg, .dwb-dev-vfdrow span:not(.name), svg.dwb-scene, .dwb-lcd, .dwb-dev-outlet';
   for (const unit of document.querySelectorAll('.dwb-unit')) {
+    if (deviceId && unit.dataset.device !== deviceId) continue;
     for (const el of unit.querySelectorAll(targets)) {
       const box = el.getBoundingClientRect();
       if (!box.width || !box.height || getComputedStyle(el).visibility === 'hidden') continue;
@@ -56,7 +57,23 @@ def check_rack_faceplates(browser, origin):
             expect(page.locator('.dwb-cabinet').first).to_have_attribute('data-layout', layout)
             # The rack recomputes its unit scale on the next frames after a resize.
             page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
-            clipped = page.evaluate(CLIPPED)
+            # Rack units use content-visibility:auto. Offscreen descendants can
+            # retain skipped/intrinsic geometry, particularly after a resize.
+            # Qualify every panel while it is actually rendered, never waive a
+            # clipped key merely because its unit was originally offscreen.
+            clipped = []
+            units = page.locator('.dwb-unit')
+            measured = set()
+            assert units.count() > 0, 'The rack must contain panels to qualify'
+            for index in range(units.count()):
+                unit = units.nth(index)
+                device_id = unit.get_attribute('data-device')
+                assert device_id, 'Every measured unit must have a stable device identity'
+                assert device_id not in measured, f'Duplicate panel identity: {device_id}'
+                measured.add(device_id)
+                unit.scroll_into_view_if_needed()
+                page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
+                clipped.extend(page.evaluate(CLIPPED, device_id))
             if clipped:
                 failures[width] = clipped
             counter = page.locator('.dwb-unit[data-device="bridge"] .dwb-screen .dwb-seg')

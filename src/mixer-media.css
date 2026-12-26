@@ -284,5 +284,7 @@
 /* Exact controls remain usable at narrow channel widths in either mixer layout. */
 #tool-app .channel-exact-controls { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; align-items: end; }
 #tool-app .channel-exact-controls .field { min-width: 0; flex: 1 1 90px; }
-#tool-app .channel-exact-controls input { width: 100%; min-width: 0; min-height: 44px; }
-#tool-app .channel-exact-controls .button { min-height: 44px; min-width: 44px; flex: 1 1 90px; }
+/* Leave one CSS pixel above the 44px target floor: fractional channel positions
+   can round an exactly 44px box just below it in native browser geometry. */
+#tool-app .channel-exact-controls input { width: 100%; min-width: 0; min-height: 45px; }
+#tool-app .channel-exact-controls .button { min-height: 45px; min-width: 45px; flex: 1 1 90px; }
